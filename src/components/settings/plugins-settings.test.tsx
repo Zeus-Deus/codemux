@@ -95,7 +95,6 @@ describe("plugin rows", () => {
     expect(onOpenSettings).toHaveBeenCalledWith("demo");
     expect(row).toContainElement(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getAllByRole("button", { name: "Settings" })).toHaveLength(1);
-    // A bundled plugin without a folder needs no overflow menu.
     expect(screen.queryByRole("button", { name: "Demo actions" })).toBeNull();
   });
 
@@ -124,7 +123,6 @@ describe("plugin rows", () => {
     expect(document.querySelector('[data-plugin-error="demo:settings"]')).toHaveTextContent("failed");
     expect(screen.getByRole("switch", { name: "Turn off Plain" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Settings" })).toBeVisible();
-    // The failing plugin can still be turned off.
     await userEvent.setup().click(screen.getByRole("switch", { name: "Turn off Demo" }));
     expect(usePluginsStore.getState().decisions.demo).toBe(false);
     expect(screen.getByRole("switch", { name: "Turn on Demo" })).not.toBeChecked();

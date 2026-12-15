@@ -1,7 +1,3 @@
-//! A retained headless unit must not reopen a LAN listener after `connect off`.
-//! The unit runs a bare `serve`, so this exercises restart from a managed
-//! deployment that had both relay and LAN access on before disconnect.
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;

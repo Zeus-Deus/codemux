@@ -1,17 +1,3 @@
-//! Chats that watch their pull request and wake on news.
-//!
-//! A chat linked to a GitHub pull request is woken with an ordinary queued
-//! turn when a check fails, someone else comments or reviews, or the branch
-//! starts to conflict with its base. The turn goes through the same send path
-//! as a typed message, so this works for every provider and a busy chat
-//! simply queues it.
-//!
-//! One background sweep owns every wake. Evaluation is a pure function of the
-//! stored watch, what the chat was already told (`pr_watch_seen`), and a fresh
-//! snapshot of the pull request, so dedupe and the attempt caps are testable
-//! without `gh`. Events are marked told in the same transaction that spends
-//! the attempt, before the turn is sent: a crash can lose one wake but never
-//! repeat one.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -26,20 +12,12 @@ use crate::commands::agent_chat::{SendTurnCommandInput, TurnOrigin};
 use crate::database::pr_watch::{PrWatchRecord, PR_WATCH_ENDED, PR_WATCH_EXHAUSTED};
 use crate::database::DatabaseStore;
 
-/// Checks take minutes, and each pass costs one GitHub read per watch.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(120);
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 pub const MAX_ATTEMPTS_LIMIT: u32 = 10;
-/// Comment-only wakes in a row before watching stops. A head that moves
-/// resets the streak, so this only catches a bot and the agent replying to
-/// each other forever.
 const COMMENT_WAKE_LIMIT: u32 = 10;
-/// A failure waits for the rest of its checks so one push is one wake, but
-/// never longer than this: a check that never finishes cannot hold it back.
 const FAILURE_BATCH_WINDOW_MS: i64 = 10 * 60 * 1000;
 const MAX_LOG_EXCERPTS: usize = 3;
-/// One wake carries at most this many comments and failed checks. Only
-/// what a wake carries is recorded as told; the rest follows next time.
 const MAX_LISTED: usize = 10;
 const MAX_FAILED_LISTED: usize = 20;
 const MAX_EXCERPT_CHARS: usize = 4_000;
@@ -54,7 +32,6 @@ fn kick_signal() -> &'static tokio::sync::Notify {
     KICK.get_or_init(tokio::sync::Notify::new)
 }
 
-/// Run a sweep now instead of at the next interval (a watch was armed).
 pub fn kick() {
     kick_signal().notify_one();
 }
@@ -79,9 +56,6 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-// ── Snapshot ───────────────────────────────────────────────────────────
-
-/// What someone other than the user's own account wrote on the pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Remark {
     pub key: String,
@@ -104,11 +78,9 @@ pub(crate) enum CheckState {
     Success,
     Failure,
     Cancelled,
-    /// Neutral, skipped or stale: finished, and asks nothing of anyone.
     Neutral,
 }
 
-/// One check on the head commit, from `statusCheckRollup`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrCheck {
     pub name: String,
@@ -127,8 +99,6 @@ impl PrCheck {
         }
     }
 
-    /// One check *run*. The start time separates two runs of an integration
-    /// that reuses its details URL; Actions reruns also get a new job URL.
     fn key(&self, head_sha: &str) -> String {
         format!(
             "check:{head_sha}:{}:{}:{}",
@@ -138,7 +108,6 @@ impl PrCheck {
         )
     }
 
-    /// The Actions job behind this check, when it is one.
     fn actions_job_id(&self) -> Option<u64> {
         let url = self.url.as_deref()?;
         let (_, rest) = url.split_once("/actions/runs/")?;
@@ -155,49 +124,29 @@ pub(crate) struct PrView {
     pub base_branch: String,
     pub mergeable: String,
     pub remarks: Vec<Remark>,
-    /// Keys of every review someone else submitted. A review is the only
-    /// container inline comments arrive in, so an unseen key is the cue to
-    /// read them; a review without a body is not a remark on its own.
     pub review_keys: Vec<String>,
-    /// Read in the same query as `head_sha`, so they always belong to it.
     pub checks: Vec<PrCheck>,
-    /// A workflow run on the head has not finished, or that could not be
-    /// ruled out this pass. Its jobs may not show in `checks` yet: see
-    /// [`runs_hold_green`]. Only looked up when the checks alone would read
-    /// as green.
     pub runs_pending: bool,
 }
 
-/// Whether the checks and mergeability alone read as green.
 fn checks_look_green(view: &PrView) -> bool {
     view.checks.iter().all(|c| matches!(c.state, CheckState::Success | CheckState::Neutral))
         && view.checks.iter().any(|c| c.state == CheckState::Success)
         && view.mergeable == "MERGEABLE"
 }
 
-/// Whether green on this head would change anything (a wake to send or an
-/// attempt budget to refill), so the extra workflow-runs read is worth it.
 fn needs_runs_check(watch: &PrWatchRecord, view: &PrView, seen: &HashSet<String>) -> bool {
     checks_look_green(view)
         && (watch.attempts > 0 || (watch.wake_on_green && !seen.contains(&green_key(&view.head_sha))))
 }
 
-/// Workflow runs per page of `actions/runs`; GitHub's maximum.
 const RUNS_PER_PAGE: usize = 100;
-/// Pages read before green is left unconfirmed (1,000 runs on one head).
 const MAX_RUNS_PAGES: u32 = 10;
 
-/// One page of `GET repos/{owner}/{repo}/actions/runs?head_sha=…`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RunsPage {
-    /// A run on this page is unfinished. GitHub adds a run's check runs only
-    /// once its jobs start, so a run queued behind a concurrency group,
-    /// waiting on an environment, or just requested is missing from
-    /// `statusCheckRollup` entirely.
     pub pending: bool,
-    /// Runs on this page.
     pub count: usize,
-    /// Runs on the head across all pages.
     pub total: u64,
 }
 
@@ -341,13 +290,8 @@ pub(crate) fn parse_pr_view(json: &str, viewer: &str) -> Result<PrView, String> 
         {
             continue;
         }
-        // Two keys per review: `review:` is the envelope, retired only once
-        // everything inside it went out (its unseen key keeps the inline
-        // comments being read); `review-body:` is the body as one remark.
         review_keys.push(format!("review:{id}"));
         let body = text(&review["body"]);
-        // An empty approval asks nothing of the agent; an empty COMMENTED
-        // review is the envelope of inline comments, reported as those.
         if body.trim().is_empty() && state != "CHANGES_REQUESTED" {
             continue;
         }
@@ -398,18 +342,12 @@ fn green_key(head_sha: &str) -> String {
     format!("green:{head_sha}")
 }
 
-// ── Evaluation ─────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone)]
 pub(crate) struct WakeReport {
     pub failed: Vec<PrCheck>,
     pub remarks: Vec<Remark>,
     pub conflict: bool,
-    /// Every check passed on the head and it merges cleanly. Only for
-    /// watches that asked for it (`wake_on_green`); it needs no fixing, so
-    /// it spends neither budget.
     pub green: bool,
-    /// Untold items left for the next wake because this one was full.
     pub more_failed: usize,
     pub more_remarks: usize,
 }
@@ -422,14 +360,9 @@ impl WakeReport {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Decision {
-    /// Record progress only.
     Quiet,
-    /// Wake the chat with this report.
     Wake(WakeReport),
-    /// There is news, but the caps are spent: stop and tell the user. The
-    /// news stays untold so re-arming delivers it.
     Exhausted,
-    /// The pull request was merged or closed.
     Ended,
 }
 
@@ -438,8 +371,6 @@ pub(crate) struct Evaluation {
     pub decision: Decision,
     pub next: PrWatchRecord,
     pub mark_seen: Vec<String>,
-    /// The part of `mark_seen` a wake delivers: what to unmark if the turn
-    /// definitely never reached the chat.
     pub delivered: Vec<String>,
 }
 
@@ -466,7 +397,6 @@ pub(crate) fn evaluate(
         next.failure_pending_since_ms = None;
     }
 
-    // The conversation before the watch began is history, not news.
     let mut baseline = Vec::new();
     let mut fresh_remarks = Vec::new();
     if watch.baselined {
@@ -476,9 +406,6 @@ pub(crate) fn evaluate(
         baseline.extend(view.review_keys.iter().cloned());
         next.baselined = true;
     }
-    // Reviews are recorded only once their news is delivered (or there was
-    // none): an unseen review key is what makes the next pass read its
-    // inline comments again.
     let reviews: Vec<String> = view
         .review_keys
         .iter()
@@ -489,11 +416,6 @@ pub(crate) fn evaluate(
     let mut failed = Vec::new();
     let mut more_failed = 0;
     let pending = view.runs_pending || view.checks.iter().any(|c| c.state == CheckState::Pending);
-    // Green checks prove the fix worked only once GitHub also reports the
-    // branch as mergeable: an agent pushing green heads that still conflict
-    // would otherwise get a fresh budget for every conflict wake. A
-    // mergeability still being computed waits for the next pass. Cancelled
-    // runs prove nothing and leave the budget alone.
     let green = !pending && checks_look_green(view);
     if green {
         next.attempts = 0;
@@ -520,15 +442,12 @@ pub(crate) fn evaluate(
         }
     }
     let conflict = view.mergeable == "CONFLICTING" && !seen.contains(&conflict_key(head));
-    // Told even when it predates the watch: an agent that started watching
-    // to learn when CI passes would otherwise wait for news that never comes.
     let green = green && watch.wake_on_green && !seen.contains(&green_key(head));
 
     let more_remarks = fresh_remarks.len().saturating_sub(MAX_LISTED);
     fresh_remarks.truncate(MAX_LISTED);
     let report = WakeReport { failed, remarks: fresh_remarks, conflict, green, more_failed, more_remarks };
     if report.failed.is_empty() && report.remarks.is_empty() && !report.conflict && !report.green {
-        // Nothing new was found inside the unseen reviews either.
         baseline.extend(reviews);
         return Evaluation { decision: Decision::Quiet, next, mark_seen: baseline, delivered: Vec::new() };
     }
@@ -557,8 +476,6 @@ pub(crate) fn evaluate(
         next.comment_streak += 1;
     }
     let mut delivered = Vec::new();
-    // A review is retired only once all of its news went out; until then its
-    // unseen key keeps the inline comments being read.
     if report.more_remarks == 0 {
         delivered.extend(reviews);
     }
@@ -576,8 +493,6 @@ pub(crate) fn evaluate(
     next.last_wake_summary = Some(summary(&report));
     Evaluation { decision: Decision::Wake(report), next, mark_seen, delivered }
 }
-
-// ── Message ────────────────────────────────────────────────────────────
 
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
@@ -608,8 +523,6 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// The agent-facing turn and the short line the transcript shows for it.
-/// `excerpts` is keyed by [`PrCheck::key`].
 pub(crate) fn render_wake(
     watch: &PrWatchRecord,
     view: &PrView,
@@ -637,7 +550,6 @@ pub(crate) fn render_wake(
                 lines.extend(clip(excerpt, MAX_EXCERPT_CHARS).lines().map(|l| format!("  {l}")));
                 lines.push("  ```".into());
             } else if let Some(job) = check.actions_job_id() {
-                // gh serves job logs only once the whole run has finished.
                 lines.push(format!(
                     "  Log: `gh run view --job {job} --log-failed` (available once its workflow run finishes)"
                 ));
@@ -706,7 +618,6 @@ pub(crate) fn render_wake(
     (lines.join("\n"), display)
 }
 
-/// Stable per wake, so a retried send cannot duplicate the turn.
 fn wake_nonce(watch: &PrWatchRecord, mark_seen: &[String]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(watch.generation.to_le_bytes());
@@ -720,11 +631,6 @@ fn wake_nonce(watch: &PrWatchRecord, mark_seen: &[String]) -> String {
     format!("pr-watch:{}:{}", watch.thread_id, &digest[..16])
 }
 
-// ── Fetch ──────────────────────────────────────────────────────────────
-
-/// The repository a watch is pinned to, from its canonical PR URL. Every
-/// read names it explicitly, so a checkout whose branch or remotes change
-/// cannot silently move the watch to another repository's same-numbered PR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrRepo {
     pub host: String,
@@ -732,13 +638,11 @@ pub(crate) struct PrRepo {
 }
 
 impl PrRepo {
-    /// `HOST/OWNER/REPO`, the selector `gh --repo` accepts.
     fn selector(&self) -> String {
         format!("{}/{}", self.host, self.nwo)
     }
 }
 
-/// Parse `https://HOST/OWNER/REPO/pull/NUMBER`, requiring `number` to match.
 pub(crate) fn parse_pr_url(url: &str, number: u32) -> Option<PrRepo> {
     let parsed = url::Url::parse(url).ok()?;
     let host = match parsed.port() {
@@ -754,9 +658,6 @@ pub(crate) fn parse_pr_url(url: &str, number: u32) -> Option<PrRepo> {
     }
 }
 
-/// The account `gh` actually reads as. `GH_TOKEN` can differ from the
-/// configured login, so ask the API rather than local config, and remember
-/// the answer per host and credential so `gh auth switch` is noticed.
 fn viewer_login(repo_path: &Path, host: &str) -> Result<String, String> {
     static VIEWERS: OnceLock<Mutex<HashMap<(String, Option<u64>), (String, Instant)>>> =
         OnceLock::new();
@@ -767,8 +668,6 @@ fn viewer_login(repo_path: &Path, host: &str) -> Result<String, String> {
             return Ok(login.clone());
         }
     }
-    // No `--jq`: token reads go over the native HTTP transport, which only
-    // accepts plain API requests.
     let json = crate::github_budget::run(repo_path, &["api", "user", "--hostname", host], GH_TIMEOUT)
         .map_err(|e| format!("Could not identify the GitHub account: {e}"))?;
     let login = serde_json::from_str::<serde_json::Value>(&json)
@@ -793,7 +692,6 @@ fn fetch_view(repo_path: &Path, pr: &PrRepo, watch: &PrWatchRecord, seen: &HashS
         GH_TIMEOUT,
     )?;
     let mut view = parse_pr_view(&json, &viewer)?;
-    // Inline comments are only ever new inside a new review.
     if view.review_keys.iter().any(|key| !seen.contains(key)) {
         let inline = crate::github::get_pr_inline_comments_fresh(repo_path, &pr.host, &pr.nwo, watch.pr_number)?;
         view.remarks.extend(inline_remarks(inline, &viewer));
@@ -811,7 +709,6 @@ fn fetch_view(repo_path: &Path, pr: &PrRepo, watch: &PrWatchRecord, seen: &HashS
     Ok(view)
 }
 
-/// Drop the colour codes Actions logs carry (`ESC [ ... letter`).
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -843,8 +740,6 @@ fn fetch_excerpts(repo: &Path, pr: &PrRepo, head_sha: &str, failed: &[PrCheck]) 
         .collect()
 }
 
-// ── Sweep ──────────────────────────────────────────────────────────────
-
 pub fn spawn<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -868,8 +763,6 @@ async fn sweep<R: Runtime>(app: &AppHandle<R>) {
     };
     for watch in watches {
         if let Err(error) = sweep_one(app, &watch).await {
-            // Log transitions only: a signed-out CLI would otherwise repeat
-            // the same line every pass.
             if watch.last_error.as_deref() != Some(error.as_str()) {
                 eprintln!("[codemux::pr-watch] #{} for {}: {error}", watch.pr_number, watch.thread_id);
             }
@@ -883,11 +776,9 @@ async fn sweep<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Where a watch runs, or why it can no longer run.
 enum Target {
     Ready { repo: PathBuf, pr: PrRepo, provider: ProviderKind },
     Gone(&'static str),
-    /// The chat itself is gone; nobody is left to show a stopped watch to.
     Deleted,
 }
 
@@ -902,7 +793,6 @@ fn resolve_target<R: Runtime>(app: &AppHandle<R>, watch: &PrWatchRecord) -> Targ
     let Some(workspace) = app.state::<crate::state::AppStateStore>().find_workspace(&watch.workspace_id) else {
         return Target::Gone("The workspace was closed");
     };
-    // `gh` runs on this computer, against this computer's checkout.
     if workspace.host_id.is_some() || workspace.remote_cwd.is_some() {
         return Target::Gone("Pull request watching runs for local workspaces only");
     }
@@ -953,12 +843,7 @@ async fn sweep_one<R: Runtime>(app: &AppHandle<R>, watch: &PrWatchRecord) -> Res
         }
         _ => HashMap::new(),
     };
-    // From before the commit until the wake is delivered or refunded, a
-    // history reopen leaves the chat where it is (`unless_waking`).
     let _waking = matches!(evaluation.decision, Decision::Wake(_)).then(|| Waking::claim(&watch.thread_id));
-    // The write is the commit point: if the watch was re-armed or removed
-    // (or moved by a history reopen) while we fetched, nothing is recorded
-    // and nobody is woken.
     if !db.save_pr_watch_progress(&evaluation.next, &evaluation.mark_seen, now)? {
         return Ok(());
     }
@@ -988,15 +873,6 @@ async fn sweep_one<R: Runtime>(app: &AppHandle<R>, watch: &PrWatchRecord) -> Res
                 crate::commands::agent_chat::send_turn_with_context(app.clone(), provider, input, context).await
             {
                 next.last_error = Some(format!("Could not wake the chat: {error}"));
-                // A send rejected before the provider was asked (no session,
-                // provider unavailable) delivered nothing: hand back the
-                // attempt and the events, so the next pass retries with the
-                // same nonce. Once dispatch was attempted the turn may have
-                // landed, and a duplicate wake is worse than a missed one
-                // the UI reports, so that is not retried.
-                // A durable outbox admission owns retries even when the
-                // first attempt failed before bytes. Never coalesce those
-                // same events into another wake while it is pending/held.
                 let admitted=db.message_delivery_for_message(&next.thread_id,&wake_nonce(&next,&evaluation.delivered)).ok().flatten().is_some();
                 let unmark: &[String] = if admitted {
                     &[]
@@ -1005,16 +881,12 @@ async fn sweep_one<R: Runtime>(app: &AppHandle<R>, watch: &PrWatchRecord) -> Res
                     refunded = true;
                     &evaluation.delivered
                 };
-                // Past the commit point nothing may return `Err`: the
-                // caller's error path would write back the pre-pass record.
                 match db.save_pr_watch_progress_unmarking(&next, unmark, now_ms()) {
                     Ok(true) => {}
                     Ok(false) => return Ok(()),
                     Err(error) => eprintln!("[codemux::pr-watch] {error}"),
                 }
             }
-            // A refunded wake is retried with the same events next pass, and
-            // the phone hears about it then, once.
             if !refunded {
                 crate::web_remote::native_push::pr_event(app, &next, &summary(report));
             }
@@ -1025,13 +897,10 @@ async fn sweep_one<R: Runtime>(app: &AppHandle<R>, watch: &PrWatchRecord) -> Res
         }
         Decision::Quiet | Decision::Ended => {}
     }
-    // Every committed pass moves `last_checked_at_ms`, which the UI shows.
     emit_changed(app, &watch.thread_id, Some(next));
     Ok(())
 }
 
-/// Chats with a wake between its commit (events marked seen, attempt
-/// spent) and its delivery or refund, which both name the chat's thread.
 fn waking() -> std::sync::MutexGuard<'static, HashSet<String>> {
     static WAKING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     WAKING
@@ -1040,7 +909,6 @@ fn waking() -> std::sync::MutexGuard<'static, HashSet<String>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Marks a chat as being woken until dropped.
 struct Waking(String);
 
 impl Waking {
@@ -1056,28 +924,20 @@ impl Drop for Waking {
     }
 }
 
-/// Run `f` (a history reopen merging `thread_id` away) unless a wake for
-/// the chat is in flight, atomically with a wake claiming it: either the
-/// wake's commit finds its watch moved and wakes nobody, or the chat stays.
 pub(crate) fn unless_waking<T>(thread_id: &str, f: impl FnOnce() -> T) -> Option<T> {
     let waking = waking();
     (!waking.contains(thread_id)).then(f)
 }
 
-/// A wake in flight for `thread_id` until the result drops, for tests of
-/// callers of [`unless_waking`].
 #[cfg(test)]
 pub(crate) fn tests_claim_waking(thread_id: &str) -> impl Drop {
     Waking::claim(thread_id)
 }
 
-/// Run `f` with the chats a wake is in flight for, atomically with a wake
-/// claiming one (see [`unless_waking`]): `f` must leave those chats alone.
 pub(crate) fn unless_any_waking<T>(f: impl FnOnce(&HashSet<String>) -> T) -> T {
     f(&waking())
 }
 
-/// Undo what [`evaluate`] spent on a wake that never reached the chat.
 fn refund_wake(next: &mut PrWatchRecord, before: &PrWatchRecord, report: &WakeReport) {
     if report.is_fix() {
         next.attempts = next.attempts.saturating_sub(1);
@@ -1090,8 +950,6 @@ fn refund_wake(next: &mut PrWatchRecord, before: &PrWatchRecord, report: &WakeRe
 
 fn notify_stopped<R: Runtime>(app: &AppHandle<R>, watch: &PrWatchRecord) {
     let state = app.state::<crate::state::AppStateStore>();
-    // A chat whose pane is closed still deserves the notice; clicking it
-    // then opens the workspace.
     let target = state.notification_target_for_thread(&watch.thread_id).or_else(|| {
         let workspace = state.find_workspace(&watch.workspace_id)?;
         Some(crate::state::NotificationTarget {
@@ -1099,7 +957,6 @@ fn notify_stopped<R: Runtime>(app: &AppHandle<R>, watch: &PrWatchRecord) {
             workspace_title: workspace.title.clone(),
             pane_id: String::new(),
             muted: workspace.notifications_muted,
-            // No pane shows this chat, so the user cannot be looking at it.
             in_active_workspace: false,
         })
     });
@@ -1177,7 +1034,6 @@ mod tests {
         }
     }
 
-    /// Apply an evaluation the way the sweep commits it.
     fn commit(eval: &Evaluation, seen: &mut HashSet<String>) -> PrWatchRecord {
         seen.extend(eval.mark_seen.iter().cloned());
         eval.next.clone()
@@ -1254,7 +1110,6 @@ mod tests {
         assert_eq!(next.attempts, 1);
         assert!(seen.contains("comment:old"));
 
-        // Same check run on the next pass: told already.
         let again = evaluate(&next, &v, &seen, 2_000);
         assert!(matches!(again.decision, Decision::Quiet));
     }
@@ -1304,10 +1159,8 @@ mod tests {
         assert_eq!(fourth.next.status, PR_WATCH_EXHAUSTED);
         assert!(fourth.mark_seen.is_empty(), "untold so re-arming delivers it");
 
-        // Cancelled runs prove nothing.
         let cancelled = evaluate(&w, &view("h2", vec![], vec![check("ci", CheckState::Cancelled, 5)]), &seen, 11);
         assert_eq!(cancelled.next.attempts, 3);
-        // Green on a new head refills the budget.
         let green = evaluate(
             &w,
             &view("h2", vec![], vec![check("ci", CheckState::Success, 5), check("docs", CheckState::Neutral, 6)]),
@@ -1335,7 +1188,6 @@ mod tests {
         assert!(matches!(eval.decision, Decision::Exhausted));
         assert!(eval.mark_seen.is_empty());
 
-        // A review with nothing new inside is recorded on a quiet pass.
         let mut quiet = view("h1", vec![], vec![]);
         quiet.review_keys = vec!["review:R2".into()];
         let eval = evaluate(&watch(), &quiet, &HashSet::new(), 0);
@@ -1356,7 +1208,6 @@ mod tests {
         let capped = evaluate(&w, &view("h1", vec![comment("x", "hi")], vec![]), &seen, 100);
         assert!(matches!(capped.decision, Decision::Exhausted));
 
-        // A moved head resets the streak.
         let moved = evaluate(&w, &view("h2", vec![comment("x", "hi")], vec![]), &seen, 100);
         assert!(matches!(moved.decision, Decision::Wake(_)));
         assert_eq!(moved.next.comment_streak, 1);
@@ -1382,8 +1233,6 @@ mod tests {
 
     #[test]
     fn green_checks_do_not_refill_the_budget_while_the_conflict_stays() {
-        // An agent that pushes green heads without resolving the conflict
-        // spends one attempt per head, then watching stops.
         let mut seen = HashSet::new();
         let mut w = watch();
         let green = || vec![check("test", CheckState::Success, 1)];
@@ -1400,12 +1249,10 @@ mod tests {
         v.mergeable = "CONFLICTING".into();
         assert!(matches!(evaluate(&w, &v, &seen, 3).decision, Decision::Exhausted));
 
-        // Still being computed after a push, or not reported: no refill yet.
         for unknown in ["UNKNOWN", ""] {
             v.mergeable = unknown.into();
             assert_eq!(evaluate(&w, &v, &seen, 4).next.attempts, 3, "{unknown:?}");
         }
-        // Resolved and green: the fix worked, the budget refills.
         v.mergeable = "MERGEABLE".into();
         assert_eq!(evaluate(&w, &v, &seen, 5).next.attempts, 0);
     }
@@ -1440,7 +1287,6 @@ mod tests {
         assert!(text.contains("  > this unwrap panics"));
         assert!(text.contains("automatic fix attempt 1 of 3"));
 
-        // Without an excerpt the agent is told how to fetch the log itself.
         let (text, _) = render_wake(&w, &v, &report, &HashMap::new());
         assert!(text.contains("`gh run view --job 7 --log-failed`"));
         assert_eq!(display, "PR #42 — 1 check failed, 1 new comment");
@@ -1475,7 +1321,6 @@ mod tests {
         let (text, _) = render_wake(&first.next, &v, report, &HashMap::new());
         assert!(text.contains("- and 3 more, in the next update"));
 
-        // The remainder goes out next time, and only then is the review retired.
         let next = commit(&first, &mut seen);
         let second = evaluate(&next, &v, &seen, 1);
         let Decision::Wake(report) = &second.decision else { panic!() };
@@ -1503,8 +1348,6 @@ mod tests {
             in_reply_to_id: None,
             pull_request_review_id: Some(9),
         };
-        // What fetch_view builds: the parsed view plus the review's inline
-        // comments, read because the review envelope is unseen.
         let fetch = |seen: &HashSet<String>| {
             let mut v = parse_pr_view(json, "me").unwrap();
             if v.review_keys.iter().any(|k| !seen.contains(k)) {
@@ -1540,7 +1383,6 @@ mod tests {
         assert_eq!(next.attempts, 0);
         assert_eq!(next.last_wake_at_ms, None);
         assert!(!eval.delivered.is_empty());
-        // The retry carries the same events, so the same nonce.
         let again = evaluate(&next, &view("h1", vec![], vec![check("ci", CheckState::Failure, 1)]), &HashSet::new(), 6);
         assert_eq!(wake_nonce(&again.next, &again.delivered), wake_nonce(&eval.next, &eval.delivered));
     }
@@ -1550,10 +1392,8 @@ mod tests {
         let passing = |head: &str| view(head, vec![], vec![check("ci", CheckState::Success, 1), check("docs", CheckState::Neutral, 2)]);
         let mut seen = HashSet::new();
 
-        // A watch the user armed keeps its quiet green.
         assert!(matches!(evaluate(&watch(), &passing("h1"), &seen, 1).decision, Decision::Quiet));
 
-        // Asked for, green is news even on the first pass after arming.
         let mut w = PrWatchRecord {
             wake_on_green: true,
             baselined: false,
@@ -1576,16 +1416,13 @@ mod tests {
         assert_eq!(refunded.comment_streak, 4);
         w = commit(&eval, &mut seen);
 
-        // Told once per head.
         assert!(matches!(evaluate(&w, &passing("h1"), &seen, 2).decision, Decision::Quiet));
-        // Pending, failing or conflicting heads are not green.
         let pending = view("h2", vec![], vec![check("ci", CheckState::Success, 1), check("lint", CheckState::Pending, 2)]);
         assert!(matches!(evaluate(&w, &pending, &seen, 3).decision, Decision::Quiet));
         let unsettled = PrView { mergeable: "UNKNOWN".into(), ..passing("h2") };
         assert!(matches!(evaluate(&w, &unsettled, &seen, 3).decision, Decision::Quiet));
         let eval = evaluate(&w, &passing("h2"), &seen, 4);
         assert!(matches!(&eval.decision, Decision::Wake(report) if report.green));
-        // An exhausted comment streak does not hold green back.
         let w = PrWatchRecord { comment_streak: COMMENT_WAKE_LIMIT, head_sha: Some("h2".into()), ..w };
         let eval = evaluate(&w, &passing("h2"), &seen, 5);
         assert!(matches!(&eval.decision, Decision::Wake(report) if report.green));
@@ -1598,8 +1435,6 @@ mod tests {
         let w = PrWatchRecord { wake_on_green: true, head_sha: Some("h1".into()), attempts: 2, ..watch() };
         let mut seen = HashSet::new();
 
-        // Only a head that would otherwise be green and newsworthy pays for
-        // the workflow-runs read.
         assert!(needs_runs_check(&w, &passing("h1"), &seen));
         assert!(needs_runs_check(&PrWatchRecord { wake_on_green: false, ..w.clone() }, &passing("h1"), &seen));
         let quiet = PrWatchRecord { wake_on_green: false, attempts: 0, ..w.clone() };
@@ -1612,13 +1447,11 @@ mod tests {
         assert!(!needs_runs_check(&PrWatchRecord { attempts: 0, ..w.clone() }, &passing("h1"), &seen));
         seen.clear();
 
-        // A run still queued keeps the head pending: no wake, no refund.
         let queued = PrView { runs_pending: true, ..passing("h1") };
         let eval = evaluate(&w, &queued, &seen, 1);
         assert!(matches!(eval.decision, Decision::Quiet), "{:?}", eval.decision);
         assert_eq!(eval.next.attempts, 2);
         assert!(!eval.mark_seen.contains(&green_key("h1")));
-        // Once it finishes, green arrives.
         let eval = evaluate(&w, &passing("h1"), &seen, 2);
         assert!(matches!(&eval.decision, Decision::Wake(report) if report.green));
         assert_eq!(eval.next.attempts, 0);
@@ -1630,7 +1463,6 @@ mod tests {
         let w = PrWatchRecord { wake_on_green: true, head_sha: Some("h1".into()), attempts: 2, ..watch() };
         let mut seen = HashSet::new();
 
-        // Pass 1: the read times out. Not green, nothing refunded or marked.
         let failed = PrView {
             runs_pending: runs_hold_green(|_| Err("gh timed out after 15s".into()), "o/r @ h1"),
             ..passing.clone()
@@ -1640,10 +1472,8 @@ mod tests {
         assert_eq!(eval.next.attempts, 2);
         let w = commit(&eval, &mut seen);
         assert!(!seen.contains(&green_key("h1")));
-        // So the next pass asks again.
         assert!(needs_runs_check(&w, &passing, &seen));
 
-        // Pass 2: the read recovers and shows every run finished.
         let done = r#"{"workflow_runs":[{"status":"completed","conclusion":"success"}]}"#;
         let recovered = PrView { runs_pending: runs_hold_green(|_| Ok(done.into()), "o/r @ h1"), ..passing.clone() };
         let eval = evaluate(&w, &recovered, &seen, 2);
@@ -1670,7 +1500,6 @@ mod tests {
         ] {
             assert!(!runs_hold_green(|_| Err(permanent.into()), "t"), "{permanent}");
         }
-        // An unexpected body will not change on retry either.
         assert!(!runs_hold_green(|_| Ok(r#"{"message":"weird"}"#.into()), "t"));
     }
 
@@ -1687,7 +1516,6 @@ mod tests {
         let tail_queued = page(tail, 150);
         let tail_done = page(vec!["completed"; 50], 150);
 
-        // A queued run only on page 2 still holds green back.
         let mut asked = Vec::new();
         let pending = runs_hold_green(
             |n| {
@@ -1699,7 +1527,6 @@ mod tests {
         assert!(pending);
         assert_eq!(asked, vec![1, 2]);
 
-        // Every page finished: green, and nothing past the last page is read.
         let mut asked = Vec::new();
         let pending = runs_hold_green(
             |n| {
@@ -1711,13 +1538,11 @@ mod tests {
         assert!(!pending);
         assert_eq!(asked, vec![1, 2]);
 
-        // A failure on a later page counts like a failure on the first.
         assert!(runs_hold_green(
             |n| if n == 1 { Ok(full_done.clone()) } else { Err("gh timed out after 15s".into()) },
             "t",
         ));
 
-        // More runs than the page limit covers: green stays unconfirmed.
         let mut asked = 0;
         let endless = page(vec!["completed"; RUNS_PER_PAGE], 5_000);
         assert!(runs_hold_green(

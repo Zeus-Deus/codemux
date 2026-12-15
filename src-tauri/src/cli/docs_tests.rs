@@ -219,7 +219,6 @@ fn outside_agents_guide_cli_examples_parse() {
     let starts = command_starts();
     let mut verbs = BTreeSet::new();
     let mut checked = 0;
-    // The kinds of non-shell example that started `codemux`.
     let mut configs = BTreeSet::new();
     for (doc, text) in DOCS {
         for fence in fences(text) {
@@ -228,7 +227,6 @@ fn outside_agents_guide_cli_examples_parse() {
                     for words in commands(line) {
                         let Some(argv) = invocation(&words, &starts) else { continue };
                         check(doc, line, &argv);
-                        // The first word after the root flags names the command.
                         verbs.extend(argv.iter().skip(1).find(|word| !word.starts_with('-') && starts.contains(word.as_str())).cloned());
                         checked += 1;
                     }

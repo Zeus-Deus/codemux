@@ -33,11 +33,6 @@ import {
   type DraftKey,
 } from "./pr-drafts";
 
-/**
- * Which bar the PR earns. Reviewer is the fallback: if we can't tell
- * whether you wrote this PR, offering a review is harmless and offering
- * a merge is not.
- */
 export type ActionBarState =
   | "record"
   | "reviewer"
@@ -47,62 +42,36 @@ export type ActionBarState =
 
 export type PendingStateChange = "ready" | "close" | "reopen";
 
-/** One-shot requests from the bar and the notice slot, one at a time. */
 export type PendingWork = PendingStateChange | "pull" | "stash-pull";
 
 export interface ActionBarProps {
   state: ActionBarState;
   draftKey: DraftKey;
-  /** Green: "12 checks passed · 1 approval · no conflicts".
-   *  Blocked: the reason, in words. */
   sentence: string;
-  /** Blocked bars carry a conflict-specific extra action. */
   blockedByConflicts?: boolean;
-  /** The status symbol beside a blocked sentence: a failed check, one
-   *  still running, or a block the person has to clear. */
   blockedKind?: "failed" | "working" | "needs-you" | "idle";
   merging: boolean;
   submitting: boolean;
   mergeStrategy: string;
-  /** Per-operation declarations. A control whose operation is undeclared
-   *  is not drawn — never drawn-and-disabled, which would need a reason
-   *  in words for something that can never work here (binding rule 5). */
   canRequestChanges: boolean;
   canApprove: boolean;
   canComment: boolean;
   canMerge: boolean;
   canChangeState: boolean;
-  /** A request in flight. A state change's own button shows progress;
-   *  every state button waits while anything is in flight (a pull from
-   *  the notice included), since the click would be dropped anyway. */
   pending?: PendingWork | null;
   onSubmitReview: (event: string, body: string) => void;
   onOpenMergeSheet: () => void;
   onPickStrategy: (strategy: string) => void;
   onReadyForReview: () => void;
   onClose: () => void;
-  /** Record bar only: offered when a closed PR may be reopened here. */
   onReopen?: () => void;
   onRebase?: () => void;
-  /** Conflicts only: hands the merge to an agent in a worktree thread. */
   onResolveConflicts?: () => Promise<unknown>;
 }
 
-/**
- * One bar, bottom of the detail, four shapes.
- *
- * Binding rule 1 is enforced structurally: every state ends with a
- * button carrying `data-testid="review-primary-action"`, and every
- * button style in `review-ui` shares one geometry — same height, same
- * padding, same radius. A state change repaints the primary and rewrites
- * the sentence beside it; it never moves or resizes it. That is why
- * Merge stays visible while blocked instead of disappearing: its
- * disabled state is where the reason lives.
- */
 export function ReviewActionBar(props: ActionBarProps) {
   const { state, sentence, merging } = props;
   const pending = props.pending ?? null;
-  // Per instance: the page can show two detail columns at once.
   const sentenceId = useId();
 
   return (
@@ -200,11 +169,6 @@ export function ReviewActionBar(props: ActionBarProps) {
               Rebase
             </button>
           )}
-          {/* No strategy while the branch conflicts: picking how to
-              merge is a decision about a merge that can't run, and the
-              room it takes is room the blocking reason needs to stay in
-              words rather than an ellipsis (binding rule 5). It returns
-              the moment the conflict does — Merge itself never moves. */}
           {!props.blockedByConflicts && props.canMerge && (
             <StrategyPicker
               value={props.mergeStrategy}
@@ -218,9 +182,6 @@ export function ReviewActionBar(props: ActionBarProps) {
             data-testid="review-primary-action"
             className={state === "author-green" ? btnGreenSolid : btnGreenMuted}
             onClick={props.onOpenMergeSheet}
-            // Blocked Merge is still a real control: it opens the sheet,
-            // where the host has the final say. What it never does is
-            // pretend the block isn't there — that's the sentence's job.
             aria-describedby={sentenceId}
           >
             {merging ? (
@@ -239,14 +200,6 @@ export function ReviewActionBar(props: ActionBarProps) {
   );
 }
 
-/**
- * Close takes two taps.
- *
- * Closing notifies everyone watching the PR, and Close sits right beside
- * the primary, so one stray click must not do it. The first tap arms the
- * button in place ("Confirm close"); it disarms by itself after a few
- * seconds, so an armed button is never left waiting for a later click.
- */
 export const CLOSE_CONFIRM_MS = 3000;
 
 function ConfirmCloseButton({
@@ -296,13 +249,6 @@ function ConfirmCloseButton({
   );
 }
 
-/**
- * Ember, and sitting to the left of Rebase and Merge.
- *
- * It never takes the primary slot: resolving conflicts with an agent
- * starts work, it doesn't complete the merge, and the button that
- * completes the merge must stay where it was (binding rule 1).
- */
 function ResolveWithAgentButton({ onResolve }: { onResolve: () => Promise<unknown> }) {
   const [starting, setStarting] = useState(false);
   return (
@@ -364,13 +310,6 @@ function StrategyPicker({
   );
 }
 
-/**
- * The reviewer bar: a field that becomes a composer, and three verdicts.
- *
- * The text lives in the module-level draft map, not in this component's
- * state — a 2.5s poll, a tab switch or a failed submit must all leave it
- * exactly where it was (binding rule 4).
- */
 function ReviewerBar({
   draftKey,
   submitting,
@@ -383,8 +322,6 @@ function ReviewerBar({
   const [expanded, setExpanded] = useState(() => getReviewDraft(draftKey).length > 0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Switching PR swaps in that PR's own draft rather than carrying this
-  // one's across.
   const lastKey = useRef(draftKey);
   useEffect(() => {
     if (lastKey.current === draftKey) return;
@@ -399,9 +336,6 @@ function ReviewerBar({
     setReviewDraft(draftKey, value);
   };
 
-  // Comment and Request changes need words; Approve does not. Asked here
-  // so the control is unavailable with the reason on it, rather than
-  // available, clicked, and refused by the host.
   const needsWords = (event: string) => reviewBodyRequirement(event, text);
 
   const submit = (event: string) => {
@@ -466,9 +400,6 @@ function ReviewerBar({
             {submitting ? "Sending" : "Approve"}
           </button>
         )}
-        {/* GitLab has no request-changes verdict, so its adapter does not
-            declare the operation and this control is not drawn there at
-            all — rather than drawn and refused. */}
         {canRequestChanges && (
           <button
             type="button"

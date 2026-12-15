@@ -1,4 +1,3 @@
-//! Independent top-level workspaces launched by an identified in-app chat.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -72,7 +71,6 @@ impl LaunchArgs {
     }
 }
 
-/// The provider an instance ID such as `hermes:coder` or `claude:work` names.
 fn target_provider(target: &crate::agent_control::selection::ProviderSelection) -> Option<ProviderKind> {
     super::delegation::parse_provider(target.instance_id.split(':').next().unwrap_or_default())
 }
@@ -138,8 +136,6 @@ fn resolve_base(
     repo: &Path,
     base: Option<&str>,
 ) -> Result<String, String> {
-    // Resolve before the async hand-off, from the caller's checkout rather
-    // than the parent repository's possibly different checked-out branch.
     let cwd = if base.is_some() {
         repo
     } else {
@@ -157,10 +153,6 @@ fn resolve_base(
     .map_err(|error| format!("Cannot resolve base {}: {error}", base.unwrap_or("HEAD")))
 }
 
-/// The base a new workspace records: the caller's base only when it is a
-/// literal branch name. `HEAD`, relative revisions such as `HEAD~2` and
-/// commit ids name something else once read from the new worktree, so the
-/// resolved commit is recorded for them instead.
 fn base_label(repo: &Path, base: Option<&str>) -> Option<String> {
     let base = base?;
     let literal = base != "HEAD"
@@ -206,8 +198,6 @@ impl LaunchState {
         {
             return Err("This chat already has 6 workspace launches in flight. Wait for them to start before launching more.".into());
         }
-        // Read refs while holding the reservation lock: a completed launch
-        // must remain visible either here or in the pending set.
         let mut existing = existing()?;
         existing.extend(
             pending
@@ -251,8 +241,6 @@ pub struct WorkspaceLaunchHost<R: Runtime> {
 
 impl<R: Runtime> WorkspaceLaunchHost<R> {
     pub fn new(app: AppHandle<R>) -> Self {
-        // Registration and native per-call hosts share checkout reservations.
-        // manage keeps the existing value if another host initialized it first.
         app.manage(Arc::new(LaunchState::default()));
         let state = app.state::<Arc<LaunchState>>().inner().clone();
         Self {
@@ -268,8 +256,6 @@ impl<R: Runtime> WorkspaceLaunchHost<R> {
     }
 
     fn offered_providers(&self, caller: &HostCaller) -> Vec<ProviderKind> {
-        // Hermes runs a configured profile, not a binary on PATH, and is
-        // offered only where the caller maps to its full-access mode.
         let hermes = self.app.try_state::<crate::database::DatabaseStore>().is_some_and(|db| {
             crate::agent_control::selection::profiles(&db).is_ok_and(|profiles| !profiles.is_empty())
         });
@@ -282,8 +268,6 @@ impl<R: Runtime> WorkspaceLaunchHost<R> {
             .collect()
     }
 
-    /// The configured instance a launch runs. Hermes always names a profile:
-    /// the caller's own when it is a Hermes chat, otherwise an explicit target.
     fn selection(
         &self,
         caller: &HostCaller,
@@ -340,7 +324,6 @@ impl<R: Runtime> WorkspaceLaunchHost<R> {
             Ok(existing)
         })?;
         let branch = reservation.key.1.clone();
-        // Even an orphaned checkout must not be reused for independent work.
         if crate::git::conventional_worktree_path(&repo, &branch).is_some_and(|path| path.exists())
         {
             return Err(format!(
@@ -369,7 +352,6 @@ impl<R: Runtime> WorkspaceLaunchHost<R> {
         let operation = admission.receipt.operation_id;
         if control.thread_id().is_some() {control.admitted=Some(crate::agent_control::AdmittedAuthority::Operation {operation_id:operation.clone()});}
         tauri::async_runtime::spawn(async move {
-            // The tool returns before this task updates the workspace layout.
             let _shutdown_admission = shutdown_admission;
             let outcome = start(&app, &caller, input, provider, target, repo, branch, base, &thread).await;
             if outcome.is_err() {
@@ -385,7 +367,6 @@ impl<R: Runtime> WorkspaceLaunchHost<R> {
                     .add_notification(None, pane, error.clone(), NotificationLevel::Attention)
                     .is_err()
                 {
-                    // The caller's pane may have closed while startup ran.
                     let _ = state.add_notification(None, None, error, NotificationLevel::Attention);
                 }
                 crate::state::emit_app_state(&app);
@@ -396,12 +377,6 @@ impl<R: Runtime> WorkspaceLaunchHost<R> {
     }
 }
 
-/// The new workspace's setup runs on after this launch returned and after the
-/// chat's turn ended, so it asks only what the person withdraws: it stops
-/// once they stop or delete the chat or narrow its mode
-/// ([`service::authorize_background`]), as a plugin's worktree setup does.
-/// The create's own steps pass unchecked as before: `start` authorizes the
-/// chat before it and again before the new chat starts.
 fn setup_checkpoint<R: Runtime>(
     app: &AppHandle<R>,
     control: &crate::agent_control::ControlCaller,
@@ -439,15 +414,12 @@ async fn start<R: Runtime>(
         )
         .await
         .map_err(|error| error.to_string())?;
-        // Provider preparation may yield while another launch creates the checkout.
         if crate::git::conventional_worktree_path(&repo, &branch).is_some_and(|path| path.exists())
         {
             return Err(format!(
                 "A worktree path already exists for '{branch}'. Choose a new branch."
             ));
         }
-        // `base` is the commit resolved before admission, labelled with the
-        // branch the caller named, if any.
         let created = super::workspace::create_worktree_checked(
             app.clone(),
             crate::workspace_service::WorktreeRequest {
@@ -471,8 +443,6 @@ async fn start<R: Runtime>(
         let state = app.state::<AppStateStore>();
         state.rename_workspace(&created.workspace_id, input.title);
         crate::state::emit_app_state(app);
-        // Keep a failed launch's checkout for inspection: setup scripts may
-        // already have written files, so automatic deletion is not safe.
         prepared
             .materialize(app, &control, created.workspace_id.clone(), thread)
             .await
@@ -617,8 +587,6 @@ mod tests {
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
         let registered = WorkspaceLaunchHost::new(handle.clone());
-        // Native dispatch constructs a host for each call. Keep reservations
-        // in flight to isolate the checkout cap from the root execution budget.
         let reserve = || {
             let host = WorkspaceLaunchHost::new(handle.clone());
             host.state.reserve("parent", Path::new("/repo"), &args(), || Ok(HashSet::new())).unwrap()

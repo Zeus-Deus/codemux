@@ -84,7 +84,6 @@ vi.mock("@/tauri/commands", async (importActual) => {
     activateWorkspace: h.activateWorkspace,
   };
 });
-// The pull dialog has its own tests; keep it out of the section's DOM.
 vi.mock("./pull-to-device-dialog", () => ({ PullToDeviceDialog: () => null }));
 
 import { DevicesSection } from "./devices-section";
@@ -140,7 +139,6 @@ describe("DevicesSection", () => {
     expect(screen.getByText("Remote Control serving")).toBeInTheDocument();
     expect(screen.getByText("deus@zeus")).toBeInTheDocument();
     expect(screen.getByText(/2 workspaces · 1 project · 4\.10 GB/)).toBeInTheDocument();
-    // Online cards start expanded: rows and the kind pill are visible.
     expect(screen.getByText("passpage-ui-polish")).toBeInTheDocument();
     expect(screen.getByText("repo root")).toBeInTheDocument();
 
@@ -172,7 +170,6 @@ describe("DevicesSection", () => {
 
     expect(screen.getByText("Needs attention")).toBeInTheDocument();
     expect(screen.getByText("codemux-remote is not installed on this host")).toBeInTheDocument();
-    // Still reachable, so it starts expanded like an online card.
     expect(screen.getByText("media")).toBeInTheDocument();
   });
 
@@ -222,8 +219,6 @@ describe("DevicesSection", () => {
     expect(h.workspacesWorktreeSizes).not.toHaveBeenCalled();
     unmount();
 
-    // Three settled ids go to the backend; it answers for the two
-    // worktrees (one unmeasured) and omits the protected root.
     h.settled = [
       { id: "wt-1", at: 1 },
       { id: "wt-2", at: 2 },
@@ -254,17 +249,13 @@ describe("Open on host action", () => {
   });
 
   it("offers 'Open on <host>' and drives the no-pull command when the host is configured", async () => {
-    // server id matches the sync row's host_server_id
     h.hosts = [host(5, "homelab", "host-7")];
     render(<DevicesSection />);
 
-    // No status yet → the card starts folded; open it to reach the row.
     fireEvent.click(screen.getByRole("button", { name: "Expand homelab" }));
     fireEvent.click(screen.getByRole("button", { name: "Open on homelab" }));
 
     await waitFor(() => expect(h.workspaceOpenOnHost).toHaveBeenCalledWith(99));
-    // It activates the freshly-created local attach-in-place workspace and
-    // dismisses the page so the user lands on the running terminal.
     await waitFor(() =>
       expect(h.activateWorkspace).toHaveBeenCalledWith("ws-new-local"),
     );
@@ -272,7 +263,6 @@ describe("Open on host action", () => {
   });
 
   it("offers only 'Pull here' when the workspace's host is NOT configured on this device", () => {
-    // host-7 unknown here → can't SSH → no in-place open
     render(<DevicesSection />);
 
     fireEvent.click(screen.getByRole("button", { name: "Expand Another device" }));

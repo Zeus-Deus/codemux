@@ -1,12 +1,3 @@
-/**
- * Reads what the plugin host actually sends into the UI's contract shapes.
- * The host writes `null` for absent optional fields, keeps unknown fields and
- * values from newer versions, and returns a placeholder for records it could
- * not read. Nothing here throws: a malformed entry loses the parts the UI
- * cannot use (an unknown view placement, a setting type it cannot edit), and
- * an entry without an installation id is dropped, so one bad record never
- * takes the plugin list, the sidebar or a transcript down with it.
- */
 import type {
   PluginAction,
   PluginCatalogue,
@@ -37,7 +28,6 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 const texts = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 const records = (value: unknown): Data[] => (Array.isArray(value) ? value.filter(isRecord) : []);
-/** `null` and absent both mean "not set". */
 const optional = <K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } =>
   (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
 
@@ -92,7 +82,6 @@ function readAction(value: Data): PluginAction | null {
   };
 }
 
-/** A view at a placement this client does not know is never offered. */
 function readView(value: Data): PluginView | null {
   const id = text(value.id);
   const title = text(value.title);
@@ -103,7 +92,6 @@ function readView(value: Data): PluginView | null {
   return { id, title, entry: text(value.entry) ?? "", placement: placement as PluginView["placement"] };
 }
 
-/** A setting type this client cannot edit is left to the host; its stored value is untouched. */
 function readSetting(value: Data): PluginSetting | null {
   const key = text(value.key);
   const label = text(value.label);
@@ -124,7 +112,6 @@ function readStatusItem(value: Data): PluginThreadStatusItem | null {
   return id === undefined || title === undefined ? null : { id, title, ...optional("viewId", text(value.viewId)) };
 }
 
-/** Rule values are kept as sent (minus nulls); the sidebar drops views whose rules it does not know. */
 function readSidebarView(value: Data): PluginSidebarView | null {
   const id = text(value.id);
   const title = text(value.title);
@@ -253,7 +240,6 @@ function readSettings(value: unknown): { settings: Record<string, PluginSettingV
   return { settings, storedSecrets };
 }
 
-/** An installation as the UI uses it, or null when it has no usable identity. */
 export function readPluginInstallation(value: unknown): PluginInstallation | null {
   if (!isRecord(value)) return null;
   const installationId = text(value.installationId);
@@ -293,7 +279,6 @@ export function readPluginInstallation(value: unknown): PluginInstallation | nul
     digest: text(value.digest) ?? "",
     enabled: value.enabled === true,
     consentedDigest: text(value.consentedDigest) ?? null,
-    // A state from a newer host runs nothing here until this one understands it.
     status: status !== undefined && STATUSES.has(status as PluginInstallationStatus)
       ? (status as PluginInstallationStatus)
       : "incompatible",
@@ -306,7 +291,6 @@ export function readPluginInstallation(value: unknown): PluginInstallation | nul
   };
 }
 
-/** The catalogue, or null when the answer is not one (an older or broken host). */
 export function readPluginCatalogue(value: unknown): PluginCatalogue | null {
   if (!isRecord(value) || !Array.isArray(value.installations)) return null;
   const unavailable = isRecord(value.unavailable) ? text(value.unavailable.message) : undefined;
@@ -330,12 +314,6 @@ function readImage(value: Data): PluginResultImage | null {
     : null;
 }
 
-/**
- * An invoke answer. Intents this client cannot read are counted, never
- * applied, so a newer plugin degrades to a notice. A card is left out: a
- * person's invocation shows no card, and transcript cards are read from the
- * recorded tool result (`cards.ts`).
- */
 export function readPluginInvokeResult(value: unknown): PluginInvokeResult {
   if (!isRecord(value)) return {};
   const intents: PluginClientIntent[] = [];

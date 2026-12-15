@@ -1,4 +1,3 @@
-//! Authenticated in-process transport. Identity never comes from tool arguments.
 use super::{
     permissions::Ceiling,
     registry::{self, Presentation, Route},
@@ -18,7 +17,6 @@ use tauri::{AppHandle, Manager, Runtime};
 
 pub struct OrchestrationHost<R: Runtime>(pub AppHandle<R>);
 
-/// In-app tools served outside the registry, on their own host routes.
 const HOST_ROUTED: &[&str] = &[
     "delegate_task",
     "task_status",
@@ -30,20 +28,16 @@ const HOST_ROUTED: &[&str] = &[
     "delegate_remote_task",
 ];
 
-/// The raw name of a Codemux tool an in-app chat calls through its host.
 pub(crate) fn tool_name(name: &str) -> Option<&str> {
     name.strip_prefix("mcp__codemux__")
         .filter(|raw| registry::served(raw, Audience::InApp).is_some() || HOST_ROUTED.contains(raw))
 }
 
-/// How the registry sees an in-app chat when it lists tools.
 pub(crate) fn in_app_view<R: Runtime>(app: &AppHandle<R>, caller: &HostCaller) -> CallerView {
     let collaboration = app.try_state::<DatabaseStore>().is_some_and(|db| crate::commands::delegation::setting_on(&db));
     CallerView::in_app(caller.provider, caller.permission_mode.as_deref(), collaboration)
 }
 
-/// The registry's in-app tools for `view`, as host tools: Agent collaboration
-/// tools for the orchestration host, the rest (plugin tools) for the plugin host.
 pub(crate) fn host_tools(view: &CallerView, collaboration_tools: bool) -> Vec<McpTool> {
     registry::list(view)
         .into_iter()
@@ -278,8 +272,6 @@ pub(crate) async fn call_with_id<R: Runtime>(
     Err("provider_control_denied: tool is unavailable to authenticated chat callers".into())
 }
 
-/// Fills a missing or null `workspace_id` with the calling chat's workspace.
-/// Returns whether it was missing: a launch without one gets a child workspace.
 fn caller_workspace<R: Runtime>(
     app: &AppHandle<R>,
     actor: &crate::delegation::app::NativeActor,
@@ -296,8 +288,6 @@ fn caller_workspace<R: Runtime>(
     Ok(true)
 }
 
-/// In-app thread tools name their target thread; a missing or null
-/// `workspace_id` is that thread's. Outside calls pass through unchanged.
 pub(super) fn target_workspace<R: Runtime>(app: &AppHandle<R>, route: Route<'_>, mut args: Value) -> Result<Value, ControlError> {
     if matches!(route, Route::Outside) {
         return Ok(args);
@@ -315,8 +305,6 @@ pub(super) fn target_workspace<R: Runtime>(app: &AppHandle<R>, route: Route<'_>,
     Ok(args)
 }
 
-/// The caller's view of the providers it may launch: instance IDs, models,
-/// the Plan mode chats always have, and what an omitted mode inherits.
 pub(super) async fn in_app_capabilities<R: Runtime>(
     app: &AppHandle<R>,
     caller: &ControlCaller,
@@ -359,7 +347,6 @@ pub(super) async fn in_app_capabilities<R: Runtime>(
     Ok(result)
 }
 
-/// `thread_list` and `thread_search` across the caller's project.
 pub(super) fn in_app_inventory<R: Runtime>(
     app: &AppHandle<R>,
     actor: &crate::delegation::app::NativeActor,
@@ -398,9 +385,6 @@ pub(super) async fn in_app_create_threads<R: Runtime>(
     use sha2::{Digest, Sha256};
     let child_workspace = caller_workspace(app, actor, &mut args)?;
     let run = actor.permit.identity().map_err(|e| ControlError::new(ErrorCode::StaleCaller, e))?.run_id;
-    // A retry without an explicit key must recover the same per-entry
-    // receipts, including after a partially successful batch, so the key is
-    // computed from the arguments after the caller's workspace is filled in.
     let implicit = serde_json::to_vec(&json!({"session":actor.session_id,"run":run,"args":args,"child_workspace":child_workspace}))
         .map_err(|e| ControlError::new(ErrorCode::SerializationFailed, e.to_string()))?;
     let implicit_key = format!("batch:{:x}", Sha256::digest(implicit));
@@ -412,8 +396,6 @@ pub(super) async fn in_app_create_threads<R: Runtime>(
         .client_request_id
         .unwrap_or(implicit_key);
     service::identifier(&key, "client_request_id", 128)?;
-    // Keep the returned caller key intact while bounding every entry
-    // key, including its suffix, in the launch journal's 128 bytes.
     let mut receipts = vec![];
     for (index, mut entry) in input.threads.into_iter().enumerate() {
         let result = async {
@@ -446,8 +428,6 @@ fn inherit_selection<R: Runtime>(
     {
         let db = app.state::<DatabaseStore>();
         let instance = super::selection::current_instance(&db, &actor.thread_id, actor.provider)?;
-        // Instance identity is inherited, model/options are inherited only
-        // when the caller has not requested a different model.
         let record = db
             .get_agent_chat_session(&actor.thread_id)
             .ok_or_else(|| ControlError::new(ErrorCode::StaleCaller, "Calling chat no longer exists"))?;
@@ -457,9 +437,6 @@ fn inherit_selection<R: Runtime>(
             .cloned()
             .unwrap_or_else(|| json!(record.model));
         let mut options = json!({});
-        // An option the launch names itself is never replaced by the
-        // caller's. Tier and fast mode are one choice, so either opts out of
-        // inheriting both.
         let explicit = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
         if model == json!(record.model) {
             if let Some(effort) = record.effort.filter(|_| !explicit("effort")) {
@@ -469,7 +446,6 @@ fn inherit_selection<R: Runtime>(
                 options["context_window"] = json!(window);
             }
             if !explicit("service_tier") && !explicit("fast_mode") {
-                // The stored flag is derived from the tier, which wins.
                 if !record.service_tier.is_empty() && record.service_tier != "default" {
                     options["service_tier"] = json!(record.service_tier);
                 } else if record.fast_mode {
@@ -617,7 +593,6 @@ pub(super) fn read_bounded<R: Runtime>(
     caller: &ControlCaller,
     mut args: Value,
 ) -> Result<Value, ControlError> {
-    // An optional null is absent, as the schema treats it.
     let offset = args
         .as_object_mut()
         .and_then(|o| o.remove("text_offset"))

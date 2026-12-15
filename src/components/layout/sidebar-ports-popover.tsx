@@ -90,8 +90,6 @@ export function groupPorts(
 ): PortGroup[] {
   const map = new Map<string, PortGroup>();
   for (const port of ports) {
-    // Docker container ports collapse into one "Docker" group regardless of
-    // which worktree they belong to; everything else groups by workspace.
     let key: string;
     let kind: PortGroupKind;
     let workspaceId: string | null;
@@ -118,8 +116,6 @@ export function groupPorts(
     }
     map.get(key)!.ports.push(port);
   }
-  // Workspaces first, then Docker, then Other. Array.sort is stable, so the
-  // first-seen order is preserved within each rank.
   return Array.from(map.values()).sort(
     (a, b) => GROUP_RANK[a.kind] - GROUP_RANK[b.kind],
   );
@@ -127,10 +123,6 @@ export function groupPorts(
 
 export function SidebarPortsPopover({ icon: Icon = Plug, labeled = false, tooltipSide = "top" }: { icon?: LucideIcon; labeled?: boolean; tooltipSide?: "top" | "right" }) {
   const [open, setOpen] = useState(false);
-  // Narrow subscriptions: the popover only groups ports by workspace, so it
-  // has no reason to wake on the pane-status / activation traffic that moves
-  // the top-level `appState` reference on every commit. Both fields keep
-  // their identity across commits that don't touch them.
   const detectedPorts = useAppStore((s) => s.appState?.detected_ports);
   const workspaces = useAppStore((s) => s.appState?.workspaces);
 

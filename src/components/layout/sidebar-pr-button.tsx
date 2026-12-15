@@ -10,19 +10,6 @@ import { useUIStore } from "@/stores/ui-store";
 import { usePrOverview } from "@/lib/pr-overview-query";
 import { badgeCount, badgeKeys, badgeLabel } from "@/lib/pr-overview";
 
-/**
- * The Pull Requests destination, with the only badge Codemux raises for
- * pull requests.
- *
- * It counts two things and no others: a review someone is waiting on you
- * for, and one of your own pull requests having gone red. Everything
- * else a pull request can do is something you will find when you look,
- * and a badge that counts those is a badge you learn to ignore.
- *
- * The query lives here rather than on the page so the count exists
- * before the page has ever been opened; it shares its key with the
- * page's own fetch, so opening it costs nothing extra.
- */
 export function SidebarPullRequestsButton({
   tooltipSide = "top",
   labeled = false,

@@ -26,16 +26,12 @@ const call = (overrides: Partial<ToolCallItem> = {}): ToolCallItem => ({
   ...overrides,
 });
 
-// What Codemux's transport returns for a plugin result (`mcp_result`): the
-// result as one JSON text block, echoed as structuredContent.
 const mcpResult = (value: Record<string, unknown>) => ({
   isError: false,
   content: [{ type: "text", text: JSON.stringify(value) }],
   structuredContent: value,
 });
 
-// Codex app-server items as recorded: `input` is the started item, the result
-// the completed one.
 const dynamicCall = (completed: Record<string, unknown>) => {
   const started = {
     type: "dynamicToolCall",
@@ -85,7 +81,6 @@ describe("pluginCardFromToolItem", () => {
         }),
       ),
     ).toEqual(card);
-    // A result with images keeps the JSON block first; the image block is skipped.
     expect(
       pluginCardFromToolItem(
         dynamicCall({
@@ -102,7 +97,6 @@ describe("pluginCardFromToolItem", () => {
 
   it("reads recorded Codex MCP envelopes from their server-scoped result", () => {
     expect(pluginCardFromToolItem(mcpCall({ status: "completed", result: mcpResult({ card }) }))).toEqual(card);
-    // Structured content alone, without an echoing text block.
     expect(
       pluginCardFromToolItem(
         mcpCall({
@@ -164,7 +158,6 @@ describe("resolvePluginCardPresentation", () => {
   });
 
   it("never mounts another installation's view, even one claiming the same data owner", () => {
-    // Another source with the same manifest id gets another installation id; the host refuses it.
     const otherSource = { ...live, installationId: "inst-2" };
     expect(resolve({ installations: [otherSource] })).toMatchObject({
       kind: "summary",

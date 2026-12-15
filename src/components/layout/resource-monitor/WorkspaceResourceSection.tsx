@@ -103,7 +103,6 @@ function getProjectTotals(projects: ProjectResourceGroup[]) {
   );
 }
 
-/** Project → Workspace → Session collapsible tree of terminal process usage. */
 export function WorkspaceResourceSection({
   workspaces,
   sortOption,

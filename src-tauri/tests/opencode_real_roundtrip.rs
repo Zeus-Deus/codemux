@@ -1,26 +1,3 @@
-//! Live round-trip against a GENUINELY-RUN OpenCode session (issue #16,
-//! verification tier (a)). Unlike `opencode_sync_roundtrip` — which seeds the
-//! laptop DB by importing a bundle — this drives the real
-//! `ssh::sync_opencode_session` / `pull_opencode_session` against a session
-//! created by actually running `opencode` (real model turns), and proves the
-//! pushed session **resumes on the host with full conversation context** via a
-//! real model turn on the host, then pulls that host continuation back.
-//!
-//! Proves end-to-end, on real opencode data:
-//!   - push transfers the genuinely-run session intact (message count matches);
-//!   - a real `opencode --session <id>` turn ON THE HOST recalls a secret
-//!     established on the laptop (context carried across the push);
-//!   - pull brings the host's continuation back to the laptop;
-//!   - the host's unrelated session is never clobbered.
-//!
-//! GATED on `CMX_OC_E2E_REAL=1` plus the env below — stood up by
-//! `scripts/e2e/opencode-real-session-e2e.sh`, which needs OpenCode auth and a
-//! (free) model, so it never runs in CI. Unix-only.
-//!
-//! Env: CODEMUX_E2E_SSH_HOST, CMX_OC_E2E_LAPTOP_XDG, CMX_OC_E2E_LOCAL_WS,
-//! CMX_OC_E2E_REMOTE_WS, CMX_OC_E2E_SID_A, CMX_OC_E2E_SID_B,
-//! CMX_OC_E2E_MODEL, CMX_OC_E2E_SECRET.
-
 #![cfg(unix)]
 
 use std::io::Write;
@@ -44,7 +21,6 @@ fn parse_count(stdout: &str) -> i64 {
         .unwrap_or(-1)
 }
 
-/// Run a script on the host via a login shell over stdin (opencode on PATH).
 fn remote(host: &str, script: &str) -> String {
     let mut child = Command::new("ssh")
         .args(["-o", "BatchMode=yes", host, "bash -ls"])
@@ -88,8 +64,6 @@ fn remote_msg_count(host: &str, sid: &str) -> i64 {
     ))
 }
 
-/// How many `part` rows of a session mention `needle` — used to detect that a
-/// resume turn produced a NEW context-derived answer (count goes up).
 fn remote_parts_like(host: &str, sid: &str, needle: &str) -> i64 {
     parse_count(&remote(
         host,
@@ -135,7 +109,6 @@ fn real_session_round_trip_against_real_host() {
         return;
     };
 
-    // Isolated, but auth-bearing, laptop DB (the harness copied auth in).
     std::env::set_var("XDG_DATA_HOME", &laptop_xdg);
     let local_ws = PathBuf::from(&local_ws);
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -145,7 +118,6 @@ fn real_session_round_trip_against_real_host() {
     let b0 = remote_msg_count(&host, &sid_b);
     assert!(b0 > 0, "precondition: host has an unrelated session B");
 
-    // ── PUSH the genuinely-run session.
     let sid = rt
         .block_on(sync_opencode_session(&host, &local_ws, Path::new(&remote_ws)))
         .expect("push ok")
@@ -162,8 +134,6 @@ fn real_session_round_trip_against_real_host() {
         "unrelated host session B untouched by push"
     );
 
-    // ── RESUME ON THE HOST with a real model turn — the pushed session must
-    //    recall the secret established on the laptop (context carried).
     let secret_before = remote_parts_like(&host, &sid_a, &secret);
     let _ = remote(
         &host,
@@ -182,7 +152,6 @@ fn real_session_round_trip_against_real_host() {
     let host_count = remote_msg_count(&host, &sid_a);
     assert!(host_count > laptop0, "host turn extended the session");
 
-    // ── PULL the host continuation back.
     let sid2 = rt
         .block_on(pull_opencode_session(&host, Path::new(&remote_ws), &local_ws))
         .expect("pull ok")
@@ -198,7 +167,6 @@ fn real_session_round_trip_against_real_host() {
         "laptop now holds the host's context-derived continuation"
     );
 
-    // ── No-clobber, stated plainly.
     assert_eq!(
         remote_msg_count(&host, &sid_b),
         b0,

@@ -1,11 +1,3 @@
-//! Integration tests for the direct zenity fallback (issue #95).
-//!
-//! Like `dialog_preflight.rs`, this lives in its own test binary and
-//! runs everything in a single test: the checks mutate process-global
-//! env (PATH-independent here, but `CODEMUX_ZENITY_TIMEOUT_MS` and the
-//! hostile session vars), and cargo runs each tests/*.rs as its own
-//! process, so nothing else races them.
-
 #![cfg(target_os = "linux")]
 
 use codemux_lib::dialog_fallback;
@@ -13,8 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// Fake zenity that records the session vars it actually received, then
-/// "selects" a path. Proves our spawn sanitizes the environment.
 const RECORDING_ZENITY: &str = r#"#!/bin/sh
 {
   echo "DBUS=${DBUS_SESSION_BUS_ADDRESS-<unset>}"
@@ -34,7 +24,6 @@ fn write_exec(path: &std::path::Path, body: &str) {
 async fn fallback_sanitizes_env_returns_selection_and_times_out() {
     let dir = tempfile::tempdir().expect("tempdir");
 
-    // ── 1. Sanitized environment + selection round-trip ──────────
     let dump = dir.path().join("env_dump");
     let recording = dir.path().join("zenity");
     write_exec(&recording, RECORDING_ZENITY);
@@ -68,7 +57,6 @@ async fn fallback_sanitizes_env_returns_selection_and_times_out() {
         "NO_AT_BRIDGE must be set for the child, got:\n{seen}"
     );
 
-    // ── 2. A wedged zenity is bounded by the timeout ─────────────
     let hung = dir.path().join("hung-zenity");
     write_exec(&hung, "#!/bin/sh\nsleep 60\n");
     std::env::set_var("CODEMUX_ZENITY_TIMEOUT_MS", "300");

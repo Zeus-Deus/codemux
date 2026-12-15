@@ -80,7 +80,6 @@ describe("PlatformPluginContributions", () => {
     setCatalogue(stopped);
     expect(ids(PALETTE_AREA).some((id) => id.startsWith("@inst-1:"))).toBe(false);
     expect(ids(RIGHT_PANEL_AREA)).not.toContain("@inst-1:view.panel");
-    // One toast, with a way to its details, however often the host repeats it.
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error.mock.calls[0]![0]).toBe("Realm needs attention");
     setCatalogue(stopped);

@@ -1,9 +1,3 @@
-//! The [`AgentProvider`] trait itself.
-//!
-//! Every concrete CLI-backed agent integration implements this trait. The
-//! runtime owns a registry of boxed providers and routes session operations
-//! by [`ProviderKind`].
-
 use std::pin::Pin;
 
 use async_trait::async_trait;

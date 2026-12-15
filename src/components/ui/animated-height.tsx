@@ -2,20 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 
 import { cn } from "@/lib/utils";
 
-/** Slightly past the `base` duration: releases the clip when no
- *  `transitionend` arrives (reduced motion, an interrupted resize). */
 const CLIP_FALLBACK_MS = 250;
 
-/**
- * Eases its own height whenever its content resizes: a row joining a list, a
- * section expanding, one body swapped for a taller one. The first measurement
- * lands without a transition, so restored state never animates in.
- *
- * Content is clipped only while a resize is in flight, so focus rings and
- * shadows are free to overhang at rest. Keep it off streaming content: a
- * height that changes every few frames would chase its own tail and drag
- * the scroll anchor with it.
- */
 export function AnimatedHeight({
   className,
   children,
@@ -73,7 +61,6 @@ export function AnimatedHeight({
         setState((current) => (current.clipping ? { ...current, clipping: false } : current));
       }}
     >
-      {/* `flow-root` keeps a child's margins inside the measured box. */}
       <div ref={contentRef} className="flow-root">
         {children}
       </div>

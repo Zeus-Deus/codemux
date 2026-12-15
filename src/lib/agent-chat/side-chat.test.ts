@@ -196,7 +196,6 @@ describe("side chat store", () => {
   });
 
   it("a chat closed while the listener registers never starts a fork", async () => {
-    // startSideChat yields at the listener await; the close lands there.
     const pending = startSideChat({ threadId: "t-1", workspaceId: "ws-1", provider: "claude", question: "a" });
     const sideId = useSideChatStore.getState().activeByWorkspace["ws-1"]!;
     const closing = closeSideChat(sideId);

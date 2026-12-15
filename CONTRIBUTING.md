@@ -142,7 +142,7 @@ scripts/        Build and patch helper scripts
 
 ### Frontend Conventions
 
-- All Tauri IPC goes through typed wrappers in `src/tauri/commands.ts` — never import `@tauri-apps/api` directly
+- Put typed command wrappers in `src/tauri/` or the existing transport adapter for that domain. Components, hooks and stores call those wrappers. The IPC boundary test checks direct access to `invoke`.
 - State management: zustand stores in `src/stores/`
 - UI primitives: shadcn in `src/components/ui/`, app components in `src/components/layout/`
 - Path alias: `@/*` maps to `./src/*`

@@ -6,11 +6,6 @@ interface Props {
   name: string;
   color?: string | null;
   imageUrl?: string | null;
-  /**
-   * Token appended to derived favicon URLs to bust the WebView image cache.
-   * Change it when the user re-saves/re-opens the picker so a site's updated
-   * favicon is actually re-fetched instead of served stale from cache.
-   */
   cacheBust?: string | number | null;
   size?: "sm" | "md" | "lg";
   shape?: "circle" | "square";
@@ -45,8 +40,6 @@ export function ProjectAvatar({
   const resolved = imageUrl ? resolveImageUrl(imageUrl, cacheBust) : null;
   const resolvedUrl = resolved?.url ?? "";
 
-  // Retry the image whenever the resolved URL changes (new image or a fresh
-  // cache-bust token) so a previous load failure doesn't pin us to the letter.
   useEffect(() => {
     setImgFailed(false);
   }, [resolvedUrl]);
@@ -83,8 +76,6 @@ export function ProjectAvatar({
         "flex items-center justify-center shrink-0 font-medium select-none",
         SIZE_CLASSES[size],
         shapeClass,
-        // Neutral ink rather than `muted`, which tinted themes shift toward
-        // their accent: an uncoloured project should not look coloured.
         !hasColor && "bg-surface-3 text-muted-foreground border-border",
         className,
       )}

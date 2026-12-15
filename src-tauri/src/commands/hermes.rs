@@ -1,4 +1,3 @@
-//! Profile-scoped Hermes IPC. Only layout metadata crosses this boundary, never credentials.
 use crate::{
     agent_provider::hermes::{
         binding::Binding,

@@ -98,9 +98,6 @@ fn spawn_config(bin: PathBuf) -> SpawnConfig {
     }
 }
 
-/// Create a tiny bash wrapper that stands in for a `claude` binary in
-/// `probe_*` tests. Each test owns its own tempdir to dodge ETXTBSY on
-/// concurrent runs.
 fn fake_claude_script(body: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("claude");
@@ -152,7 +149,6 @@ async fn probe_installed_reports_false_for_missing_binary() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn probe_authenticated_reports_status() {
     let Some(bin) = require_sidecar() else { return };
-    // Fake `claude` whose `auth status` output contains "not logged in".
     let (_dir, claude_path) = fake_claude_script(
         "#!/usr/bin/env bash\nif [ \"$1 $2\" = \"auth status\" ]; then echo 'You are not logged in.'; exit 0; fi\nexit 0\n",
     );
@@ -172,8 +168,6 @@ async fn probe_authenticated_reports_status() {
         matches!(status, "authenticated" | "unauthenticated" | "unknown"),
         "unexpected status: {status}"
     );
-    // For this specific fake, we know the output hits the
-    // unauthenticated pattern — assert exact.
     assert_eq!(status, "unauthenticated");
     let _ = child.shutdown().await;
 }
@@ -182,12 +176,6 @@ async fn probe_authenticated_reports_status() {
 async fn start_session_without_claude_binary_fails_cleanly() {
     let Some(bin) = require_sidecar() else { return };
     let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");
-    // The SDK's `query()` is lazy — it returns a Query object immediately
-    // and only tries to spawn `claude` on first iterator pull. So
-    // `start-session` itself may succeed, but an operation that forces
-    // the iterator (say, sending a turn) would fail. We assert the
-    // permissive path — start-session returns without throwing, since
-    // that is the observed SDK behaviour at 0.2.114.
     let result = child
         .request(
             "start-session",
@@ -198,17 +186,12 @@ async fn start_session_without_claude_binary_fails_cleanly() {
             }),
         )
         .await;
-    // Either outcome is acceptable: a cleanly-formed error OR a
-    // deferred success. What we are checking is that the adapter
-    // doesn't crash, and that the process stays responsive afterward.
     assert!(child.is_alive(), "sidecar must still be alive");
-    // Subsequent unrelated RPCs still work.
     let pong = child
         .request("ping", json!({"probe": "after-failed-start"}))
         .await
         .expect("follow-up ping");
     assert_eq!(pong.get("pong"), Some(&Value::Bool(true)));
-    // Clean up the session regardless of how start-session resolved.
     if result.is_ok() {
         let _ = child
             .request("stop-session", json!({ "threadId": "thread-nobin" }))
@@ -237,9 +220,6 @@ async fn stop_session_on_unknown_thread_returns_already_closed_true() {
 async fn respond_to_request_with_unknown_request_id_returns_invalid_params() {
     let Some(bin) = require_sidecar() else { return };
     let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");
-    // First start a session so the threadId validates; use a bogus
-    // claude path so no real subprocess starts — the request just
-    // needs a session row.
     let (_dir, claude_path) = fake_claude_script(
         "#!/usr/bin/env bash\nsleep 3600\n",
     );
@@ -267,9 +247,6 @@ async fn respond_to_request_with_unknown_request_id_returns_invalid_params() {
         .unwrap_err();
     match err {
         RpcChildError::RpcError(e) => {
-            // Missing callbacks are a caller-visible stale request, not an
-            // internal sidecar crash. Keep this code stable so the Rust
-            // adapter can classify it without relying on prose alone.
             assert_eq!(e.code, -32602, "unexpected error: {}", e.message);
             assert!(
                 e.message.contains("does-not-exist")

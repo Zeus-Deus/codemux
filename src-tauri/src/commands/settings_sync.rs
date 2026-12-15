@@ -41,14 +41,6 @@ pub async fn get_synced_settings<R: tauri::Runtime>(
     let (session_generation, session) = get_settings_session(&db, &auth_state);
     let (token, user_id) = match session {
         SettingsSession::Verified { token, user_id } => (token, user_id),
-        // No verified identity, so the server cannot be consulted. Both
-        // arms answer from the current cache scope — the same thing
-        // `bootstrap_session` returns and the same base the local edit
-        // commands merge into. Under a pending identity the owner is still
-        // `None`, so this only ever surfaces signed-out/pending local edits
-        // (or a pre-scoping legacy blob), never another account's cache.
-        // Returning bare defaults here would let a refresh silently revert
-        // edits the user just made in the UI.
         SettingsSession::PendingIdentity | SettingsSession::SignedOut => {
             return Ok(SettingsPersistence::queued(
                 settings_sync::load_cache().unwrap_or_default(),
@@ -56,8 +48,6 @@ pub async fn get_synced_settings<R: tauri::Runtime>(
         }
     };
 
-    // Server is the source of truth when reachable. sync_settings fetches first,
-    // then flushes any offline changes — safe ordering prevents stale cache overwrites.
     match settings_sync::sync_settings_for_owner(&token, &user_id).await {
         Ok(s) => auth_state
             .commit_if_session_current(session_generation, || {
@@ -91,14 +81,6 @@ pub async fn update_synced_settings<R: tauri::Runtime>(
     let (token, user_id) = match session {
         SettingsSession::Verified { token, user_id } => (token, user_id),
         SettingsSession::PendingIdentity | SettingsSession::SignedOut => {
-            // No verified identity: signed out, or a valid token whose owner
-            // hasn't been verified yet (e.g. sign-in completed while
-            // offline). Save under the current cache scope and mark dirty in
-            // one atomic step — verification can flip the owner while this
-            // command is in flight, and the write-generation guard in the
-            // settings_sync module keeps a concurrent adoption fetch from
-            // clobbering the committed edit. Once the identity verifies, the
-            // sign-in adoption pushes these edits to the server.
             return auth_state
                 .commit_if_session_current(session_generation, || {
                     settings_sync::save_cache_dirty(&settings)?;
@@ -140,10 +122,6 @@ pub async fn update_setting<R: tauri::Runtime>(
     let (token, user_id) = match session {
         SettingsSession::Verified { token, user_id } => (token, user_id),
         SettingsSession::PendingIdentity | SettingsSession::SignedOut => {
-            // No verified identity — merge into the local cache and mark
-            // dirty atomically (see update_synced_settings) so the edit
-            // syncs after the identity verifies (or after the next sign-in
-            // adopts it).
             return auth_state
                 .commit_if_session_current(session_generation, || {
                     let current = settings_sync::load_cache().unwrap_or_default();
@@ -192,11 +170,6 @@ pub async fn reset_synced_settings<R: tauri::Runtime>(
     let (token, user_id) = match session {
         SettingsSession::Verified { token, user_id } => (token, user_id),
         SettingsSession::PendingIdentity => {
-            // The owner isn't verified yet, so the reset can't reach the
-            // server. Cache the defaults dirty; the sign-in adoption in the
-            // settings_sync module pushes the reset once the identity
-            // verifies. (Signed-out reset below stays a plain cache clear —
-            // there is no pending account to sync to.)
             return auth_state
                 .commit_if_session_current(session_generation, || {
                     settings_sync::save_cache_dirty(&defaults)?;
@@ -238,8 +211,6 @@ mod tests {
     use serial_test::serial;
     use tauri::Manager;
 
-    /// Build a mock app whose managed DB holds a valid token but no cached
-    /// user — the pending-identity window (e.g. sign-in completed offline).
     fn pending_identity_app() -> tauri::App<tauri::test::MockRuntime> {
         let app = tauri::test::mock_app();
         app.manage(DatabaseStore::new_in_memory());
@@ -353,8 +324,6 @@ mod tests {
         let app = pending_identity_app();
         let handle = app.handle().clone();
 
-        // Same answer as `bootstrap_session` for this session state; a
-        // refresh must not revert the edit the user just made.
         let result = get_synced_settings(handle.clone(), handle.state(), handle.state())
             .await
             .expect("pending-identity read must answer from the local cache");

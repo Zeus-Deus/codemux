@@ -1,4 +1,3 @@
-//! Manual paid canary. Normal test runs never start a real model.
 #![cfg(target_os = "linux")]
 
 use async_trait::async_trait;
@@ -586,11 +585,6 @@ async fn workflow_live_native_coordination() {
 const CHAT_WORKFLOW_SCRIPT: &str =
     include_str!("../../../src/lib/workflows/chat-workflow.script.js");
 
-/// Paid end-to-end check of `/workflow`: the app's planner program on the
-/// production script engine, scheduler, live driver and Claude adapter. A
-/// planner splits a tiny review goal, at most two workers run it, and a report
-/// agent writes the result. Four native sessions at most, each capped by
-/// `BoundedClaude`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Paid native canary: requires explicit user authorization and CODEMUX_PAID_CANARY=yes"]
 async fn workflow_live_chat_planner() {

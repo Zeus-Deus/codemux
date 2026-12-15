@@ -181,7 +181,6 @@ mod tests {
         assert_eq!(access(launch), "supervised");
         let list = tools.iter().find(|tool| tool["name"] == "thread_list").unwrap();
         assert_eq!(access(list), "read-only");
-        // A newer app's tool this build does not know falls back to its hints.
         assert_eq!(access(&json!({"name": "later_tool", "annotations": {"readOnlyHint": true}})), "read-only");
         assert_eq!(access(&json!({"name": "later_tool", "_meta": {"codemux/access": "full-access"}})), "full-access");
 
@@ -203,7 +202,6 @@ mod tests {
     async fn call_prints_exactly_what_the_tool_returned() {
         let door = Door::fake(vec![("thread_read", Err(CliError::failed("workspace_not_found", "No such workspace")))]);
         assert_eq!(run_call(&door, "thread_read", Some(r#"{"workspace_id":"nope","thread_id":"x"}"#)).await.unwrap(), Exit::Failed);
-        // A receipt comes back as returned: `call` never settles it.
         let door = Door::fake(vec![("thread_launch", Ok(json!({"operation_id": "op", "state": "accepted"})))]);
         assert_eq!(run_call(&door, "thread_launch", Some("{}")).await.unwrap(), Exit::Done);
         assert_eq!(door.script().names(), ["thread_launch"]);

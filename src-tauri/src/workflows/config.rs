@@ -1,5 +1,3 @@
-//! Host policy limits execution across runs. Repository policy can only narrow
-//! a requested run; neither a script nor a repository can grant file access.
 use super::{RunSpec, WorkflowService};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
@@ -58,7 +56,6 @@ fn read_optional<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Resul
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Workflow policy must be a regular file".into());
     }
-    // Read a bounded prefix instead of trusting metadata (pipes and races).
     use std::io::Read;
     let mut bytes = Vec::new();
     file.take(65_537)

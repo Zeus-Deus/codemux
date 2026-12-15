@@ -169,7 +169,6 @@ fn final_dispatch_legacy_held_delivery_is_unknown_after_recovery() {
     journal
         .update(&task.id, |t| t.wake_state = WakeState::Held)
         .unwrap();
-    // Reproduce genuinely old storage, not a freshly admitted modern marker.
     journal.conn.lock().unwrap().execute("DELETE FROM delivery_outcomes WHERE task=?1", [&task.id]).unwrap();
     drop(journal);
     let recovered = Journal::open(dir.path()).unwrap();
@@ -190,7 +189,6 @@ fn ngi3_legacy_missing_outcomes_remain_unknown_without_replay_or_backfill() {
         let task = journal.admit(&parent, &grant, "checkout", &input).unwrap();
         journal.conn.lock().unwrap().execute("DELETE FROM delivery_outcomes WHERE task=?1", [&task.id]).unwrap();
         journal.update(&task.id, |t| { t.wake_state = wake; t.remote = None; t.cancel_requested = wake == WakeState::Suppressed; }).unwrap();
-        // An exact legacy identity retry must not fabricate modern provenance.
         assert_eq!(journal.admit(&parent, &grant, "checkout", &input).unwrap().id, task.id);
         assert!(!journal.conn.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM delivery_outcomes WHERE task=?1)", [&task.id], |r| r.get::<_, bool>(0)).unwrap());
         drop(journal);
@@ -602,7 +600,6 @@ async fn remote_parent_workspace_lists_tasks_and_preserves_import_protection() {
             .is_ok()
     );
 
-    // Import provenance must keep winning even if mutable host metadata looks live.
     for legacy_import in [false, true] {
         let mut imported = live.clone();
         let workspace = imported
@@ -626,7 +623,6 @@ async fn remote_parent_workspace_lists_tasks_and_preserves_import_protection() {
     }
 
     state.replace_snapshot(live);
-    // A host parent still cannot delegate above its current permission ceiling.
     app.state::<DatabaseStore>()
         .update_agent_chat_session_config(
             "remote-parent",
@@ -844,7 +840,6 @@ fn delegation_delivery_human_messages_before_during_after_remote_completion_do_n
         if timing=="before" {store.suppress_parent(&parent.thread_id,false).unwrap();}
         store.apply_remote(&task.id,&remote(&task,TaskStatus::Running)).unwrap();
         if timing=="during" {store.suppress_parent(&parent.thread_id,false).unwrap();}
-        // Use a fresh tail sequence to prove result ingestion after new human activity.
         let mut result=remote(&task,TaskStatus::Completed);result.events[0].sequence=2;result.next_cursor=2;store.apply_remote_after(&task.id,&result,1).unwrap();
         if timing=="after" {store.suppress_parent(&parent.thread_id,false).unwrap();}
         drop(store);let store=Journal::open(dir.path()).unwrap();store.recover_deliveries().unwrap();assert_eq!(store.task(&task.id).unwrap().wake_state,WakeState::Pending);assert!(!store.task(&task.id).unwrap().cancel_requested);assert!(store.task(&task.id).unwrap().remote.unwrap().result.is_some());

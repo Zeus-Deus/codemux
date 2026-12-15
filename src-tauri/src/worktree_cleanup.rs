@@ -33,27 +33,17 @@ use tauri::{Emitter, Manager};
 
 use crate::state::{AppStateSnapshot, AppStateStore, PaneNodeSnapshot, WorkspaceSnapshot};
 
-/// Local setting: "true" removes stale worktrees without asking.
 pub const AUTO_SETTING_KEY: &str = "worktree_cleanup.auto";
-/// UI-state key holding the worktrees this device closed (JSON array).
 const CLOSED_KEY: &str = "worktree_cleanup.closed";
-/// Same age the archive list labels "stale".
 pub const IDLE_AFTER_SECS: u64 = 30 * 86_400;
-/// Grace period after archive/close before a worktree is considered at all:
-/// a chat or terminal whose stop is still in flight (or failed) keeps
-/// running for a while after its workspace is gone.
 pub const SETTLE_SECS: u64 = 3600;
-/// Ignored directories that only hold regenerable build output or
-/// dependencies; anything else ignored counts as local data.
 const REGENERABLE_DIRS: &[&str] = &[
     "node_modules", "target", "dist", "build", "out", ".next", ".nuxt",
     ".svelte-kit", ".turbo", ".cache", ".parcel-cache", ".vite", "coverage",
     "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv",
     "venv", ".gradle", ".dart_tool", ".zig-cache", "zig-cache",
 ];
-/// Ignored files the OS litters around; never worth keeping a checkout for.
 const LITTER_FILES: &[&str] = &[".DS_Store", "Thumbs.db"];
-/// Event carrying a sweep's result to the frontend.
 pub const EVENT: &str = "worktree-cleanup";
 
 const FIRST_SWEEP_DELAY: Duration = Duration::from_secs(10 * 60);
@@ -66,7 +56,6 @@ pub enum WorktreeSource {
     Closed,
 }
 
-/// Why a worktree is stale. Rendered by the review dialog and toasts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StaleReason {
@@ -80,31 +69,24 @@ pub struct StaleWorktree {
     pub path: String,
     pub title: String,
     pub branch: Option<String>,
-    /// Repository directory name, for grouping in the UI.
     pub project: String,
     pub source: WorktreeSource,
     pub reason: StaleReason,
-    /// Why the worktree stays on disk even though it is stale. `None`
-    /// means it is safe to remove.
     pub kept_because: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CleanupOutcome {
     pub removed: Vec<StaleWorktree>,
-    /// Asked for but not removed; `kept_because` says why.
     pub kept: Vec<StaleWorktree>,
 }
 
-/// Payload of [`EVENT`]: what an automatic sweep removed, or what a
-/// prompted sweep found newly removable.
 #[derive(Debug, Clone, Serialize)]
 pub struct CleanupEvent {
     pub removed: Vec<StaleWorktree>,
     pub available: Vec<StaleWorktree>,
 }
 
-/// A worktree this device closed without deleting it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ClosedWorktree {
     path: String,
@@ -114,7 +96,6 @@ struct ClosedWorktree {
     closed_at: u64,
 }
 
-/// A worktree with no live workspace, before git has been asked about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Candidate {
     path: PathBuf,
@@ -124,17 +105,9 @@ struct Candidate {
     retired_at: u64,
 }
 
-/// Serializes scans and removals so a background sweep and a click on
-/// "Remove" never act on the same worktree at once.
 static RUN_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
-/// Removable paths a prompted sweep already told the user about, so the
-/// same list doesn't toast again every few hours.
 static NOTIFIED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-/// Wakes the sweep early, e.g. right after automatic cleanup is enabled.
 static KICK: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
-/// Opening a workspace takes this shared; a removal takes it exclusively
-/// from its final check through the delete, so a workspace can't adopt a
-/// checkout that is being deleted (see [`opening_guard`]).
 static OPENING: LazyLock<tokio::sync::RwLock<()>> = LazyLock::new(|| tokio::sync::RwLock::new(()));
 
 /// Held by every path that opens a workspace on an existing checkout, from
@@ -144,8 +117,6 @@ pub(crate) async fn opening_guard() -> tokio::sync::RwLockReadGuard<'static, ()>
     OPENING.read().await
 }
 
-/// Held by every deletion of a checkout's files from its final check
-/// through the delete, so no workspace opens one meanwhile.
 pub(crate) async fn removal_guard() -> tokio::sync::RwLockWriteGuard<'static, ()> {
     OPENING.write().await
 }
@@ -157,13 +128,10 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Comparable spelling of a path: canonical when it exists, as given otherwise.
 fn path_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Where Codemux creates worktrees (see `git::conventional_worktree_path`).
-/// Cleanup never touches a worktree outside it, e.g. an imported one.
 fn managed_root() -> Option<PathBuf> {
     dirs::home_dir().map(|home| path_key(&home.join(".codemux").join("worktrees")))
 }
@@ -185,7 +153,6 @@ fn store_closed(db: &crate::database::DatabaseStore, closed: &[ClosedWorktree]) 
     }
 }
 
-/// Serializes read-modify-write of the closed list.
 static CLOSED_LOCK: Mutex<()> = Mutex::new(());
 
 fn is_disposable(ws: &WorkspaceSnapshot) -> bool {
@@ -193,11 +160,6 @@ fn is_disposable(ws: &WorkspaceSnapshot) -> bool {
         && crate::commands::workspace::archive_refusal_reason(ws).is_none()
 }
 
-/// The workspace left app state with its checkout on disk and its chats
-/// told to stop (`issued`, plus `earlier` stops of chats closed before).
-/// Once every stop is acknowledged, a plain close is recorded so a later
-/// sweep can offer the worktree when stale, and then the claim is released.
-/// Any failed stop, now or earlier in the workspace, keeps the claim.
 pub(crate) fn retire_workspace<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     claim: crate::checkout_claims::CloseClaim,
@@ -223,22 +185,15 @@ pub(crate) fn retire_workspace<R: tauri::Runtime>(
         if record_close && is_disposable(&ws) {
             remember_closed(&app.state::<crate::database::DatabaseStore>(), &ws);
         }
-        // Released only after the close is recorded, so a sweep never sees
-        // the checkout without either the claim or its fresh close time.
         drop(claim);
     });
 }
 
-/// Remember that `ws` was closed with its worktree left on disk.
 fn remember_closed(db: &crate::database::DatabaseStore, ws: &WorkspaceSnapshot) {
     let Some(path) = ws.worktree_path.clone() else { return };
     record_closed(db, path, ws.title.clone(), ws.git_branch.clone());
 }
 
-/// Remember a checkout made for a workspace that never opened, because its
-/// requester's authority was withdrawn first. Nothing ran in it; cleanup
-/// offers it once stale, as it does a closed workspace's checkout, until a
-/// workspace opens it.
 pub(crate) fn remember_unclaimed_checkout(
     db: &crate::database::DatabaseStore,
     path: &str,
@@ -260,21 +215,15 @@ fn record_closed(
     store_closed(db, &closed);
 }
 
-/// The paths of the closed worktrees this device remembers.
 #[cfg(test)]
 pub(crate) fn closed_paths(db: &crate::database::DatabaseStore) -> Vec<String> {
     load_closed(db).into_iter().map(|closed| closed.path).collect()
 }
 
-/// Every path a live workspace has open, in [`path_key`] spelling,
-/// including folders its chat panes were pointed at.
 pub(crate) fn live_paths(snapshot: &AppStateSnapshot) -> HashSet<PathBuf> {
     open_paths(snapshot, true)
 }
 
-/// The checkouts live workspaces own. A chat pane or a chat child
-/// workspace only borrows a folder, so it doesn't retire that folder's
-/// closed record: the owner's record is the only one there is.
 fn workspace_paths(snapshot: &AppStateSnapshot) -> HashSet<PathBuf> {
     open_paths(snapshot, false)
 }
@@ -290,7 +239,6 @@ fn open_paths(snapshot: &AppStateSnapshot, with_chats: bool) -> HashSet<PathBuf>
         }
     }
     let mut paths = Vec::new();
-    // A remote-only workspace's folders are on its host, not here.
     for ws in snapshot.workspaces.iter().filter(|ws| !ws.is_remote_only()) {
         if with_chats || !ws.is_chat_child() {
             paths.push(ws.cwd.as_str());
@@ -305,20 +253,16 @@ fn open_paths(snapshot: &AppStateSnapshot, with_chats: bool) -> HashSet<PathBuf>
     paths.into_iter().map(|p| path_key(Path::new(p))).collect()
 }
 
-/// True when a live workspace has `key` or a directory inside it open.
 fn is_open(live: &HashSet<PathBuf>, key: &Path) -> bool {
     live.iter().any(|open| open.starts_with(key))
 }
 
-/// Archived and closed worktrees under `root` that still exist and that no
-/// live workspace has open, one per path.
 fn gather_candidates(
     snapshot: &AppStateSnapshot,
     closed: &[ClosedWorktree],
     root: &Path,
 ) -> Vec<Candidate> {
     let retained = crate::state::retained_layouts();
-    // A pending unreadable backup can own any checkout missing from the primary.
     if crate::state::layout_recovery_pending() || retained.unreadable {
         return Vec::new();
     }
@@ -332,8 +276,6 @@ fn gather_candidates(
         {
             return;
         }
-        // An archive entry can outlive a later reopen and close of the same
-        // checkout; the most recent retirement is the one that counts.
         match index.get(&key) {
             Some(&i) if out[i].retired_at >= candidate.retired_at => {}
             Some(&i) => out[i] = candidate,
@@ -368,9 +310,6 @@ fn gather_candidates(
     out
 }
 
-/// Closed records still worth keeping: the directory exists and no live
-/// workspace reopened it (a reopened worktree gets a new close time when
-/// it closes again).
 fn prune_closed(snapshot: &AppStateSnapshot, closed: &[ClosedWorktree]) -> Vec<ClosedWorktree> {
     let live = workspace_paths(snapshot);
     closed
@@ -383,8 +322,6 @@ fn prune_closed(snapshot: &AppStateSnapshot, closed: &[ClosedWorktree]) -> Vec<C
         .collect()
 }
 
-/// Git without optional locks: a scan must not refresh the index (that
-/// would also be a write inside a worktree nobody is using).
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let output = crate::git::git_command()
         .arg("--no-optional-locks")
@@ -402,27 +339,16 @@ fn ref_exists(dir: &Path, refname: &str) -> bool {
     git(dir, &["rev-parse", "--verify", "--quiet", refname]).is_ok()
 }
 
-/// What git says about a candidate. Gathered once, judged by [`judge`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Inspection {
-    /// Not a linked worktree of a repository (or not a checkout at all).
     unmanaged: bool,
     head: Option<String>,
-    /// Checked-out branch; `None` for a detached HEAD.
     branch: Option<String>,
     default_branch: Option<String>,
-    /// The default branch HEAD is merged into, if any. Only set for a
-    /// branch that gained commits of its own: a branch nobody committed to
-    /// is trivially "merged" but was never worked on.
     merged_into: Option<String>,
     dirty_files: usize,
-    /// Tracked files flagged assume-unchanged or skip-worktree: git (and
-    /// so `worktree remove`) doesn't look at their contents.
     hidden_files: usize,
-    /// Ignored entries that are neither build output nor byte-identical
-    /// copies of the main checkout's files (e.g. an edited `.env`).
     local_ignored: Vec<String>,
-    /// Commits reachable from HEAD that no remote-tracking ref has.
     unpushed: usize,
 }
 
@@ -446,7 +372,6 @@ fn inspect(path: &Path) -> Inspection {
         &["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
     )
     .map(|s| s.lines().filter(|l| !l.is_empty()).count())
-    // A status that fails can't vouch for the tree.
     .unwrap_or(usize::MAX);
     let hidden_files = git(path, &["ls-files", "-v", "-z"])
         .map(|out| {
@@ -462,8 +387,6 @@ fn inspect(path: &Path) -> Inspection {
         .and_then(|n| n.trim().parse().ok())
         .unwrap_or(usize::MAX);
     let default_branch = crate::git::git_default_branch(&repo_root).ok();
-    // More than the creation entry in the branch reflog: it was committed
-    // to (or moved) after the worktree was made.
     let has_own_commits = branch.as_deref().is_some_and(|b| {
         git(path, &["reflog", "show", "--format=%H", &format!("refs/heads/{b}")])
             .is_ok_and(|log| log.lines().count() > 1)
@@ -490,9 +413,6 @@ fn inspect(path: &Path) -> Inspection {
     }
 }
 
-/// Ignored entries in `path` that would be lost with it: everything git
-/// ignores except regenerable directories, OS litter, and files identical
-/// to the same file in the main checkout (`.codemuxinclude` copies).
 fn local_ignored(path: &Path, repo_root: &Path) -> Result<Vec<String>, String> {
     let out = git(
         path,
@@ -551,17 +471,12 @@ fn files_identical(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The merged pull request for a branch, as far as GitHub says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MergedPr {
     number: u32,
-    /// HEAD is the PR's head commit or an ancestor of it, so GitHub has
-    /// every local commit. False for a branch reused after its PR merged.
     includes_head: bool,
 }
 
-/// GitHub's answer for a branch: the merged PR's number and head commit.
-/// Cached between a removal's two passes; inclusion is decided per pass.
 type PrLookup = Option<(u32, Option<String>)>;
 
 fn lookup_merged_pr(path: &Path) -> PrLookup {
@@ -569,9 +484,6 @@ fn lookup_merged_pr(path: &Path) -> PrLookup {
     (pr.state == "MERGED").then_some((pr.number, pr.head_ref_oid))
 }
 
-/// Whether the inspected `head` is in the PR. An ancestor check needs the
-/// PR head locally; without it the answer is "not included", which only
-/// ever keeps a worktree.
 fn merged_pr(path: &Path, head: Option<&str>, lookup: &PrLookup) -> Option<MergedPr> {
     let (number, oid) = lookup.as_ref()?;
     let includes_head = match (head, oid) {
@@ -581,10 +493,6 @@ fn merged_pr(path: &Path, head: Option<&str>, lookup: &PrLookup) -> Option<Merge
     Some(MergedPr { number: *number, includes_head })
 }
 
-/// Pure verdict for one candidate. `pr` is consulted lazily because it
-/// costs a GitHub request; `activity` says what still runs in it, if
-/// anything. Returns `None` when the worktree is not stale (or is not one
-/// Codemux may manage at all).
 fn judge(
     candidate: &Candidate,
     inspection: &Inspection,
@@ -596,7 +504,6 @@ fn judge(
     if inspection.unmanaged {
         return None;
     }
-    // A checkout of the default branch itself is never disposable.
     if inspection.branch.is_some() && inspection.branch == inspection.default_branch {
         return None;
     }
@@ -645,8 +552,6 @@ fn judge(
     } else if !inspection.local_ignored.is_empty() {
         Some(format!("Ignored files exist only here: {}", sample(&inspection.local_ignored)))
     } else if inspection.unpushed > 0
-        // Commits GitHub holds in the merged PR are pushed even when the
-        // remote branch has since been deleted and pruned.
         && !merged_pr().is_some_and(|pr| pr.includes_head)
     {
         Some(match inspection.unpushed {
@@ -671,7 +576,6 @@ fn judge(
     })
 }
 
-/// "a, b, c and 2 more".
 fn sample(items: &[String]) -> String {
     const SHOWN: usize = 3;
     let head = items.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
@@ -681,8 +585,6 @@ fn sample(items: &[String]) -> String {
     }
 }
 
-/// Working directories of every process on the machine (Linux only; other
-/// platforms rely on the no-live-workspace rule alone).
 fn process_cwds() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
@@ -704,10 +606,7 @@ fn is_busy(path: &Path, cwds: &[PathBuf]) -> bool {
     cwds.iter().any(|cwd| cwd.starts_with(&key))
 }
 
-/// What still runs in `path`, if anything Codemux can see.
 fn activity(path: &Path, cwds: &[PathBuf]) -> Option<&'static str> {
-    // A workspace or chat may have run from a folder inside the worktree,
-    // so a claim anywhere under it counts.
     if crate::checkout_claims::held_in(path) {
         Some("A chat that ran in it hasn't confirmed it stopped")
     } else if is_busy(path, cwds) {
@@ -718,12 +617,9 @@ fn activity(path: &Path, cwds: &[PathBuf]) -> Option<&'static str> {
 }
 
 fn hermes_pending(db: &crate::database::DatabaseStore, path: &Path) -> bool {
-    // An unreadable hold counts as a hold.
     db.hermes_cleanup_pending_path(&path.to_string_lossy()).unwrap_or(true)
 }
 
-/// Evaluate one candidate. Blocking: shells out to git, and to GitHub
-/// unless `pr` already holds the answer (it is filled in for next time).
 fn evaluate_one(
     db: &crate::database::DatabaseStore,
     candidate: &Candidate,
@@ -745,7 +641,6 @@ fn evaluate_one(
     )
 }
 
-/// Evaluate every candidate.
 fn evaluate(db: &crate::database::DatabaseStore, candidates: &[Candidate]) -> Vec<StaleWorktree> {
     let cwds = process_cwds();
     candidates
@@ -754,11 +649,8 @@ fn evaluate(db: &crate::database::DatabaseStore, candidates: &[Candidate]) -> Ve
         .collect()
 }
 
-/// The current candidates, with the closed list pruned on the way.
 fn current_candidates<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<Candidate> {
     let db = app.state::<crate::database::DatabaseStore>();
-    // Lock before the snapshot: a close recorded after the snapshot would
-    // otherwise be pruned as still open.
     let _guard = CLOSED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let snapshot = app.state::<AppStateStore>().snapshot();
     let closed = load_closed(&db);
@@ -795,11 +687,6 @@ fn remove_worktree(path: &Path) -> Result<(), String> {
     .map(drop)
 }
 
-/// Delete `path` with `remove` unless a live workspace has it open or a
-/// chat that ran in it hasn't confirmed it stopped; errs with the reason it
-/// was kept. Checked under the state lock and fenced through the delete,
-/// like every other deletion: chat workspaces are created and restored
-/// without the opening guard, so the fence is what keeps them out.
 fn remove_unless_in_use(
     state: &AppStateStore,
     path: &Path,
@@ -825,11 +712,6 @@ fn remove_unless_in_use(
     remove(path).map_err(|error| format!("git refused to remove it: {error}"))
 }
 
-/// Remove the requested worktrees that are still stale and safe. Each one
-/// is evaluated from fresh state, then checked again (git state, live
-/// workspaces, processes, holds) with workspace opening blocked from that
-/// final check through the delete, so anything reopened, edited or
-/// committed to since the review is kept.
 async fn remove_locked<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     paths: &[String],
@@ -843,7 +725,6 @@ async fn remove_locked<R: tauri::Runtime>(
         else {
             continue;
         };
-        // First pass without blocking anyone: it may wait on GitHub.
         let app_for_task = app.clone();
         let first = tokio::task::spawn_blocking(move || {
             let db = app_for_task.state::<crate::database::DatabaseStore>();
@@ -858,20 +739,14 @@ async fn remove_locked<R: tauri::Runtime>(
                 outcome.kept.push(kept);
                 continue;
             }
-            // No longer stale: nothing to report.
             Ok((_, _, None)) => continue,
             Err(error) => {
                 eprintln!("[worktree-cleanup] removal check failed: {error}");
                 continue;
             }
         };
-        // Final check and delete: no workspace may open a checkout from
-        // here on, and the close path's Hermes lock keeps a Hermes start
-        // from claiming the directory.
         let _opening = removal_guard().await;
         let _hermes = crate::agent_provider::hermes::WORKTREE_LIFECYCLE.lock().await;
-        // Gathered again: a reopen and close since the first pass leaves a
-        // newer retirement time that must restart the settle period.
         let Some(candidate) = current_candidates(app)
             .into_iter()
             .find(|c| path_key(&c.path) == path_key(&candidate.path))
@@ -896,7 +771,6 @@ async fn remove_locked<R: tauri::Runtime>(
         match result {
             Ok(Some(verdict)) if verdict.kept_because.is_none() => outcome.removed.push(verdict),
             Ok(Some(verdict)) => outcome.kept.push(verdict),
-            // No longer stale: nothing to report.
             Ok(None) => {}
             Err(error) => eprintln!("[worktree-cleanup] removal task failed: {error}"),
         }
@@ -904,8 +778,6 @@ async fn remove_locked<R: tauri::Runtime>(
     outcome
 }
 
-/// One background pass: remove everything removable when automatic cleanup
-/// is on, otherwise tell the frontend about worktrees it hasn't shown yet.
 async fn sweep<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let _run = RUN_LOCK.lock().await;
     let stale = match scan_locked(app).await {
@@ -940,8 +812,6 @@ async fn sweep<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Background sweep: once shortly after startup, then every few hours, and
-/// whenever [`KICK`] fires.
 pub fn spawn_sweeper<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         tokio::select! {
@@ -958,7 +828,6 @@ pub fn spawn_sweeper<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     });
 }
 
-/// Every stale worktree, removable or kept, for the review dialog.
 #[tauri::command]
 pub async fn worktree_cleanup_scan<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -967,7 +836,6 @@ pub async fn worktree_cleanup_scan<R: tauri::Runtime>(
     scan_locked(&app).await
 }
 
-/// Remove the worktrees the user confirmed in the review dialog.
 #[tauri::command]
 pub async fn worktree_cleanup_remove<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -979,8 +847,6 @@ pub async fn worktree_cleanup_remove<R: tauri::Runtime>(
     Ok(outcome)
 }
 
-/// Turn automatic cleanup on or off. Turning it on runs a sweep right away
-/// instead of waiting for the next scheduled one.
 #[tauri::command]
 pub fn worktree_cleanup_set_auto(
     db: tauri::State<'_, crate::database::DatabaseStore>,
@@ -1022,7 +888,6 @@ mod tests {
     }
 
     const NOW: u64 = 100 * 86_400;
-    /// Retired just long enough to be considered.
     const SETTLED: u64 = NOW - SETTLE_SECS;
     const INCLUDED: MergedPr = MergedPr { number: 7, includes_head: true };
 
@@ -1058,7 +923,6 @@ mod tests {
 
     #[test]
     fn a_merged_pr_that_lacks_head_is_not_a_reason() {
-        // The branch was reused for new work after its PR merged.
         let reused = MergedPr { number: 7, includes_head: false };
         assert_eq!(verdict(&clean(), SETTLED, Some(reused)), None);
     }
@@ -1129,8 +993,6 @@ mod tests {
         assert!(!asked);
     }
 
-    /// A repo with `main` mirrored to `origin/main` and a `feature`
-    /// worktree branched from it.
     fn repo_with_worktree() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
@@ -1268,8 +1130,6 @@ mod tests {
 
         let all = gather_candidates(&snapshot, &closed_list, &root);
         let paths: Vec<_> = all.iter().map(|c| c.path.clone()).collect();
-        // Missing directories and anything outside Codemux's worktree
-        // directory are never candidates.
         assert_eq!(paths, vec![open.clone(), closed.clone()]);
 
         let live_paths = HashSet::from([path_key(&open.join("sub"))]);
@@ -1305,8 +1165,6 @@ mod tests {
         let stale = judge(&initial[0], &inspect(&wt), NOW, &mut || None, None, false).unwrap();
         assert!(stale.kept_because.is_none());
 
-        // The checkout was selected before recovery. Quarantine its truncated
-        // live layout, then boot the readable primary that only has the archive.
         let mut truncated = serde_json::to_vec(&original).unwrap();
         truncated.pop();
         std::fs::write(&layout, &truncated).unwrap();
@@ -1337,7 +1195,6 @@ mod tests {
         boot();
         assert!(candidates().is_empty());
         assert!(remove_unless_in_use(&store, &wt, remove_worktree).is_err());
-        // The same path on a remote host does not pin the local checkout.
         original.workspaces[0].attach_only = true;
         original.workspaces[0].host_id = Some(1);
         std::fs::write(retained, serde_json::to_vec(&original).unwrap()).unwrap();
@@ -1374,8 +1231,6 @@ mod tests {
         });
         assert!(is_open(&live_paths(&snapshot), &other));
 
-        // Borrowing a closed worktree must not drop its closed record, or
-        // it could never be found again once the chat closes.
         std::fs::create_dir(&other).unwrap();
         let record = ClosedWorktree {
             path: other.to_string_lossy().into_owned(),
@@ -1386,9 +1241,6 @@ mod tests {
         assert_eq!(prune_closed(&snapshot, std::slice::from_ref(&record)), vec![record]);
     }
 
-    /// The owner closed while a chat it launched kept working in its
-    /// worktree: the chat's workspace must not retire the owner's record,
-    /// or the worktree could never be found once that chat closes too.
     #[test]
     fn a_chat_workspace_left_open_keeps_its_owners_closed_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -1409,13 +1261,11 @@ mod tests {
             closed_at: 0,
         }];
 
-        // Scan while the chat's workspace is open: kept, but not offered.
         let snapshot = store.snapshot();
         let kept = prune_closed(&snapshot, &closed);
         assert_eq!(kept, closed, "the owner's record survives");
         assert!(gather_candidates(&snapshot, &kept, &root).is_empty(), "the chat still works there");
 
-        // Scan after it closed: offered from the owner's record.
         store.close_workspace(&child.0).unwrap();
         let snapshot = store.snapshot();
         let kept = prune_closed(&snapshot, &kept);
@@ -1424,8 +1274,6 @@ mod tests {
         assert_eq!(offered, vec![worktree]);
     }
 
-    /// A workspace attached in place on a remote host names the host's
-    /// folders: a local worktree spelled the same is neither open nor owned.
     #[test]
     fn a_remote_only_workspace_does_not_hold_a_local_worktree() {
         let dir = tempfile::tempdir().unwrap();
@@ -1448,9 +1296,6 @@ mod tests {
         assert_eq!(gather_candidates(&snapshot, &closed, &root).len(), 1);
     }
 
-    /// Cleanup's delete runs under the removal fence: a chat workspace
-    /// restored into the checkout meanwhile is refused, and one restored
-    /// before cleanup's final check keeps the files.
     #[test]
     fn cleanup_fences_its_delete_against_restoring_a_chat_workspace() {
         let checkout = tempfile::tempdir().unwrap();
@@ -1544,7 +1389,6 @@ mod tests {
     fn an_unconfirmed_chat_stop_holds_the_worktree() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = Some(dir.path().join("src").display().to_string());
-        // A chat that ran from a folder inside the worktree, still stopping.
         let (mut batch, _) = crate::checkout_claims::begin_stops(vec![("cleanup-held".into(), None, cwd)]);
         let held = activity(dir.path(), &[]);
         assert!(held.is_some_and(|reason| reason.contains("chat")));

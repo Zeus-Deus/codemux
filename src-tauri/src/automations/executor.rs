@@ -1,20 +1,3 @@
-//! Fire executor — turns a fired automation run into a real agent run.
-//!
-//! When `scheduler::tick` records a fire, the desktop scheduler task
-//! hands the run here. The executor:
-//!
-//! 1. creates an isolated git worktree off the automation's project,
-//!    on a fresh per-fire branch;
-//! 2. spawns the chosen agent headlessly with the prompt;
-//! 3. records the terminal `succeeded` / `failed` status (and the
-//!    workspace path) back on the run row.
-//!
-//! A webhook delivery takes the same path through `dispatch_webhook`,
-//! with the prompt already rendered from the request.
-//!
-//! The pure pieces — `agent_command`, `automation_branch` — are unit
-//! tested; `prepare_worktree` is covered against a real temp repo.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -24,11 +7,6 @@ use tauri::{AppHandle, Manager};
 
 use crate::database::{AutomationRecord, AutomationRunRecord, DatabaseStore};
 
-/// Map an agent name to the headless CLI invocation that runs a single
-/// prompt to completion. Pure.
-///
-/// `--` ends option parsing, so a prompt that starts with `-` (a webhook
-/// body of `--help`, say) is read as the prompt and not as a flag.
 pub fn agent_command(agent: &str, prompt: &str) -> Result<(String, Vec<String>), String> {
     match agent {
         "claude" => Ok((
@@ -45,8 +23,6 @@ pub fn agent_command(agent: &str, prompt: &str) -> Result<(String, Vec<String>),
     }
 }
 
-/// Build the per-fire branch name: a slug of the automation name plus a
-/// UTC timestamp, so every run lands on its own branch.
 pub fn automation_branch(name: &str, at: DateTime<Utc>) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;
@@ -69,8 +45,6 @@ pub fn automation_branch(name: &str, at: DateTime<Utc>) -> String {
     format!("automation-{slug}-{}", at.format("%Y%m%d-%H%M%S"))
 }
 
-/// Compute the worktree directory for a fire — `~/.codemux/worktrees/
-/// <project>/<branch>`, the same layout push-to-host uses.
 fn worktree_destination(project: &Path, branch: &str) -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("Cannot determine home directory")?;
     let project_name = project
@@ -130,32 +104,16 @@ pub fn prepare_worktree(
     Ok(())
 }
 
-// ── Project repo resolution (the GitHub backbone) ──
-//
-// An automation run needs the project repo *on the machine the run
-// executes on*. On the desktop / "This machine" that is `project_path`.
-// On a separate host that path does not exist, so the host clones the
-// project's git remote.
-
-/// A project repository resolved to a usable path on this machine, plus
-/// the ref a new worktree should branch off.
 struct ResolvedRepo {
     path: PathBuf,
-    /// `None` → branch off the repo's current `HEAD` (the local case).
-    /// `Some(ref)` → branch off this ref — a freshly-fetched
-    /// `origin/<default>` for a host clone.
     base: Option<String>,
 }
 
-/// Host-local directory holding clones of automation projects.
 fn automation_repos_dir() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("Cannot determine home directory")?;
     Ok(home.join(".codemux").join("automation-repos"))
 }
 
-/// A filesystem-safe directory name for a clone, from the remote URL's
-/// final path segment (`git@github.com:me/whatsapp-rag.git` →
-/// `whatsapp-rag`).
 fn repo_dir_name(remote_url: &str) -> String {
     let trimmed = remote_url.trim_end_matches('/');
     let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
@@ -232,8 +190,6 @@ impl<'a> CloneSource<'a> {
         #[cfg(windows)]
         if let Some(local_path) = &self.local_path {
             let remote = Path::new(self.remote);
-            // Git can save drive-relative and drive-less rooted paths
-            // verbatim. Make them independent of the fetch working directory.
             if !remote.is_absolute()
                 && (remote.has_root() || matches!(remote.components().next(), Some(std::path::Component::Prefix(_))))
             {
@@ -244,7 +200,6 @@ impl<'a> CloneSource<'a> {
     }
 }
 
-/// Resolve the spelling Git stores for a local clone.
 fn absolute_local_remote(remote: &str, clone_cwd: &Path) -> Option<PathBuf> {
     if remote.is_empty() {
         return None;
@@ -252,7 +207,6 @@ fn absolute_local_remote(remote: &str, clone_cwd: &Path) -> Option<PathBuf> {
     let path = Path::new(remote);
     let has_prefix = matches!(path.components().next(), Some(std::path::Component::Prefix(_)));
     let absolute = if has_prefix && !path.is_absolute() {
-        // A one-letter remote helper can look like a Windows drive prefix.
         if remote.split_once(':').is_some_and(|(_, address)| address.starts_with(':')) {
             return None;
         }
@@ -261,9 +215,6 @@ fn absolute_local_remote(remote: &str, clone_cwd: &Path) -> Option<PathBuf> {
     } else {
         clone_cwd.join(path)
     };
-    // Git tries local repository paths before handing a colon-containing
-    // argument to a transport. An insteadOf rule can rewrite that argument
-    // even when the colon follows a slash.
     if !path.is_absolute() && remote.contains(':')
         && !git_clone_finds_local_source(&absolute, clone_cwd)
     {
@@ -278,8 +229,6 @@ fn git_clone_finds_local_source(path: &Path, clone_cwd: &Path) -> bool {
         candidate.push(suffix);
         PathBuf::from(candidate)
     };
-    // Match Git clone's local lookup suffixes and let Git validate each
-    // existing candidate as a repository directory or gitfile.
     ["/.git", "", ".git/.git", ".git"].into_iter().any(|suffix| {
         let path = candidate(suffix);
         path.exists() && crate::git::git_command()
@@ -320,9 +269,6 @@ fn clone_has_origin(clone_dir: &Path, source: &CloneSource<'_>) -> bool {
     if !origin_path.is_absolute() {
         return false;
     }
-    // Git can find a repository by appending .git even when the literal
-    // path is absent or points to a different directory. Compare the
-    // saved spelling, preserving trailing separators and parent components.
     if origin_path.as_os_str() == absolute_remote.as_os_str() {
         return true;
     }
@@ -337,9 +283,6 @@ fn clone_has_origin(clone_dir: &Path, source: &CloneSource<'_>) -> bool {
     if absolute_remote.to_str().is_some_and(|path| origin == path.replace('\\', "/")) {
         return true;
     }
-    // Git can use PWD's alias for the clone directory. Compare only that
-    // directory when the source argument is identical. Canonicalizing the
-    // full path would skip Git's repository lookup for the source itself.
     is_plain_relative
         && origin.strip_suffix(remote).filter(|path| path.ends_with('/')).is_some_and(|directory| {
             Path::new(directory).canonicalize().is_ok_and(|origin_cwd| {
@@ -352,15 +295,12 @@ fn resolve_clone(remote: &str, repos_dir: &Path, clone_cwd: &Path) -> Result<Pat
     let source = CloneSource::new(remote, clone_cwd);
     let name = repo_dir_name(remote);
     let legacy = repos_dir.join(&name);
-    // Keep existing clones and their worktrees usable when their origin matches.
     let clone_dir = if clone_has_origin(&legacy, &source) {
         legacy
     } else {
         let cache_key = source.cache_key();
         let digest = Sha256::digest(cache_key);
         let current = repos_dir.join(format!("{:.40}-{digest:x}", name));
-        // Earlier versions hashed the relative argument. Reuse such a clone
-        // only if it belongs to this invocation's resolved source.
         let previous = (cache_key != remote.as_bytes()).then(|| {
             let previous_digest = Sha256::digest(remote.as_bytes());
             repos_dir.join(format!("{:.40}-{previous_digest:x}", name))
@@ -371,7 +311,6 @@ fn resolve_clone(remote: &str, repos_dir: &Path, clone_cwd: &Path) -> Result<Pat
     Ok(clone_dir)
 }
 
-// Store clone progress in the length of the per-checkout lock file.
 const CLONE_IN_PROGRESS: u64 = 1;
 const CLONE_FAILED: u64 = 2;
 
@@ -390,7 +329,6 @@ fn ensure_clone(source: &CloneSource<'_>, clone_dir: &Path) -> Result<(), String
     std::fs::create_dir_all(&locks)
         .map_err(|error| format!("Failed to create automation checkout lock directory: {error}"))?;
     let lock_path = locks.join(name);
-    // Keep the lock file in place so concurrent runs always lock the same file.
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -453,8 +391,6 @@ fn ensure_clone(source: &CloneSource<'_>, clone_dir: &Path) -> Result<(), String
         Err(error) => return Err(format!("Failed to inspect automation checkout: {error}")),
     }
     let mut command = crate::git::git_command();
-    // Initialize .git at its final location so clone and fetch see the same
-    // destination-scoped Git config.
     command
         .current_dir(source.cwd)
         .args(["clone", "--"])
@@ -471,8 +407,6 @@ fn ensure_clone(source: &CloneSource<'_>, clone_dir: &Path) -> Result<(), String
         .spawn();
     let result = match child {
         Ok(child) => {
-            // A failed wait can leave Git running. Keep the marker in that
-            // case so a later run preserves the checkout.
             let output = child.wait_with_output()
                 .map_err(|error| format!("Failed to wait for git clone: {error}"))?;
             if output.status.success() {
@@ -499,10 +433,6 @@ fn ensure_clone(source: &CloneSource<'_>, clone_dir: &Path) -> Result<(), String
     result
 }
 
-/// Called under the checkout lock after Git has reported failure. Preserve
-/// one failed checkout per destination so a retry can use the original path.
-/// If it fails again, keep both copies and block further clones until the
-/// saved checkout has been moved elsewhere.
 fn preserve_failed_clone(clone_dir: &Path, recovery: &Path) -> Result<Option<PathBuf>, String> {
     match std::fs::remove_dir(clone_dir) {
         Ok(()) => return Ok(None),
@@ -533,7 +463,6 @@ fn preserve_failed_clone(clone_dir: &Path, recovery: &Path) -> Result<Option<Pat
     Ok(Some(saved))
 }
 
-/// `origin/<default-branch>` for a clone, resolved via `origin/HEAD`.
 fn default_remote_branch(clone_dir: &Path) -> Option<String> {
     let output = crate::git::git_command()
         .arg("-C")
@@ -552,8 +481,6 @@ fn default_remote_branch(clone_dir: &Path) -> Option<String> {
     }
 }
 
-/// Best-effort: the URL of a PR for `branch`, via `gh pr list`. `None`
-/// when `gh` is absent, unauthenticated, or no PR exists.
 fn detect_pr_url(worktree: &Path, branch: &str) -> Option<String> {
     let output = crate::github_budget::run(
         worktree,
@@ -580,8 +507,6 @@ fn detect_pr_url(worktree: &Path, branch: &str) -> Option<String> {
     }
 }
 
-/// Terminal outcome of executing a fire — written to the run row by
-/// whichever scheduler owns the run.
 pub struct FireOutcome {
     pub status: &'static str,
     pub workspace_id: Option<String>,
@@ -601,8 +526,6 @@ fn with_db<RT: tauri::Runtime, R>(handle: &AppHandle<RT>, f: impl FnOnce(&Databa
 /// agent — and return the terminal outcome. Tauri-free, so the desktop
 /// scheduler task and the `codemux-remote scheduler` loop share it.
 pub async fn run_fire(automation: &AutomationRecord) -> FireOutcome {
-    // The branch is deterministic and known up front, so it is recorded
-    // on the run whatever the outcome.
     let branch = automation_branch(&automation.name, Utc::now());
     match run_inner(automation, &branch).await {
         Ok((workdir, pr_url)) => FireOutcome {
@@ -622,7 +545,6 @@ pub async fn run_fire(automation: &AutomationRecord) -> FireOutcome {
     }
 }
 
-/// Write a [`FireOutcome`] to its run row. Shared by every scheduler.
 pub fn apply_outcome(db: &DatabaseStore, run_id: i64, outcome: &FireOutcome) {
     if outcome.status == "failed" {
         eprintln!(
@@ -655,17 +577,11 @@ pub async fn execute_run<RT: tauri::Runtime>(
     with_db(&handle, |db| apply_outcome(db, run.id, &outcome));
 }
 
-/// A webhook delivery that started a run, as reported to the sender.
 pub struct DispatchedWebhook {
     pub run_id: i64,
-    /// Placeholders that had no value in the request.
     pub missing: Vec<String>,
 }
 
-/// Webhook entry point for the HTTP route: validate the request with
-/// `webhook::accept_delivery`, then announce and execute the run in the
-/// background, like a scheduled fire. Returns once the run is recorded, so
-/// the route can answer the sender without waiting for the agent.
 pub fn dispatch_webhook<RT: tauri::Runtime>(
     handle: &AppHandle<RT>,
     webhook_id: &str,
@@ -692,10 +608,6 @@ pub fn dispatch_webhook<RT: tauri::Runtime>(
     Ok(dispatched)
 }
 
-/// Fallible body of `execute_run`. On success returns the worktree path
-/// and any PR URL detected; on failure returns the worktree path (when
-/// one was created) alongside the error, so the run row can still point
-/// at the partial workspace.
 async fn run_inner(
     automation: &AutomationRecord,
     branch: &str,
@@ -728,8 +640,6 @@ async fn run_inner(
             format!("Failed to launch '{program}': {error}"),
         )
     };
-    // An unattended run is an agent process: it and its tools are refused
-    // admin commands on the control socket.
     let mut command = crate::execution::host_command_tokio(&program);
     if program == "claude" {
         crate::claude_env::apply_claude_cli_env(&mut command, &worktree_dir);
@@ -746,8 +656,6 @@ async fn run_inner(
     let status = child.wait().await.map_err(launch_failed)?;
 
     if status.success() {
-        // Best-effort: if the agent pushed a branch and opened a PR,
-        // record the URL so run history reads like a PR list.
         let pr_url = detect_pr_url(&worktree_dir, branch);
         Ok((workdir, pr_url))
     } else {
@@ -769,7 +677,6 @@ mod tests {
             let (actual, args) = agent_command(agent, "do the thing").unwrap();
             assert_eq!(actual, program);
             assert_eq!(args, [mode, "--", "do the thing"]);
-            // A dash prompt stays after the option terminator.
             let (_, args) = agent_command(agent, "--help").unwrap();
             assert_eq!(args[args.len() - 2..], ["--", "--help"]);
         }
@@ -783,7 +690,6 @@ mod tests {
             automation_branch("Daily Issue Triage!", at),
             "automation-daily-issue-triage-20260102-090700"
         );
-        // A name with no word characters falls back.
         assert_eq!(automation_branch("***", at), "automation-automation-20260102-090700");
     }
 
@@ -794,13 +700,9 @@ mod tests {
         let worktree = dest.path().join("wt");
         prepare_worktree(repo.path(), &worktree, "automation-test-1", None).unwrap();
 
-        // A worktree has a `.git` file (not directory) pointing back at
-        // the main repo.
         assert!(worktree.is_dir());
         assert!(worktree.join(".git").exists());
 
-        // A missing project or an ordinary directory must fail rather than
-        // silently doing nothing.
         let plain = tempfile::tempdir().unwrap();
         for (project, branch) in [
             (Path::new("/nonexistent/codemux/project"), "automation-test-2"),
@@ -810,9 +712,6 @@ mod tests {
         }
     }
 
-    // ── Phase F: repo resolution (the GitHub backbone) ──
-
-    /// Run `git` in `dir`, asserting success.
     fn git(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
             .arg("-C")
@@ -825,7 +724,6 @@ mod tests {
         assert!(ok, "git {args:?} failed in {}", dir.display());
     }
 
-    /// A temp git repo with one commit, returned as a held `TempDir`.
     fn temp_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q"]);
@@ -866,13 +764,11 @@ mod tests {
         assert_eq!(repo_dir_name("https://github.com/me/my-repo"), "my-repo");
         assert_eq!(repo_dir_name("https://github.com/me/my-repo/"), "my-repo");
         assert_eq!(repo_dir_name(r"C:\work\repo.git"), "work-repo");
-        // No usable segment → a stable fallback.
         assert_eq!(repo_dir_name("////"), "project");
     }
 
     #[test]
     fn ensure_clone_clones_then_fetches_idempotently() {
-        // A source repo, mirror-cloned to a bare "remote".
         let source = temp_repo();
         let remote_dir = tempfile::tempdir().unwrap();
         let remote = remote_dir.path().join("bare.git");
@@ -890,14 +786,11 @@ mod tests {
         let clone_dir = dest.path().join("clone");
         let remote_str = remote.to_string_lossy().to_string();
 
-        // First call clones.
         let source = CloneSource::new(&remote_str, remote_dir.path());
         ensure_clone(&source, &clone_dir).unwrap();
         assert!(clone_dir.join(".git").is_dir());
-        // Second call fetches an existing clone — must not error.
         ensure_clone(&source, &clone_dir).unwrap();
 
-        // The clone exposes a default remote branch.
         let base = default_remote_branch(&clone_dir);
         assert!(
             base.as_deref().map(|b| b.starts_with("origin/")).unwrap_or(false),
@@ -1117,8 +1010,6 @@ fi
         assert!(aliased.join("rewritten.txt").is_file());
         assert_eq!(resolve_clone(remote, &cache, root.path()).unwrap(), aliased);
 
-        // Git prefers a literal repository with this spelling over the
-        // rewrite, even if the rewritten remote already has a checkout.
         #[cfg(unix)]
         {
             let shadow = root.path().join("shadow");
@@ -1324,13 +1215,11 @@ fi
         let path = repo.path().to_string_lossy().to_string();
         let resolved = resolve_repo(Some(&path), None).unwrap();
         assert_eq!(resolved.path, repo.path());
-        // A local repo branches off its own HEAD.
         assert!(resolved.base.is_none());
     }
 
     #[test]
     fn resolve_repo_errors_without_a_path_or_remote() {
-        // No project_path on this machine and no remote to clone.
         let result = resolve_repo(Some("/nonexistent/x"), None);
         assert!(result.is_err());
     }
@@ -1338,7 +1227,6 @@ fi
     #[test]
     fn prepare_worktree_branches_off_an_explicit_base() {
         let repo = temp_repo();
-        // A second commit on a side branch to use as the base.
         git(repo.path(), &["checkout", "-q", "-b", "side"]);
         git(repo.path(), &["commit", "--allow-empty", "-q", "-m", "side commit"]);
         git(repo.path(), &["checkout", "-q", "-"]);
@@ -1349,8 +1237,6 @@ fi
             .unwrap();
         assert!(worktree.join(".git").exists());
 
-        // The worktree's HEAD descends from `side` — its tip commit
-        // matches `side`'s tip.
         let head = std::process::Command::new("git")
             .arg("-C")
             .arg(&worktree)

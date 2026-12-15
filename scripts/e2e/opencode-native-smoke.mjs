@@ -61,8 +61,6 @@ function isolatedEnvironment(runDir) {
   env.OPENCODE_DISABLE_MODELS_FETCH = env.OPENCODE_DISABLE_AUTOUPDATE = 'true';
   env.OPENCODE_DISABLE_PROJECT_CONFIG = env.OPENCODE_CONFIG_PROJECT_DISABLE = 'true';
   env.OPENCODE_DISABLE_FILEWATCHER = env.OPENCODE_FILEWATCHER_DISABLE = 'true';
-  // Regression: v2 must not honor an ambient password instead of the owned
-  // server's freshly minted secret. No actual credential is involved here.
   env.OPENCODE_PASSWORD = 'hostile-test-only-password';
   return env;
 }

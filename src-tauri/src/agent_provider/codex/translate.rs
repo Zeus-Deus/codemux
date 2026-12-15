@@ -1,29 +1,3 @@
-//! Pure translation layer from Codex protocol messages to the canonical
-//! [`ProviderRuntimeEvent`] enum.
-//!
-//! Keeping this logic in one place (and free of I/O) means the whole
-//! protocol-to-event mapping is unit-testable without spawning a
-//! subprocess. Every function here is a pure transform — callers are
-//! responsible for broadcasting the returned events.
-//!
-//! # Mapping policy
-//!
-//! * Streaming text (`agentMessage`, `commandExecution.outputDelta`,
-//!   `fileChange.outputDelta`, `plan.delta`) → [`ContentDelta::Text`].
-//! * Reasoning streams (`reasoning.textDelta` / `reasoning.summaryTextDelta`)
-//!   → [`ContentDelta::Thinking`].
-//! * MCP tool progress (`mcpToolCall.progress`) → [`ContentDelta::ToolInput`]
-//!   so the UI's tool-call card updates with status text.
-//! * `item/started` for `commandExecution` / `fileChange` / `mcpToolCall` /
-//!   `dynamicToolCall` → [`CompletedItem::ToolUse`] (the tool has been
-//!   called; result lands later via `item/completed`).
-//! * `item/completed` for the same set → [`CompletedItem::ToolResult`].
-//! * `item/completed` for `agentMessage` / `reasoning` / `plan` → emit the
-//!   final-form [`CompletedItem`] variant so the UI replaces the streaming
-//!   placeholder.
-//! * Anything else surfaces as [`ProviderRuntimeEvent::RuntimeWarning`]
-//!   so adapter drift is observable instead of silent.
-
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -44,111 +18,29 @@ use super::protocol::{
 };
 use super::tool_outcome::{native_tool_outcome, ToolOutcome};
 
-/// Per-session subagent demux state.
-///
-/// Codex spawns each sub-agent as its own `threadId` (multi-agent is
-/// stable and enabled by default). Notifications for a child thread arrive
-/// interleaved with the parent's on the same stream, discriminated only by
-/// their wire `threadId`. This tracker records which thread ids belong to
-/// sub-agents (rooted at this session's parent thread) so
-/// [`translate_notification_with`] can:
-///
-/// * route child-thread `item/*` / delta events into the subagent's
-///   sub-transcript (tagging the canonical events with
-///   `subagent_id = child threadId`), and
-/// * translate child thread/turn lifecycle into
-///   [`SubagentUpdated`](ProviderRuntimeEvent::SubagentUpdated) status
-///   changes rather than mutating the *parent* turn/session state.
-///
-/// A subagent is learned from either a `collabAgentToolCall`'s
-/// `receiverThreadIds` or a child `thread/started` whose `parentThreadId`
-/// is already known (the parent thread or another sub-agent).
 #[derive(Debug, Clone, Default)]
 pub struct CodexSubagentDemux {
-    /// This session's own (parent) Codex thread id. Notifications bearing
-    /// this thread id drive the parent transcript / session state.
     parent_thread_id: String,
     async_message_ids: HashSet<String>,
-    /// Every thread id known to be a sub-agent of this session.
     subagents: HashSet<String>,
-    /// Context-window accounting for the parent thread. Per-session and
-    /// mutated across messages, exactly like the sub-agent maps, so it
-    /// rides the `&mut` the translator already receives.
     context: ContextUsageTracker,
-    /// Codex wire thread id → the last cumulative usage split recorded
-    /// for it, so the usage ledger can emit deltas.
-    ///
-    /// `thread/tokenUsage/updated` carries a *lifetime running total* per
-    /// thread, re-sent on every update. Keyed by the Codex thread id (not
-    /// the runtime one) because each subagent runs as its own Codex
-    /// thread with its own independent total — sharing one counter across
-    /// them would make every child's first report look like a huge
-    /// parent-side jump.
     usage_totals: HashMap<String, UsageSplit>,
     child_models: HashMap<String, String>,
     child_usage: HashMap<String, (u64, Option<f64>)>,
-    /// Ledger totals already recorded for the ROOT thread, seeded from
-    /// the database at session build and consumed on that thread's first
-    /// usage report.
-    ///
-    /// Exists because Codex's `total` is a provider-maintained lifetime
-    /// counter that survives `thread/resume`, while the delta bookkeeping
-    /// above lives only in this (rebuilt) adapter instance. A session is
-    /// rebuilt both across app restarts and mid-lifetime — the child-exit
-    /// watchdog marks the session dead and the next send resumes it — so
-    /// without a baseline the first report after any rebuild would look
-    /// like the whole thread history arriving at once.
-    ///
-    /// Only the root thread gets one: subagent child threads are never
-    /// resumed, so their counters genuinely start at zero and seeding
-    /// against them would suppress real work.
     pending_baseline: Option<UsageSplit>,
-    /// The model the session is currently configured with, pushed in by
-    /// the session layer.
-    ///
-    /// Codex never states a model on the usage notification itself, and
-    /// the translator has no route to session state, so the value has to
-    /// arrive out-of-band. `None` until the session sets one; a usage row
-    /// with no model still counts tokens, it just cannot be priced.
     active_model: Option<String>,
 }
 
-/// A non-overlapping token split, in the shape
-/// [`UsageRecorded`](ProviderRuntimeEvent::UsageRecorded) expects.
-///
-/// Used both as the per-thread cumulative high-water mark and as the
-/// delta computed against it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct UsageSplit {
     input: u64,
     output: u64,
     cache_read: u64,
     cache_write: u64,
-    /// Informational SUBSET of `output` — never added into a total.
-    /// Tracked here (rather than read straight off each report) because
-    /// Codex reports it cumulatively like everything else, so it needs
-    /// the same delta and resume-baseline treatment or a resumed thread
-    /// would re-report its whole reasoning history.
     reasoning: u64,
 }
 
 impl UsageSplit {
-    /// Normalize one Codex [`TokenUsageBreakdown`] into disjoint buckets.
-    ///
-    /// Codex reports *overlapping* figures: `cachedInputTokens` and
-    /// `cacheWriteInputTokens` are both carved out of `inputTokens`, and
-    /// `reasoningOutputTokens` out of `outputTokens` (protocol.rs names
-    /// the first and last explicitly). The decode fixture pins the
-    /// arithmetic for cache-write, which the doc leaves implicit:
-    /// `inputTokens 23_863 + outputTokens 679 == totalTokens 24_542`
-    /// while `cacheWriteInputTokens` is 2_715 — a sibling term would
-    /// have to appear in that sum to balance it, so it must already be
-    /// inside `inputTokens`.
-    ///
-    /// Subtracting both carve-outs therefore preserves Codex's own
-    /// total: `input + output + cache_read + cache_write ==
-    /// total_tokens`. Reasoning stays folded into `output` because that
-    /// is how it is billed.
     fn from_breakdown(b: &TokenUsageBreakdown) -> Self {
         Self {
             input: b
@@ -162,12 +54,6 @@ impl UsageSplit {
         }
     }
 
-    /// This split minus `previous`, per field.
-    ///
-    /// Saturating on purpose: a cumulative counter that comes back
-    /// *lower* than the last one (a thread restart, or a partial
-    /// re-send) must contribute zero rather than wrap into a colossal
-    /// bogus charge.
     fn delta_since(&self, previous: &Self) -> Self {
         Self {
             input: self.input.saturating_sub(previous.input),
@@ -178,24 +64,6 @@ impl UsageSplit {
         }
     }
 
-    /// Resolve `self` (a seeded baseline) against the provider's first
-    /// reported total, per field.
-    ///
-    /// * **baseline <= current** — the counter survived the resume, so the
-    ///   baseline is the right starting point and `current - baseline` is
-    ///   exactly the new work.
-    /// * **baseline > current** — the provider reset its counter, so the
-    ///   baseline is stale. Falling back to zero records this report in
-    ///   full instead of letting a stale high-water mark swallow it.
-    ///
-    /// A plain `min` would *look* like a clamp but is a no-op here:
-    /// [`delta_since`](Self::delta_since) already saturates, so clamping
-    /// the baseline down to `current` yields a zero delta either way and
-    /// the fresh usage would still be lost. The reset branch has to drop
-    /// to zero to actually recover it.
-    ///
-    /// Resolving per field rather than per split keeps a partial
-    /// mismatch (one counter carried over, another reset) graceful.
     fn baseline_against(&self, current: &Self) -> Self {
         let pick = |baseline: u64, current: u64| if baseline <= current { baseline } else { 0 };
         Self {
@@ -213,7 +81,6 @@ impl UsageSplit {
 }
 
 impl CodexSubagentDemux {
-    /// Create a demux rooted at the session's parent Codex thread id.
     pub fn new(parent_thread_id: impl Into<String>) -> Self {
         Self {
             parent_thread_id: parent_thread_id.into(),
@@ -228,12 +95,6 @@ impl CodexSubagentDemux {
         }
     }
 
-    /// Seed the ledger baseline for this session's root thread.
-    ///
-    /// Called once at session build with the totals already written to
-    /// `agent_usage_ledger` for this thread. A zero baseline is stored as
-    /// `None`: a fresh thread needs no clamping, and keeping the state
-    /// would only obscure the resumed case.
     pub fn set_recorded_usage_baseline(&mut self, baseline: UsageBaseline) {
         self.pending_baseline = if baseline.is_zero() {
             None
@@ -248,22 +109,10 @@ impl CodexSubagentDemux {
         };
     }
 
-    /// Tell the demux which model the session is running, so usage rows
-    /// can be attributed and priced. Called by the session layer on
-    /// start and on every mid-session model change.
     pub fn set_active_model(&mut self, model: Option<String>) {
         self.active_model = model;
     }
 
-    /// Register `child` as a sub-agent spawned by `parent`.
-    ///
-    /// The session's own thread is never a sub-agent of itself. Codex
-    /// reports orchestrator-directed traffic (a child messaging the
-    /// parent) as a `subAgentActivity` whose `agentThreadId` is the
-    /// PARENT; without this guard that one item demotes the whole
-    /// session: every later parent item is routed as a child transcript
-    /// and the parent's `turn/completed` becomes a `SubagentUpdated`
-    /// instead of a `TurnCompleted`, so the run never settles.
     fn register(&mut self, child: &str) {
         if child.is_empty() || child == self.parent_thread_id {
             return;
@@ -271,24 +120,11 @@ impl CodexSubagentDemux {
         self.subagents.insert(child.to_string());
     }
 
-    /// Whether `thread_id` is a known sub-agent of this session.
     fn is_subagent(&self, thread_id: &str) -> bool {
         self.subagents.contains(thread_id)
     }
 }
 
-/// Translate a single notification into zero or more canonical events.
-///
-/// Stateless convenience wrapper used by unit tests and any caller that
-/// does not need cross-message subagent demux. Internally spins up a
-/// throwaway [`CodexSubagentDemux`] so a lone `collabAgentToolCall` still
-/// maps to [`SubagentUpdated`](ProviderRuntimeEvent::SubagentUpdated), but
-/// child-thread transcript routing (which needs the child registered by a
-/// prior message) requires [`translate_notification_with`].
-///
-/// `thread_id` is the runtime-owned thread identifier (not Codex's own
-/// `threadId` — those match semantically but are stored separately to keep
-/// the canonical event stream self-contained).
 pub fn translate_notification(
     thread_id: &ThreadId,
     msg: NotificationMessage,
@@ -297,17 +133,11 @@ pub fn translate_notification(
     translate_notification_with(&mut demux, thread_id, msg)
 }
 
-/// Stateful translation that demuxes sub-agent threads via `demux`.
-///
-/// See [`CodexSubagentDemux`]. The session owns one demux for its whole
-/// lifetime and passes it by `&mut` so child registrations persist across
-/// messages.
 pub fn translate_notification_with(
     demux: &mut CodexSubagentDemux,
     thread_id: &ThreadId,
     msg: NotificationMessage,
 ) -> Vec<ProviderRuntimeEvent> {
-    // Async question messages are complete conversation items, not RPC requests.
     if let NotificationMessage::ItemStarted(env) | NotificationMessage::ItemCompleted(env) = &msg {
         if env.item.get("type").and_then(Value::as_str) == Some("agentMessage")
             && (env.item.get("delivery").and_then(Value::as_str) == Some("async")
@@ -341,9 +171,6 @@ pub fn translate_notification_with(
             return vec![];
         }
     }
-    // 1. Sub-agent orchestration items (collabAgentToolCall /
-    //    subAgentActivity) map to SubagentUpdated regardless of which
-    //    thread carried them, and their raw tool rendering is suppressed.
     if let Some(item_type) = special_subagent_item_type(&msg) {
         let env = match &msg {
             NotificationMessage::ItemStarted(env) | NotificationMessage::ItemCompleted(env) => env,
@@ -356,8 +183,6 @@ pub fn translate_notification_with(
         };
     }
 
-    // 2. Thread / turn lifecycle: when it belongs to a known sub-agent,
-    //    drive SubagentUpdated status instead of the parent state.
     match &msg {
         NotificationMessage::ThreadStarted(p) => {
             return handle_thread_started(demux, thread_id, p);
@@ -375,14 +200,9 @@ pub fn translate_notification_with(
         NotificationMessage::ThreadTokenUsageUpdated(p) => {
             return handle_thread_token_usage(demux, thread_id, p);
         }
-        // Account-scoped plan quota. Not routed through the subagent
-        // demux at all — it describes the login, not a thread.
         NotificationMessage::AccountRateLimitsUpdated(p) => {
             return plan_usage_from_rate_limits(thread_id, &p.rate_limits);
         }
-        // The right-panel plan belongs to the orchestrator. A child may
-        // maintain its own plan, but projecting it over the parent would
-        // make the toggle jump between unrelated scopes.
         NotificationMessage::TurnPlanUpdated(p) if demux.is_subagent(&p.thread_id) => {
             return vec![];
         }
@@ -396,14 +216,10 @@ pub fn translate_notification_with(
         _ => {}
     }
 
-    // 3. Generic child-thread transcript routing: translate through the
-    //    parent path, then tag the canonical events with the child's
-    //    subagent_id so the drill-in view reuses every existing renderer.
     if let Some(wire_tid) = generic_wire_thread_id(&msg) {
         if demux.is_subagent(wire_tid) {
             let child = wire_tid.to_string();
             let mut events = translate_parent(thread_id, msg);
-            // Compaction is scoped to the child context, not the parent activity.
             events.retain(|event| {
                 !matches!(event, ProviderRuntimeEvent::ContextCompactionChanged { .. })
             });
@@ -412,12 +228,9 @@ pub fn translate_notification_with(
         }
     }
 
-    // 4. Parent thread — unchanged legacy behaviour.
     translate_parent(thread_id, msg)
 }
 
-/// Legacy parent-thread translation (pre-subagent behaviour). Every arm
-/// here assumes the notification belongs to this session's own thread.
 fn translate_parent(
     thread_id: &ThreadId,
     msg: NotificationMessage,
@@ -445,10 +258,6 @@ fn translate_parent(
             }]
         }
         NotificationMessage::TurnCompleted(params) => translate_turn_completed(thread_id, params),
-        // Intercepted before this function by `handle_thread_token_usage`
-        // (it needs the session's `&mut` tracker to clamp, dedupe, and
-        // carry the lifetime total), so this arm exists only to keep the
-        // match exhaustive.
         NotificationMessage::ThreadTokenUsageUpdated(_) => vec![],
         NotificationMessage::Error(ErrorParams {
             message,
@@ -476,8 +285,6 @@ fn translate_parent(
             text_delta(thread_id, p, ContentStream::FileChange)
         }
         NotificationMessage::PlanDelta(p) => text_delta(thread_id, p, ContentStream::Plan),
-        // Consumed by the account-scoped arm in the outer dispatch above;
-        // this arm exists only to keep the match exhaustive.
         NotificationMessage::AccountRateLimitsUpdated(_) => vec![],
         NotificationMessage::TurnPlanUpdated(p) => {
             let tasks = p
@@ -516,16 +323,9 @@ fn translate_parent(
             translate_reasoning_summary_text(thread_id, p)
         }
         NotificationMessage::ReasoningSummaryPartAdded(p) => {
-            // Pure structural marker — no text. Surface as a warning so
-            // a future UI consumer that wants to render summary segments
-            // can opt in by parsing the warning payload, but today we
-            // don't need a per-segment event in the runtime stream.
             translate_reasoning_summary_marker(thread_id, p)
         }
         NotificationMessage::TerminalInteraction(p) => {
-            // Stdin echo for an interactive command. Surface as a tool
-            // input delta on the owning command-execution item so the UI
-            // can show the user-typed text inline.
             translate_terminal_interaction(thread_id, p)
         }
         NotificationMessage::FileChangePatchUpdated(p) => {
@@ -544,11 +344,6 @@ fn translate_parent(
     }
 }
 
-/// Whether a failed Codex turn stopped because the account's usage limit
-/// was hit. Prefers the server's structured `codexErrorInfo`
-/// (`usageLimitExceeded`, or any classification carrying HTTP 429 after the
-/// server gave up retrying); falls back to the message text for builds that
-/// do not classify.
 fn is_usage_limit_failure(error_info: Option<&serde_json::Value>, message: &str) -> bool {
     let info_says_so = match error_info {
         Some(serde_json::Value::String(kind)) => kind == "usageLimitExceeded",
@@ -566,25 +361,17 @@ fn is_usage_limit_failure(error_info: Option<&serde_json::Value>, message: &str)
     info_says_so || message.to_ascii_lowercase().contains("usage limit")
 }
 
-/// Translate a `turn/completed` notification. May emit both a
-/// [`ProviderRuntimeEvent::TurnCompleted`] AND a
-/// [`ProviderRuntimeEvent::SessionStateChanged`] depending on outcome.
 pub fn translate_turn_completed(
     thread_id: &ThreadId,
     params: TurnCompletedParams,
 ) -> Vec<ProviderRuntimeEvent> {
     let turn_id = TurnId(params.turn_id);
     let (turn_status, next_session_status) = match params.status.as_str() {
-        // "completed" is the v2 nested vocabulary; "succeeded"/"success"
-        // the legacy flat vocabulary. Both are a clean success.
         "succeeded" | "success" | "completed" => {
             (TurnStatus::Success, Some(SessionStatus::Ready))
         }
         "failed" | "error" => {
             let msg = params.error.clone().unwrap_or_else(|| "turn failed".into());
-            // A usage-limit failure gets the shared `rate_limit` subtype so
-            // the command layer can offer (and schedule) a resume the same
-            // way it does for every other provider.
             let exhausted = crate::agent_provider::context_exhaustion::codex(params.error_info.as_ref());
             let subtype = if exhausted {
                 crate::agent_provider::events::CONTEXT_EXHAUSTED_SUBTYPE.into()
@@ -593,7 +380,6 @@ pub fn translate_turn_completed(
             } else {
                 params.status.clone()
             };
-            // The context failure already has its own recovery UI.
             let session_status = (!exhausted).then(|| SessionStatus::Error { message: msg.clone() });
             (TurnStatus::Error { subtype, message: msg }, session_status)
         }
@@ -624,15 +410,6 @@ pub fn translate_turn_completed(
     events
 }
 
-// ---------------------------------------------------------------------------
-// Subagent demux helpers
-// ---------------------------------------------------------------------------
-
-/// Build a minimal [`SubagentSnapshot`] with only the id + status set (and
-/// `provider_ref` mirrored from the id, since Codex's demux key *is* the
-/// child threadId). Callers overwrite additional fields as they learn
-/// them; every unset field stays `None` so the frontend merge never
-/// clobbers a previously-known value.
 fn subagent_snapshot(subagent_id: &str, status: SubagentStatus) -> SubagentSnapshot {
     SubagentSnapshot {
         task_id: None,
@@ -642,8 +419,6 @@ fn subagent_snapshot(subagent_id: &str, status: SubagentStatus) -> SubagentSnaps
         name: None,
         agent_type: None,
         description: None,
-        // Neither provider reports a watch-loop-vs-agent distinction yet;
-        // `None` reads as ordinary agent work everywhere downstream.
         task_kind: None,
         model: None,
         effort: None,
@@ -658,14 +433,10 @@ fn subagent_snapshot(subagent_id: &str, status: SubagentStatus) -> SubagentSnaps
         provider_ref: Some(subagent_id.to_string()),
         workflow_id: None,
         phase: None,
-        // Codex has no background-task concept on this path — every row
-        // here is a real delegated agent.
         background_task: false,
     }
 }
 
-/// Wrap a minimal snapshot in a [`SubagentUpdated`](ProviderRuntimeEvent::SubagentUpdated)
-/// event scoped under the parent runtime `thread_id`.
 fn subagent_status_event(
     thread_id: &ThreadId,
     subagent_id: &str,
@@ -677,9 +448,6 @@ fn subagent_status_event(
     }
 }
 
-/// If `msg` is an `item/started` / `item/completed` carrying a
-/// sub-agent orchestration item, return its `type` tag
-/// (`"collabAgentToolCall"` or `"subAgentActivity"`).
 fn special_subagent_item_type(msg: &NotificationMessage) -> Option<&'static str> {
     let env = match msg {
         NotificationMessage::ItemStarted(env) | NotificationMessage::ItemCompleted(env) => env,
@@ -692,7 +460,6 @@ fn special_subagent_item_type(msg: &NotificationMessage) -> Option<&'static str>
     }
 }
 
-/// Map a Codex `CollabAgentStatus` to the canonical [`SubagentStatus`].
 fn map_collab_agent_status(status: &str) -> SubagentStatus {
     match status {
         "pendingInit" => SubagentStatus::Pending,
@@ -706,8 +473,6 @@ fn map_collab_agent_status(status: &str) -> SubagentStatus {
     }
 }
 
-/// Fallback status for a receiver thread the `agentsStates` map doesn't
-/// mention — derive it from the tool + collab-call status instead.
 fn fallback_collab_status(tool: &str, call_status: &str) -> SubagentStatus {
     match (tool, call_status) {
         (_, "failed") => SubagentStatus::Failed,
@@ -718,10 +483,6 @@ fn fallback_collab_status(tool: &str, call_status: &str) -> SubagentStatus {
     }
 }
 
-/// Translate a `collabAgentToolCall` item into per-child
-/// [`SubagentUpdated`](ProviderRuntimeEvent::SubagentUpdated) events and
-/// register the receiver threads as sub-agents. Raw tool rendering is
-/// suppressed (no `ToolUse` / `ToolResult`).
 fn handle_collab_agent_tool_call(
     demux: &mut CodexSubagentDemux,
     thread_id: &ThreadId,
@@ -730,8 +491,6 @@ fn handle_collab_agent_tool_call(
 ) -> Vec<ProviderRuntimeEvent> {
     let call: CollabAgentToolCallItem = match serde_json::from_value(item.clone()) {
         Ok(c) => c,
-        // Suppressed regardless: a malformed collab item must not render
-        // as a generic tool card.
         Err(_) => return vec![],
     };
 
@@ -741,11 +500,6 @@ fn handle_collab_agent_tool_call(
         .filter(|s| !s.is_empty())
         .unwrap_or(wire_thread_id);
 
-    // Every receiver and every agent mentioned in `agentsStates` is a
-    // sub-agent of `parent` — except the session's own thread, which a
-    // `wait` / `sendInput` may list alongside real children and which
-    // must never be snapshotted as a sub-agent of itself. Use a sorted set
-    // so emission order is stable.
     let own = demux.parent_thread_id.clone();
     let mut affected: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for id in call
@@ -792,8 +546,6 @@ fn handle_collab_agent_tool_call(
         .collect()
 }
 
-/// Translate a `subAgentActivity` item into a cheap status tick and
-/// register the sub-agent thread. Raw rendering is suppressed.
 fn handle_sub_agent_activity(
     demux: &mut CodexSubagentDemux,
     thread_id: &ThreadId,
@@ -804,11 +556,6 @@ fn handle_sub_agent_activity(
         Err(_) => return vec![],
     };
     let parent = demux.parent_thread_id.clone();
-    // Activity attributed to the orchestrator itself (a child interacting
-    // with the parent) is not a sub-agent tick: there is no child to
-    // update, and a snapshot keyed by the parent id would render the
-    // session as its own sub-agent. `register` refuses it too; skipping
-    // here also suppresses the spurious event.
     if act.agent_thread_id == parent {
         return vec![];
     }
@@ -816,31 +563,20 @@ fn handle_sub_agent_activity(
     let status = match act.kind.as_str() {
         "started" | "interacted" => SubagentStatus::Running,
         "interrupted" => SubagentStatus::Stopped,
-        // Unknown kind: register but emit nothing (avoid a spurious tick).
         _ => return vec![],
     };
     vec![subagent_status_event(thread_id, &act.agent_thread_id, status)]
 }
 
-/// Handle a `thread/started` notification. A child thread (identified by
-/// `parentThreadId`, or already known as a sub-agent) becomes a
-/// [`SubagentUpdated`](ProviderRuntimeEvent::SubagentUpdated) carrying its
-/// nickname / role identity; the session's own thread keeps its legacy
-/// [`SessionConfigured`](ProviderRuntimeEvent::SessionConfigured) mapping.
 fn handle_thread_started(
     demux: &mut CodexSubagentDemux,
     thread_id: &ThreadId,
     p: &ThreadStartedParams,
 ) -> Vec<ProviderRuntimeEvent> {
-    // The session's own thread is never a child, whatever `parentThreadId`
-    // claims — see `register`.
     let is_own = p.thread_id == demux.parent_thread_id;
     let is_child = !is_own
         && match &p.parent_thread_id {
             Some(parent) => parent == &demux.parent_thread_id || demux.is_subagent(parent),
-            // No parentThreadId (legacy flat shape or the parent's own
-            // started): only a child if a prior collab call already
-            // registered this thread id.
             None => demux.is_subagent(&p.thread_id),
         };
 
@@ -858,16 +594,12 @@ fn handle_thread_started(
         }];
     }
 
-    // Parent thread — unchanged legacy behaviour.
     translate_parent(
         thread_id,
         NotificationMessage::ThreadStarted(p.clone()),
     )
 }
 
-/// Map a child thread's `turn/completed` to a sub-agent status change
-/// (Completed / Failed / Stopped) with duration — never the parent turn
-/// state.
 fn handle_subagent_turn_completed(
     thread_id: &ThreadId,
     p: &TurnCompletedParams,
@@ -889,9 +621,6 @@ fn handle_subagent_turn_completed(
     }]
 }
 
-/// Map a child thread's `error` notification to a sub-agent status change
-/// (retryable → warning, terminal → Failed) instead of failing the parent
-/// session.
 fn handle_subagent_error(
     thread_id: &ThreadId,
     child: &str,
@@ -912,21 +641,6 @@ fn handle_subagent_error(
     }]
 }
 
-/// Extract the wire `threadId` of a delta / item notification (the ones
-/// whose canonical translation should be routed into a child transcript).
-/// Lifecycle notifications (`thread/*`, `turn/*`, `error`) are handled
-/// separately and return `None` here.
-/// `thread/tokenUsage/updated` → [`ProviderRuntimeEvent::ContextUsageUpdated`].
-///
-/// The app-server does the accounting for us: `last` is the current
-/// window occupancy, `total` is the provider-maintained lifetime sum
-/// (preferred over a local accumulator — it is the source of truth),
-/// and `modelContextWindow` is the only place Codex states a window
-/// size.
-///
-/// Usage hygiene: a sub-agent runs as its own Codex thread against its
-/// own context window and reports usage under its own `threadId`.
-/// Child totals are published on their own rows and stay out of the parent meter.
 fn handle_thread_token_usage(
     demux: &mut CodexSubagentDemux,
     thread_id: &ThreadId,
@@ -934,10 +648,6 @@ fn handle_thread_token_usage(
 ) -> Vec<ProviderRuntimeEvent> {
     let is_subagent = demux.is_subagent(&params.thread_id);
 
-    // Ledger first, and for *every* thread. The context-meter early
-    // return below is a deliberate hygiene rule for the composer gauge;
-    // accounting has the opposite requirement, so it runs before that
-    // return rather than after it.
     let mut events = record_usage(demux, thread_id, params, is_subagent);
 
     let usage = &params.token_usage;
@@ -972,31 +682,13 @@ fn handle_thread_token_usage(
         thread_id,
         last,
         None,
-        // Codex compacts automatically as the window fills, and
-        // Codemux exposes no toggle for it.
         Some(true),
     ));
     events
 }
 
-/// Turn one cumulative `thread/tokenUsage/updated` report into at most
-/// one [`UsageRecorded`](ProviderRuntimeEvent::UsageRecorded) delta.
-///
-/// Codex hands us a running lifetime total per thread and re-sends it on
-/// every update, so the ledger row is `total - previously_recorded`. The
-/// high-water map is keyed by the Codex thread id, which makes subagent
-/// threads self-isolating: each keeps its own counter and its rows are
-/// flagged rather than dropped.
-/// Classify a Codex rate-limit window from its duration.
-///
-/// Codex states a duration in minutes rather than naming the window, so
-/// the mapping is by proximity: ~300 minutes is the 5-hour window and
-/// ~10080 the weekly one. Anything else (or a missing duration) becomes
-/// [`PlanWindowKind::Other`] and keeps a generic label — an unfamiliar
-/// plan should surface a bar the user can read, not vanish.
 fn plan_window_kind(duration_mins: Option<f64>) -> (PlanWindowKind, Option<String>) {
     match duration_mins {
-        // Generous bands: the exact figure has drifted between plans.
         Some(mins) if (240.0..=420.0).contains(&mins) => (PlanWindowKind::FiveHour, None),
         Some(mins) if (8_640.0..=11_520.0).contains(&mins) => (PlanWindowKind::SevenDay, None),
         Some(mins) => (
@@ -1007,7 +699,6 @@ fn plan_window_kind(duration_mins: Option<f64>) -> (PlanWindowKind, Option<Strin
     }
 }
 
-/// A short human name for an unrecognized window length.
 fn humanize_window_duration(mins: f64) -> String {
     if mins >= 1_440.0 {
         let days = (mins / 1_440.0).round() as i64;
@@ -1020,15 +711,12 @@ fn humanize_window_duration(mins: f64) -> String {
     }
 }
 
-/// Build a [`PlanUsageWindow`] from one Codex window, if present.
 fn codex_window(window: Option<&RateLimitWindow>) -> Option<PlanUsageWindow> {
     let window = window?;
     let (kind, label) = plan_window_kind(window.window_duration_mins);
     Some(PlanUsageWindow {
         kind,
-        // Already a percent here — no ×100, unlike Claude.
         used_pct: window.used_percent.clamp(0.0, 100.0),
-        // Epoch seconds → ms.
         resets_at_ms: window.resets_at.map(|secs| (secs * 1000.0) as i64),
         label,
         window_mins: window
@@ -1038,7 +726,6 @@ fn codex_window(window: Option<&RateLimitWindow>) -> Option<PlanUsageWindow> {
     })
 }
 
-/// The primary and secondary windows of a Codex rate-limit snapshot.
 pub(crate) fn plan_windows_from_rate_limits(snapshot: &RateLimitSnapshot) -> Vec<PlanUsageWindow> {
     [
         codex_window(snapshot.primary.as_ref()),
@@ -1049,12 +736,6 @@ pub(crate) fn plan_windows_from_rate_limits(snapshot: &RateLimitSnapshot) -> Vec
     .collect()
 }
 
-/// Translate an `account/rateLimits/updated` push into a plan snapshot.
-///
-/// Emitted with no `auth_mode`: the presence of rate limits does not by
-/// itself prove a subscription on Codex the way it does on Claude, and
-/// the session's `account/read` already supplies an authoritative
-/// answer. Leaving it `None` lets the sink keep the better value.
 pub(crate) fn plan_usage_from_rate_limits(
     thread_id: &ThreadId,
     snapshot: &RateLimitSnapshot,
@@ -1072,12 +753,6 @@ pub(crate) fn plan_usage_from_rate_limits(
     }]
 }
 
-/// Whether `thread_id` is this session's root (parent) Codex thread.
-///
-/// A default-constructed demux (unit tests, the stateless
-/// `translate_notification` wrapper) has an empty parent id and carries
-/// no baseline, so this reports false and the seeding path is simply
-/// never taken.
 fn is_root_thread(demux: &CodexSubagentDemux, thread_id: &str) -> bool {
     !demux.parent_thread_id.is_empty() && demux.parent_thread_id == thread_id
 }
@@ -1090,18 +765,7 @@ fn record_usage(
 ) -> Vec<ProviderRuntimeEvent> {
     let current = UsageSplit::from_breakdown(&params.token_usage.total);
     let previous = match demux.usage_totals.get(&params.thread_id).copied() {
-        // Already tracking this thread in-process — ordinary delta.
         Some(previous) => previous,
-        // First sighting. If a baseline was seeded for the ROOT thread,
-        // this is a resumed session and `current` already includes work
-        // sitting in the ledger, so start from what we recorded rather
-        // than from zero.
-        //
-        // `baseline_against` resolves the branch we cannot observe from
-        // here — whether Codex carried its counters across the resume or
-        // reset them — per field. Worst case is a bounded single-report
-        // error in the rare mismatch, instead of re-recording the whole
-        // thread on every resume.
         None if is_root_thread(demux, &params.thread_id) => {
             match demux.pending_baseline.take() {
                 Some(baseline) => baseline.baseline_against(&current),
@@ -1112,10 +776,6 @@ fn record_usage(
     };
     let delta = current.delta_since(&previous);
 
-    // Store even when the delta is empty: `current` may have moved
-    // backwards, and keeping the *observed* value (rather than the old
-    // high-water) means a later genuine increase is measured from where
-    // the provider actually is.
     demux
         .usage_totals
         .insert(params.thread_id.clone(), current);
@@ -1147,8 +807,6 @@ fn record_usage(
         cache_write_tokens: delta.cache_write,
         reasoning_tokens: delta.reasoning,
         cost_usd,
-        // Codex has no rate catalogue — every priced Codex row comes
-        // from the static table.
         cost_source: cost_usd.map(|_| CostSource::Table),
         cache_write_ttl: None,
     }]
@@ -1173,9 +831,6 @@ fn generic_wire_thread_id(msg: &NotificationMessage) -> Option<&str> {
     }
 }
 
-/// Tag the child `subagent_id` onto every canonical event that carries the
-/// field, so the drill-in view reuses the same renderers as the parent
-/// transcript. Other event kinds pass through untouched.
 fn tag_subagent_id(events: &mut [ProviderRuntimeEvent], child: &str) {
     for ev in events.iter_mut() {
         match ev {
@@ -1189,10 +844,6 @@ fn tag_subagent_id(events: &mut [ProviderRuntimeEvent], child: &str) {
     }
 }
 
-/// Which canonical text stream a delta belongs to. The chat UI doesn't
-/// distinguish today, but the kind is forwarded as the `tool_name` on
-/// non-text streams so the UI can render command-output / file-change
-/// chunks in dedicated cards in a follow-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContentStream {
     Text,
@@ -1216,10 +867,6 @@ fn text_delta(
             turn_id: TurnId(p.turn_id),
             delta: ContentDelta::Text { text: p.delta },
         }],
-        // Command output and file change deltas are routed to the
-        // tool-input stream keyed on the item id — the UI threads them
-        // onto the matching tool-call card emitted by the prior
-        // `item/started` event.
         ContentStream::CommandOutput => vec![ProviderRuntimeEvent::ContentDelta {
             subagent_id: None,
             thread_id: thread_id.clone(),
@@ -1284,10 +931,6 @@ fn translate_reasoning_summary_marker(
     thread_id: &ThreadId,
     p: ReasoningSummaryPartAddedParams,
 ) -> Vec<ProviderRuntimeEvent> {
-    // Surface the marker as a warning so it stays visible for diagnostics
-    // without polluting the canonical content stream — the chat UI
-    // re-renders the reasoning block as a single accordion regardless of
-    // segment boundaries.
     vec![ProviderRuntimeEvent::RuntimeWarning {
         thread_id: Some(thread_id.clone()),
         message: format!(
@@ -1320,8 +963,6 @@ fn translate_patch_updated(
     thread_id: &ThreadId,
     p: FileChangePatchUpdatedParams,
 ) -> Vec<ProviderRuntimeEvent> {
-    // Forward the patch payload onto the file-change tool stream so the
-    // UI can render an updated diff snapshot.
     vec![ProviderRuntimeEvent::ContentDelta {
         subagent_id: None,
         thread_id: thread_id.clone(),
@@ -1351,9 +992,6 @@ fn translate_mcp_progress(
     }]
 }
 
-/// Translate `item/started`. Tool-flavoured items emit a `ToolUse` so the
-/// UI can render the card immediately; text/reasoning/plan items emit
-/// nothing (the corresponding delta stream carries the actual content).
 fn translate_item_started(
     thread_id: &ThreadId,
     env: ItemEnvelope,
@@ -1417,14 +1055,8 @@ fn translate_item_started(
                 tool_use_id: item_id,
             },
         }],
-        // Text / reasoning / plan items have no started-time payload —
-        // their content streams in via the matching delta event. Skip
-        // emitting a duplicate event so the UI doesn't show an empty
-        // placeholder.
         "agentMessage" | "reasoning" | "plan" | "userMessage" | "hookPrompt"
         | "enteredReviewMode" | "exitedReviewMode" => vec![],
-        // Other variants (webSearch, imageGeneration, etc.) — surface as
-        // a warning so we know the SDK shipped something new.
         other => vec![ProviderRuntimeEvent::RuntimeWarning {
             thread_id: Some(thread_id.clone()),
             message: format!("codex item/started type not specifically handled: {other}"),
@@ -1433,9 +1065,6 @@ fn translate_item_started(
     }
 }
 
-/// Translate `item/completed`. For text-bearing items emit the final
-/// [`CompletedItem`]; for tool items emit a [`CompletedItem::ToolResult`]
-/// carrying the final output payload.
 fn translate_item_completed(
     thread_id: &ThreadId,
     env: ItemEnvelope,
@@ -1482,9 +1111,6 @@ fn translate_item_completed(
             }]
         }
         "reasoning" => {
-            // Reasoning items carry both `content` and `summary` arrays
-            // of strings. Concatenate into a single thinking block —
-            // the chat UI renders this as the model's reasoning trace.
             let mut buf = String::new();
             if let Some(arr) = env.item.get("content").and_then(|v| v.as_array()) {
                 for s in arr.iter().filter_map(|v| v.as_str()) {
@@ -1529,12 +1155,9 @@ fn translate_item_completed(
                 item: CompletedItem::AssistantText { text },
             }]
         }
-        // Tool-style items emit a result with the final payload.
         "commandExecution" => {
             let outcome = native_tool_outcome(&env.item).unwrap_or(ToolOutcome::Unconfirmed);
             let content = if outcome == ToolOutcome::Unconfirmed {
-                // A false error flag alone cannot express an unknown outcome.
-                // Retain the native evidence so the reducer shows unconfirmed.
                 env.item
             } else {
                 Value::String(
@@ -1569,11 +1192,7 @@ fn translate_item_completed(
                 },
             }]
         }
-        // User text is persisted from Codemux's original send. Provider
-        // echoes may contain private context fragments added at dispatch.
         "userMessage" | "hookPrompt" => vec![],
-        // Other variants are not currently rendered by the chat UI. Surface as a warning to
-        // make future SDK additions visible.
         other => vec![ProviderRuntimeEvent::RuntimeWarning {
             thread_id: Some(thread_id.clone()),
             message: format!("codex item/completed type not specifically handled: {other}"),
@@ -1582,9 +1201,6 @@ fn translate_item_completed(
     }
 }
 
-/// Translate a server-initiated request into a
-/// [`ProviderRuntimeEvent::RequestOpened`]. The runtime is expected to
-/// track the JSON-RPC id separately so it can respond later.
 pub fn translate_server_request(
     thread_id: &ThreadId,
     request_id: &RequestId,
@@ -1607,10 +1223,6 @@ pub fn translate_server_request(
         tool_use_id: None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1736,7 +1348,6 @@ mod tests {
         ThreadId("thr-local".into())
     }
 
-    /// Translates one streaming notification and returns its single delta.
     fn only_delta(method: &str, params: serde_json::Value) -> ContentDelta {
         let events = translate_notification(&tid(), NotificationMessage::from_raw(method, params));
         match <[ProviderRuntimeEvent; 1]>::try_from(events) {
@@ -1747,9 +1358,6 @@ mod tests {
 
     #[test]
     fn streaming_deltas_map_to_text_and_thinking() {
-        // Pin: SDK wire field is `delta`, NOT `textDelta`. Earlier
-        // versions of this adapter used `textDelta` and silently
-        // dropped every assistant text chunk.
         let ids = json!({"itemId": "i-1", "threadId": "c1", "turnId": "t1"});
         let with = |extra: serde_json::Value| {
             let mut v = ids.clone();
@@ -1942,7 +1550,6 @@ mod tests {
 
     #[test]
     fn codex_tool_outcomes_native_failures_are_errors() {
-        // Statuses/fields from `codex-cli 0.162.1 app-server generate-ts --experimental`.
         for item in [
             json!({"type": "dynamicToolCall", "id": "dynamic", "status": "failed", "success": false}),
             json!({"type": "mcpToolCall", "id": "mcp", "status": "failed", "error": {"message": "connection failed"}}),
@@ -2103,7 +1710,6 @@ mod tests {
                 other => panic!("expected error TurnCompleted, got {other:?}"),
             }
         }
-        // An unrelated failure keeps its own subtype.
         let params: TurnCompletedParams = serde_json::from_value(json!({
             "threadId":"c1","turn":{"id":"t1","status":"failed",
                 "error":{"message":"boom","codexErrorInfo":"internalServerError"}}
@@ -2156,7 +1762,6 @@ mod tests {
             ("item/commandExecution/requestApproval", json!({"cmd": "rm -rf /", "turnId": "t1"}), "command"),
             ("item/permissions/requestApproval", json!({"permissions": {}, "turnId": "t1"}), "permissions"),
             ("item/tool/call", json!({"name": "shell", "turnId": "t1"}), "tool-call"),
-            // An unknown method is still surfaced rather than dropped.
             ("item/foo/requestBizarro", json!({}), "unknown"),
         ] {
             let msg = ServerRequestMessage::from_raw(method, params);
@@ -2172,8 +1777,6 @@ mod tests {
             }
         }
     }
-
-    // ── Subagent demux: collabAgentToolCall ──
 
     fn collab_item(value: serde_json::Value) -> NotificationMessage {
         NotificationMessage::from_raw(
@@ -2243,10 +1846,6 @@ mod tests {
 
     #[test]
     fn collab_non_spawn_call_leaves_model_unset() {
-        // `model` is only ever reported on `spawnAgent`. A later `wait` (or
-        // `sendInput` / `closeAgent`) must not stamp the *parent's* current
-        // model onto the child — the consumer merges last-non-null-wins, so
-        // that would silently overwrite an explicitly-routed child model.
         let mut demux = CodexSubagentDemux::new("c-1");
         demux.set_active_model(Some("gpt-5.4".into()));
         for tool in ["wait", "sendInput", "closeAgent", "resumeAgent"] {
@@ -2301,7 +1900,6 @@ mod tests {
         }
     }
 
-    /// A parent `c-1` demux that has already registered `c-child` via a spawn.
     fn demux_with_child() -> CodexSubagentDemux {
         let mut demux = CodexSubagentDemux::new("c-1");
         let _ = translate_notification_with(
@@ -2315,8 +1913,6 @@ mod tests {
         );
         demux
     }
-
-    // ── Subagent demux: subAgentActivity ──
 
     #[test]
     fn sub_agent_activity_started_emits_running_tick_and_suppresses() {
@@ -2356,18 +1952,6 @@ mod tests {
         }
     }
 
-    // ── Subagent demux: the parent thread must never become a sub-agent ──
-    //
-    // Observed in the wild: when a child messages the orchestrator, Codex
-    // emits a `subAgentActivity` whose `agentThreadId` is the PARENT
-    // thread. Registering it demoted the whole session — every later
-    // parent item was tagged as a child transcript, and the parent's
-    // `turn/completed` became a `SubagentUpdated` instead of a
-    // `TurnCompleted`, so the run never settled ("Run interrupted" +
-    // Continue forever, sidebar pinned at Working).
-
-    /// Replay the observed sequence: spawn a child, then Codex reports an
-    /// `interacted` activity naming the parent thread itself.
     fn demux_after_parent_named_as_activity() -> CodexSubagentDemux {
         let mut demux = demux_with_child();
         let activity = NotificationMessage::from_raw(
@@ -2395,8 +1979,6 @@ mod tests {
         assert!(demux.is_subagent("c-child"), "real child registration must be unaffected");
     }
 
-    // Also pins the v2 nested `"completed"` vocabulary as a clean parent
-    // success (not an error subtype).
     #[test]
     fn parent_turn_completed_still_settles_after_parent_named_as_activity() {
         let mut demux = demux_after_parent_named_as_activity();
@@ -2446,9 +2028,6 @@ mod tests {
 
     #[test]
     fn thread_started_for_parent_with_parent_thread_id_stays_session_configured() {
-        // Third registration path: a `thread/started` for the session's own
-        // thread that (mis)reports a parentThreadId must keep the legacy
-        // SessionConfigured mapping, not become a sub-agent identity.
         let mut demux = demux_with_child();
         let msg = NotificationMessage::from_raw(
             "thread/started",
@@ -2465,9 +2044,6 @@ mod tests {
 
     #[test]
     fn collab_call_listing_parent_does_not_register_parent() {
-        // Belt-and-braces for the other registration path: a `wait` /
-        // `sendInput` whose receiver list or agentsStates mentions the
-        // orchestrator itself.
         let mut demux = CodexSubagentDemux::new("c-1");
         let events = translate_notification_with(
             &mut demux,
@@ -2490,8 +2066,6 @@ mod tests {
         );
         assert_eq!(events.len(), 1, "only the real child gets a snapshot: {events:?}");
     }
-
-    // ── Subagent demux: child thread/started identity ──
 
     #[test]
     fn child_thread_started_emits_identity_not_session_configured() {
@@ -2517,7 +2091,6 @@ mod tests {
     #[test]
     fn parent_thread_started_still_maps_session_configured() {
         let mut demux = CodexSubagentDemux::new("c-1");
-        // Flat legacy shape for the parent's own thread → SessionConfigured.
         let msg = NotificationMessage::from_raw("thread/started", json!({"threadId": "c-1"}));
         let events = translate_notification_with(&mut demux, &tid(), msg);
         assert_eq!(events.len(), 1);
@@ -2527,12 +2100,9 @@ mod tests {
         ));
     }
 
-    // ── Subagent demux: child transcript routing + turn lifecycle ──
-
     #[test]
     fn child_transcript_item_is_tagged_with_subagent_id() {
         let mut demux = CodexSubagentDemux::new("c-1");
-        // Register the child via a spawn first.
         let _ = translate_notification_with(
             &mut demux,
             &tid(),
@@ -2542,7 +2112,6 @@ mod tests {
                 "agentsStates": {"c-child": {"status": "running"}}
             })),
         );
-        // Now a child-thread agentMessage should route into the drill-in.
         let child_msg = NotificationMessage::from_raw(
             "item/completed",
             json!({"threadId": "c-child", "turnId": "ct-1", "item": {
@@ -2566,7 +2135,6 @@ mod tests {
     #[test]
     fn child_turn_completed_updates_subagent_status_not_parent_turn() {
         let mut demux = CodexSubagentDemux::new("c-1");
-        // Register child.
         let _ = translate_notification_with(
             &mut demux,
             &tid(),
@@ -2576,7 +2144,6 @@ mod tests {
                 "agentsStates": {"c-child": {"status": "running"}}
             })),
         );
-        // v2 nested child turn/completed with duration.
         let msg = NotificationMessage::from_raw(
             "turn/completed",
             json!({"threadId": "c-child", "turn": {"id": "ct-1", "status": "completed",
@@ -2602,7 +2169,6 @@ mod tests {
     #[test]
     fn child_turn_started_updates_subagent_running_not_parent_session() {
         let mut demux = demux_with_child();
-        // v2 nested child turn/started.
         let msg = NotificationMessage::from_raw(
             "turn/started",
             json!({"threadId": "c-child", "turn": {"id": "ct-1", "status": "inProgress",
@@ -2652,8 +2218,6 @@ mod tests {
         }
     }
 
-    // ── Context-window usage (thread/tokenUsage/updated) ──
-
     fn usage_snapshots(events: &[ProviderRuntimeEvent]) -> Vec<crate::agent_provider::ContextUsageSnapshot> {
         events
             .iter()
@@ -2695,8 +2259,6 @@ mod tests {
         let snaps = usage_snapshots(&events);
         assert_eq!(snaps.len(), 1);
         let snap = &snaps[0];
-        // `last` is the live window occupancy; `total` is the
-        // app-server's own lifetime counter, adopted verbatim.
         assert_eq!(snap.used_tokens, 24_542);
         assert_eq!(snap.total_processed_tokens, Some(180_000));
         assert_eq!(snap.max_tokens, Some(272_000));
@@ -2725,7 +2287,6 @@ mod tests {
             &tid(),
             token_usage_msg("c-1", 1_000, 1_000, Some(272_000)),
         );
-        // A later report omits the window; the known one must persist.
         let events =
             translate_notification_with(&mut demux, &tid(), token_usage_msg("c-1", 2_000, 5_000, None));
         assert_eq!(usage_snapshots(&events).remove(0).max_tokens, Some(272_000));
@@ -2777,8 +2338,6 @@ mod tests {
 
     #[test]
     fn subagent_token_usage_does_not_feed_the_parent_meter() {
-        // Usage hygiene: a sub-agent runs as its own thread against its
-        // own window, so its report must not move the parent's meter.
         let mut demux = CodexSubagentDemux::new("c-1");
         translate_notification_with(
             &mut demux,
@@ -2828,8 +2387,6 @@ mod tests {
     }
 }
 
-// ── usage ledger ──
-
 #[cfg(test)]
 mod usage_ledger_tests {
     use super::*;
@@ -2854,25 +2411,19 @@ mod usage_ledger_tests {
         .unwrap()
     }
 
-    /// The exact numbers from the protocol decode fixture. They are the
-    /// evidence that both cache figures are carved OUT of `inputTokens`:
-    /// `23_863 + 679 == 24_542`, the app-server's own total.
     #[test]
     fn normalization_carves_both_cache_tiers_out_of_input() {
         let split = UsageSplit::from_breakdown(&breakdown(24_542, 23_863, 21_144, 2_715, 679, 512));
         assert_eq!(split.cache_read, 21_144);
         assert_eq!(split.cache_write, 2_715);
         assert_eq!(split.input, 23_863 - 21_144 - 2_715);
-        // Reasoning stays folded into output — that is how it is billed.
         assert_eq!(split.output, 679);
-        // The whole point: the disjoint buckets reproduce Codex's total.
         let sum = split.input + split.output + split.cache_read + split.cache_write;
         assert_eq!(sum, 24_542);
     }
 
     #[test]
     fn normalization_saturates_rather_than_wrapping() {
-        // Nonsense payload where the carve-outs exceed the input figure.
         let split = UsageSplit::from_breakdown(&breakdown(0, 10, 50, 50, 5, 0));
         assert_eq!(split.input, 0);
         assert_eq!(split.output, 5);
@@ -2935,9 +2486,6 @@ mod usage_ledger_tests {
             .collect()
     }
 
-    /// Codex re-sends a cumulative lifetime total, so consecutive
-    /// reports must yield the growth between them — never the total
-    /// again.
     #[test]
     fn cumulative_totals_become_deltas() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -2963,7 +2511,6 @@ mod usage_ledger_tests {
         assert_eq!(rows[0].1, 200, "output delta");
     }
 
-    /// An unchanged total is not work — it must not create a row.
     #[test]
     fn repeated_identical_total_records_nothing() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -2973,8 +2520,6 @@ mod usage_ledger_tests {
         assert_eq!(recorded(&handle_thread_token_usage(&mut demux, &tid, &params)).len(), 0);
     }
 
-    /// A total that goes backwards contributes zero rather than
-    /// wrapping into a colossal charge.
     #[test]
     fn regressing_total_records_nothing() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3022,8 +2567,6 @@ mod usage_ledger_tests {
         assert!(handle_thread_token_usage(&mut demux, &tid, &usage).is_empty());
     }
 
-    /// The context-meter guard drops subagent threads; the ledger must
-    /// not. This is the whole reason the two paths are separate.
     #[test]
     fn subagent_threads_are_recorded_and_flagged_but_move_no_meter() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3046,8 +2589,6 @@ mod usage_ledger_tests {
         );
     }
 
-    /// Parent and child threads keep independent counters, so a child's
-    /// first (large) total is not read as a parent-side jump.
     #[test]
     fn parent_and_child_totals_do_not_interfere() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3068,8 +2609,6 @@ mod usage_ledger_tests {
         assert_eq!(rows[0].0, 80, "child starts from its own zero");
     }
 
-    // ── resume baseline (min-clamp) ──
-
     fn baseline(input_tokens: u64, output_tokens: u64, reasoning_tokens: u64) -> UsageBaseline {
         UsageBaseline {
             input_tokens,
@@ -3080,18 +2619,12 @@ mod usage_ledger_tests {
         }
     }
 
-    /// The bug this guards: Codex's `total` is a provider-maintained
-    /// LIFETIME counter that survives `thread/resume`, but the demux is
-    /// rebuilt with the session. Unseeded, the first post-resume report
-    /// re-records the whole thread.
     #[test]
     fn resumed_thread_with_surviving_totals_records_only_new_work() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        // 900 in + 100 out already written to the ledger before the restart.
         demux.set_recorded_usage_baseline(baseline(900, 100, 0));
         let tid = ThreadId("local".into());
 
-        // Codex reports the surviving lifetime total plus one new turn.
         let events = handle_thread_token_usage(
             &mut demux,
             &tid,
@@ -3103,8 +2636,6 @@ mod usage_ledger_tests {
         assert_eq!(r[0].1, 100, "only output beyond the baseline");
     }
 
-    /// A baseline is consumed once. After it applies, the thread keeps
-    /// producing ordinary in-process deltas.
     #[test]
     fn baseline_applies_once_then_normal_deltas_resume() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3125,17 +2656,11 @@ mod usage_ledger_tests {
         assert_eq!(r[0].1, 50);
     }
 
-    /// The resolver's reason for existing: if Codex RESET its counters
-    /// instead of carrying them, a stale baseline would act as a
-    /// high-water mark and swallow the fresh usage entirely. Note a bare
-    /// `min` does NOT fix this — `delta_since` already saturates — which
-    /// is why the reset branch drops the baseline to zero.
     #[test]
     fn reset_counters_below_the_baseline_still_record() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
         demux.set_recorded_usage_baseline(baseline(900, 100, 0));
         let tid = ThreadId("local".into());
-        // Fresh counters: far below the baseline.
         let events = handle_thread_token_usage(
             &mut demux,
             &tid,
@@ -3147,14 +2672,11 @@ mod usage_ledger_tests {
         assert_eq!(r[0].1, 10);
     }
 
-    /// One counter carrying over while another resets must be handled
-    /// per field, not by classifying the whole split one way.
     #[test]
     fn partial_counter_reset_is_resolved_per_field() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
         demux.set_recorded_usage_baseline(baseline(900, 100, 0));
         let tid = ThreadId("local".into());
-        // input carried over (1_000 >= 900); output reset (40 < 100).
         let events = handle_thread_token_usage(
             &mut demux,
             &tid,
@@ -3165,8 +2687,6 @@ mod usage_ledger_tests {
         assert_eq!(r[0].1, 40, "output recorded in full after its reset");
     }
 
-    /// Reasoning is cumulative like everything else, so it must be
-    /// deltaed — and it must stay INSIDE output, never added on top.
     #[test]
     fn reasoning_is_deltaed_and_stays_inside_output() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3188,9 +2708,6 @@ mod usage_ledger_tests {
         assert_eq!(reasoning_of(&second), vec![140], "delta, not the total");
     }
 
-    /// The resume baseline needs a reasoning term for the same reason
-    /// the other columns do: without it a resumed thread re-reports its
-    /// whole reasoning history on the first post-resume notification.
     #[test]
     fn resume_baseline_covers_reasoning_too() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3209,7 +2726,6 @@ mod usage_ledger_tests {
         assert_eq!(recorded(&events)[0].1, 200, "output delta unaffected");
     }
 
-    /// A zero baseline is a no-op — a fresh thread needs no clamping.
     #[test]
     fn zero_baseline_is_not_stored() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3217,9 +2733,6 @@ mod usage_ledger_tests {
         assert!(demux.pending_baseline.is_none());
     }
 
-    /// The baseline is for the ROOT thread only. Subagent child threads
-    /// are never resumed, so seeding against them would suppress real
-    /// work on the child's very first report.
     #[test]
     fn baseline_never_applies_to_subagent_threads() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3259,8 +2772,6 @@ mod usage_ledger_tests {
     }
 }
 
-// ── plan quota (account/rateLimits) ──
-
 #[cfg(test)]
 mod plan_quota_tests {
     use super::*;
@@ -3275,13 +2786,10 @@ mod plan_quota_tests {
     fn window_kind_is_inferred_from_duration() {
         assert_eq!(plan_window_kind(Some(300.0)).0, PlanWindowKind::FiveHour);
         assert_eq!(plan_window_kind(Some(10_080.0)).0, PlanWindowKind::SevenDay);
-        // Bands are generous — the exact figure has drifted between plans.
         assert_eq!(plan_window_kind(Some(240.0)).0, PlanWindowKind::FiveHour);
         assert_eq!(plan_window_kind(Some(10_000.0)).0, PlanWindowKind::SevenDay);
     }
 
-    /// An unfamiliar window must still surface, with a readable name —
-    /// not vanish.
     #[test]
     fn unknown_durations_degrade_to_other_with_a_label() {
         let (kind, label) = plan_window_kind(Some(1_440.0));
@@ -3289,12 +2797,9 @@ mod plan_quota_tests {
         assert_eq!(label.as_deref(), Some("1d"));
         assert_eq!(plan_window_kind(Some(90.0)).1.as_deref(), Some("2h"));
         assert_eq!(plan_window_kind(Some(30.0)).1.as_deref(), Some("30m"));
-        // No duration at all is still `Other`, just unnamed.
         assert_eq!(plan_window_kind(None), (PlanWindowKind::Other, None));
     }
 
-    /// `usedPercent` is ALREADY a percent here — the opposite of Claude's
-    /// 0..1 `utilization`. No scaling, only clamping.
     #[test]
     fn used_percent_is_not_rescaled_but_is_clamped() {
         let events = plan_usage_from_rate_limits(
@@ -3314,8 +2819,6 @@ mod plan_quota_tests {
         }
     }
 
-    /// `primary` is the 5h window, `secondary` the weekly one, and
-    /// `resetsAt` is epoch seconds.
     #[test]
     fn primary_and_secondary_map_to_five_hour_and_weekly() {
         let events = plan_usage_from_rate_limits(
@@ -3341,8 +2844,6 @@ mod plan_quota_tests {
                 assert_eq!(windows[0].resets_at_ms, Some(1_800_000_000_000));
                 assert_eq!(windows[1].kind, PlanWindowKind::SevenDay);
                 assert_eq!(plan_label.as_deref(), Some("ChatGPT Pro"));
-                // The push says nothing authoritative about auth mode —
-                // `account/read` does — so it must not overwrite it.
                 assert!(auth_mode.is_none());
             }
             other => panic!("expected PlanUsageUpdated, got {other:?}"),
@@ -3356,8 +2857,6 @@ mod plan_quota_tests {
         assert!(plan_usage_from_rate_limits(&ThreadId("t".into()), &snapshot(json!({}))).is_empty());
     }
 
-    /// The notification decodes off the wire (camelCase) rather than
-    /// falling through to `Unknown`, which is what used to happen.
     #[test]
     fn notification_decodes_instead_of_falling_through_to_unknown() {
         let msg = NotificationMessage::from_raw(
@@ -3374,8 +2873,6 @@ mod plan_quota_tests {
         }
     }
 
-    /// End-to-end through the dispatcher, and NOT routed via the subagent
-    /// demux — quota describes the login, not a thread.
     #[test]
     fn dispatch_emits_plan_usage_for_any_thread() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
@@ -3436,7 +2933,6 @@ fn translate_async_questions(
         })
         .collect();
     if id.is_empty() || questions.is_empty() || raw.is_some_and(|r| r.len() != questions.len()) {
-        // Never silently discard a malformed question, including text-less ones.
         let fallback = if text.is_empty() {
             format!(
                 "Question could not be displayed: {}",

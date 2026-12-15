@@ -41,7 +41,6 @@ async fn review_l3_native_stop_wakes_cold_hermes_profile_operation_wait() {
         credentials:test_credentials(None),
     });
     provider.inner.runtimes.lock().await.insert(runtime_key(&profile),runtime.clone());
-    // Same actual runtime.operation mutex that A's foreground approval owns.
     let held_by_a = runtime.operation.lock().await;
     let handle = app.handle().clone();
     let send = tokio::spawn(async move {
@@ -93,7 +92,6 @@ async fn review_pump_fixture() -> (tempfile::TempDir, HermesProvider, Arc<Runtim
 }
 async fn review_pump_fixture_with_binary(binary: Option<std::path::PathBuf>) -> (tempfile::TempDir, HermesProvider, Arc<Runtime>, Arc<Chat>, tokio::task::JoinHandle<()>) {
     let root = tempfile::tempdir().unwrap();
-    // Launch only the compiled synthetic ACP peer, never the official Hermes CLI.
     let binary = binary.or_else(||std::env::var_os("CODEMUX_NATIVE_CURSOR_FIXTURE").map(std::path::PathBuf::from))
         .unwrap_or_else(|| crate::test_isolation::fixture_bin(format!("fake_cursor_acp{}", std::env::consts::EXE_SUFFIX)));
     assert!(binary.is_file(), "build the fake_cursor_acp test fixture first");
@@ -137,8 +135,6 @@ async fn orchestration_message_hermes_idle_and_busy_scheduler_intent() {
     use crate::agent_provider::message::InputIntent;
     let (_root, provider, runtime, chat, task) = review_pump_fixture().await;
     let mut events = provider.inner.events.subscribe();
-    // Freeze dispatch without marking the scheduler busy: the first send
-    // still reserves an idle slot, and the next must wait behind it.
     let held = runtime.operation.lock().await;
     let first = provider.send_turn(turn("thread", "immediate")).await.unwrap().queued_id.unwrap();
     let second = provider.send_turn(turn("thread", "waiting")).await.unwrap().queued_id.unwrap();
@@ -160,7 +156,6 @@ async fn orchestration_message_hermes_idle_and_busy_scheduler_intent() {
             }
         }
     }).await.unwrap();
-    // A fresh manual send can also start immediately ahead of a stopped queue.
     tokio::time::timeout(Duration::from_secs(3), async {
         while runtime.queue.lock().await.running { tokio::task::yield_now().await; }
     }).await.unwrap();
@@ -190,7 +185,6 @@ async fn orchestration_message_hermes_idle_and_busy_scheduler_intent() {
 async fn review_r2_denied_hermes_job_preserves_healthy_chat_and_native_followup() {
     let (_root, provider, runtime, chat, task) = review_pump_fixture().await;
     let mut rx = provider.inner.events.subscribe();
-    // Deterministic busy-profile barrier: queue both inputs before pump ownership.
     let held = runtime.operation.lock().await;
     runtime.queue.lock().await.running = true;
     let authority = Arc::new(ReviewDispatchAuthority::default());
@@ -237,7 +231,6 @@ async fn review_r2_transport_failure_remains_chat_fatal_and_cancels_followup() {
     runtime.child.shutdown().await.unwrap(); task.abort(); let _=task.await;
 }
 
-// The peer is a Python script made executable with Unix permissions.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orchestration_message_hermes_stop_holds_queue_but_allows_fresh_native_work() {
@@ -391,7 +384,6 @@ fn success(events: &[ProviderRuntimeEvent]) {
     );
 }
 
-/// Run using scripts/test-hermes-integration.py. Executes ONLY the installed official Hermes CLI.
 #[tokio::test]
 #[ignore = "requires an official Hermes installation, ACP dependencies and isolated loopback fixture"]
 async fn official_runtime_contract() {
@@ -407,8 +399,6 @@ async fn official_runtime_contract() {
     let mut db = Arc::new(crate::database::init_database().unwrap());
     let mut provider = HermesProvider::new(db.clone());
     let mut rx = provider.inner.events.subscribe();
-    // No inference on this keyless profile: exercise the official catalog/session
-    // and prove the adapter rejects a protocol-changing switch before dispatch.
     let free = profile::resolve(Path::new(&binary), &root, "free").unwrap();
     provider.start_session(start("free-route", &a, &free)).await.unwrap();
     let free_before = db.hermes_binding("free-route").unwrap().unwrap();
@@ -543,7 +533,6 @@ async fn official_runtime_contract() {
             .contains("violet tests only")
     );
 
-    // Approval deny must not mutate the worktree; pending option IDs are Hermes-owned.
     provider
         .send_turn(turn("a", "EDIT denied.txt"))
         .await
@@ -558,8 +547,6 @@ async fn official_runtime_contract() {
     })
     .await
     .unwrap();
-    // A *new* same-profile chat waits behind approval; a new profile must not
-    // wait for that startup. Poll explicitly to establish the blocked ordering.
     let mut waiting = Box::pin(provider.start_session(start("waiting-a", &a, &coder)));
     assert!(futures_util::poll!(&mut waiting).is_pending());
     let independent = profile::resolve(Path::new(&binary), &root, "independent").unwrap();
@@ -582,8 +569,6 @@ async fn official_runtime_contract() {
         .await
         .unwrap();
     success(&finished(&mut rx, "new-profile").await);
-    // A blocked approval holds this profile only. A sibling queues and can be
-    // cancelled without dispatch; a different profile still completes.
     let queued = provider
         .send_turn(turn("b", "EDIT never-dispatched.txt"))
         .await
@@ -703,7 +688,6 @@ async fn official_runtime_contract() {
         )
         .await
         .is_err());
-    // Select an advertised model explicitly and verify effective native state.
     let selected = db
         .hermes_binding("b")
         .unwrap()
@@ -718,7 +702,6 @@ async fn official_runtime_contract() {
         db.hermes_binding("b").unwrap().unwrap().model_override,
         Some(selected)
     );
-    // Closing one chat cannot kill the shared profile child or a sibling's native session.
     let original = db
         .hermes_binding("b")
         .unwrap()
@@ -738,7 +721,6 @@ async fn official_runtime_contract() {
     rx = provider.inner.events.subscribe();
     let mut resumed = start("b", &b, &coder);
     resumed.extra = Value::Null;
-    // Offline UI intent overrides the old durable accept_edits binding.
     resumed.permission_mode = Some("default".into());
     resumed.model = Some("custom:fixture-coder".into());
 
@@ -798,7 +780,6 @@ async fn official_runtime_contract() {
         .unwrap();
     finished(&mut rx, "b").await;
     assert!(!b.join("offline-denied.txt").exists());
-    // Unexpected child loss is recoverable without silently creating a new chat.
     let runtime = provider
         .chat(&ThreadId("b".into()))
         .await
@@ -897,8 +878,6 @@ async fn hermes_workspace_delete_is_blocked_even_with_force() {
     assert!(sentinel.is_file());
 }
 
-/// The close path must not hold the lifecycle lock across teardown, yet a
-/// hold committed after teardown and before the delete must still win.
 #[tokio::test]
 async fn hermes_deletion_rechecks_cleanup_hold_under_lifecycle_lock() {
     use tauri::Manager;
@@ -958,8 +937,6 @@ async fn hermes_deletion_rechecks_cleanup_hold_under_lifecycle_lock() {
         Some(true),
     );
     tokio::pin!(deleting);
-    // Everything before the delete, including the state close, proceeds
-    // while a Hermes start holds the lock.
     let workspace_closed = async {
         while state.find_workspace(&workspace.0).is_some() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -996,7 +973,6 @@ fn failing_executable(dir: &Path) -> std::path::PathBuf {
     }
 }
 
-/// The failing executable is a transport-failure fixture, never a substitute Hermes.
 #[tokio::test]
 async fn hermes_failed_initialization_does_not_hold_worktree() {
     let root = tempfile::tempdir().unwrap();
@@ -1054,7 +1030,6 @@ async fn hermes_failed_initialization_does_not_hold_worktree() {
             .hermes_cleanup_pending_path(root.path().to_str().unwrap())
             .unwrap());
     }
-    // Exercise the real destructive command on a disposable Git worktree.
     use tauri::Manager;
     drop(provider);
     let db = Arc::try_unwrap(db).ok().unwrap();
@@ -1133,7 +1108,6 @@ fn hermes_free_model_switch_rejects_protocol_changes() {
     assert!(durable_model_change(Some(responses), "opencode-free:muse-spark-1.2-contributor-free").is_ok());
     assert!(durable_model_change(Some(chat), chat).is_ok());
     assert!(durable_model_change(Some(chat), "profile_default").is_ok());
-    // Different providers cause official ACP to resolve a new endpoint/protocol.
     assert!(durable_model_change(Some("custom:fixture"), responses).is_ok());
 }
 
@@ -1213,7 +1187,6 @@ async fn review_r2_hermes_cancellation_timeout_settles_delivery_attention() {
     }).await.unwrap();
     let active=chat.state.lock().await.active.clone();
     let interrupted=provider.interrupt_turn(ThreadId("thread".into()),active).await;
-    // Inspect before teardown can settle the unanswered prompt itself.
     let row=db.message_delivery("unanswered").unwrap().unwrap();
     let attention=db.thread_message_delivery_attention("thread").unwrap();
     runtime.child.shutdown().await.unwrap();
@@ -1317,9 +1290,6 @@ async fn all_provider_hermes_capabilities_do_not_reacquire_the_active_profile_op
     );
 }
 
-/// A cached profile catalog is reused only while the profile's configuration
-/// is unchanged. Listing then reports it undiscovered; a targeted discovery
-/// reads the new catalog from the runtime.
 #[tokio::test]
 async fn a_changed_hermes_configuration_refreshes_the_cached_catalog() {
     let (root, provider, runtime, _chat, task) = review_pump_fixture().await;
@@ -1350,8 +1320,6 @@ async fn a_changed_hermes_configuration_refreshes_the_cached_catalog() {
     assert_eq!(relisted, Some(discovered));
 }
 
-/// A Hermes chat's tool runs inside its turn, which holds the profile
-/// operation. Refreshing a stale catalog then must fail fast, not wait on it.
 #[tokio::test]
 async fn a_stale_catalog_never_waits_on_the_profile_turn() {
     let (root, provider, runtime, _chat, task) = review_pump_fixture().await;
@@ -1371,7 +1339,6 @@ async fn a_stale_catalog_never_waits_on_the_profile_turn() {
     )
     .await;
     drop(held);
-    // A token refresh alone keeps the catalog.
     provider.inner.remember_catalog(&runtime.profile, json!({"kept":true})).await;
     std::fs::write(root.path().join("auth.json"), "{}").unwrap();
     let after_refresh = provider.orchestration_catalog(runtime.profile.clone(), false).await.unwrap();
@@ -1397,7 +1364,6 @@ async fn a_replaced_hermes_profile_or_installation_never_reuses_its_catalog() {
     provider.inner.remember_catalog(&profile, catalog.clone()).await;
     assert_eq!(provider.orchestration_catalog(profile.clone(), false).await.unwrap(), Some(catalog.clone()));
 
-    // Same pathname, different profile directory.
     std::fs::rename(&home, root.path().join("profiles/coder-old")).unwrap();
     std::fs::create_dir(&home).unwrap();
     std::fs::write(home.join("config.yaml"), "model: {provider: custom}\n").unwrap();
@@ -1405,7 +1371,6 @@ async fn a_replaced_hermes_profile_or_installation_never_reuses_its_catalog() {
     assert_ne!(replaced.identity, profile.identity);
     assert_eq!(provider.orchestration_catalog(replaced.clone(), false).await.unwrap(), None);
 
-    // Same profile, reinstalled executable.
     provider.inner.remember_catalog(&replaced, catalog.clone()).await;
     std::fs::write(&installation, "#!/bin/sh\n# upgraded\n").unwrap();
     assert_eq!(provider.orchestration_catalog(replaced, false).await.unwrap(), None);
@@ -1435,19 +1400,14 @@ fn a_chat_response_never_becomes_the_profile_default() {
     });
     let catalog = profile_catalog(&chat);
     assert!(catalog.pointer("/modes/currentModeId").is_none());
-    // Launch validation still sees the effective, durable model.
     durable_catalog(&catalog).unwrap();
     assert_eq!(catalog["modes"]["availableModes"], chat["modes"]["availableModes"]);
     assert_eq!(catalog["models"]["availableModels"], chat["models"]["availableModels"]);
 }
 
-/// Stop leaves a Hermes chat's injected server alone: no `session/load`, so
-/// Hermes never adds a second toolset, and the one credential keeps working.
-/// Slash commands reach Hermes exactly as typed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_keeps_one_hermes_toolset_and_its_credential() {
     let (root, provider, runtime, old_chat, task) = review_pump_fixture().await;
-    // Native authorities are per thread; stay clear of other fixtures' "thread".
     let thread = format!("hermes-stop-{}", Uuid::new_v4());
     provider.inner.chats.lock().await.remove(&ThreadId("thread".into()));
     let registry = crate::mcp::registry::McpRegistry::new();
@@ -1491,7 +1451,6 @@ async fn stop_keeps_one_hermes_toolset_and_its_credential() {
     })
     .await
     .unwrap();
-    // Stop twice through the authority path the Stop command uses.
     for _ in 0..2 {
         crate::delegation::authority::NativeAuthority::user_activity_thread(&thread, true);
         provider.interrupt_turn(ThreadId(thread.clone()), None).await.unwrap();

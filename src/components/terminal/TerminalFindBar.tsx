@@ -12,14 +12,10 @@ type TerminalSearch = Pick<
 
 interface Props {
   search: TerminalSearch;
-  /** Bumped each time the find shortcut fires, so a second press re-selects
-   *  the query instead of doing nothing. */
   focusToken: number;
   onClose: () => void;
 }
 
-// Outlines are DOM styles, so they can follow the theme token. The overview
-// ruler fields are required by the addon but unused: the terminal has no ruler.
 const DECORATIONS: NonNullable<ISearchOptions["decorations"]> = {
   matchBorder: "color-mix(in oklab, var(--accent-ember) 55%, transparent)",
   activeMatchBorder: "var(--accent-ember)",
@@ -27,7 +23,6 @@ const DECORATIONS: NonNullable<ISearchOptions["decorations"]> = {
   activeMatchColorOverviewRuler: "transparent",
 };
 
-/** Find-in-scrollback bar anchored to the top-right of a terminal pane. */
 export function TerminalFindBar({ search, focusToken, onClose }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -35,7 +30,6 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
   const [regex, setRegex] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [results, setResults] = useState<{ index: number; count: number } | null>(null);
-  // The case/regex mode of the last search sent to the addon. See run().
   const lastModeRef = useRef<{ caseSensitive: boolean; regex: boolean } | null>(null);
 
   useEffect(() => {
@@ -80,7 +74,6 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
         else search.findPrevious(query, options);
         setInvalid(false);
       } catch {
-        // An unfinished regular expression while typing.
         search.clearDecorations();
         setResults(null);
         setInvalid(true);
@@ -89,8 +82,6 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
     [caseSensitive, query, regex, search],
   );
 
-  // Re-run as the query or its options change, extending the current match
-  // rather than jumping past it.
   useEffect(() => {
     run("next", true);
   }, [run]);
@@ -102,8 +93,6 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
     }
   };
 
-  // On the bar rather than the input, so Escape still closes it after a
-  // toggle or arrow button took focus.
   const onBarKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();

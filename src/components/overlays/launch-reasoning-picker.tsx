@@ -17,45 +17,18 @@ import { cn } from "@/lib/utils";
 import type { ReasoningOption } from "@/lib/launch-models";
 
 interface Props {
-  /** Reasoning levels the selected model accepts. Empty → no effort section. */
   reasoningOptions: ReasoningOption[];
-  /** Explicit reasoning override, or `null` to fall back to the model default. */
   selectedReasoning: string | null;
-  /** The selected model's default effort (drives the resolved/checked value
-   *  when nothing is explicitly picked). */
   defaultReasoning: string | null;
   onReasoningChange: (reasoning: string) => void;
-  /** Context-window options for the selected model. Empty → no context section. */
   contextOptions: ReasoningOption[];
   selectedContext: string | null;
   defaultContext: string | null;
   onContextChange: (context: string) => void;
   disabled?: boolean;
-  /** Extra classes for the trigger button — lets a settings-form host
-   *  override the default rounded-full pill to match nearby fields. */
   triggerClassName?: string;
 }
 
-/**
- * Launch-time Reasoning + Context Window picker — the sibling pill to
- * `LaunchModelPicker`, mirroring the chat composer's `ReasoningPicker`
- * (`src/components/chat/pickers/ReasoningPicker.tsx`).
- *
- * Reasoning and context are attributes *of a chosen model*, so they live
- * in their own pill that appears next to the model pill once a concrete
- * model is selected. The dialog feeds already-gated option lists (empty
- * for OpenCode/Gemini at launch, and on "Default" where there is no
- * concrete model), so this component simply renders what it's given.
- *
- * Hidden entirely when the model has neither effort levels nor context
- * options (e.g. Haiku) — same "nothing to configure" behaviour as the
- * chat `ReasoningPicker`.
- *
- * Null-selection fallback mirrors the chat picker: a `null` override
- * resolves to the model default for the pill label and the checkmark, so
- * the pill reads e.g. "High · 1M" the moment a model is picked, without
- * forcing an explicit choice.
- */
 export function LaunchReasoningPicker({
   reasoningOptions,
   selectedReasoning,
@@ -73,8 +46,6 @@ export function LaunchReasoningPicker({
   const hasEffort = reasoningOptions.length > 0;
   const hasContext = contextOptions.length > 0;
 
-  // Resolve the current value: an explicit, still-supported override wins;
-  // otherwise fall back to the model default.
   const currentReasoning =
     (selectedReasoning &&
       reasoningOptions.some((o) => o.value === selectedReasoning) &&
@@ -97,8 +68,6 @@ export function LaunchReasoningPicker({
     return parts.join(" · ");
   }, [reasoningOptions, contextOptions, currentReasoning, currentContext]);
 
-  // Nothing to configure for this model — hide the pill (e.g. Haiku, or
-  // OpenCode/Gemini whose reasoning can't be set at launch, or "Default").
   if (!hasEffort && !hasContext) return null;
 
   const renderRow = (
@@ -149,11 +118,6 @@ export function LaunchReasoningPicker({
         onOpenAutoFocus={focusCmdkOnOpen}
       >
         <Command shouldFilter={false}>
-          {/* This popover is portaled outside the enclosing modal Dialog, so
-              its wheel events land outside that dialog's scroll-lock
-              (`react-remove-scroll`) and get swallowed — freezing the list.
-              Stopping propagation keeps them from reaching the lock. Same
-              fix `launch-model-picker.tsx` uses for its sibling list. */}
           <CommandList
             className="max-h-[340px]"
             onWheel={(e) => e.stopPropagation()}

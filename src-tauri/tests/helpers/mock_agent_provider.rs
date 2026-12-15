@@ -1,11 +1,3 @@
-//! In-test mock implementation of [`AgentProvider`].
-//!
-//! Records every trait call on a shared [`MockAgentCalls`] log and
-//! lets tests pre-seed the return values for the fallible methods.
-//! The broadcaster is exposed via [`MockAgentProvider::event_tx`] so
-//! tests can fan canonical events through the provider's stream and
-//! observe the event bridge behavior.
-
 use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -20,7 +12,6 @@ use codemux_lib::agent_provider::{
     SendTurnInput, SessionStatus, StartSessionInput, ThreadId, TurnId, TurnStartResult,
 };
 
-/// One recorded trait-method call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MockCall {
     StartSession(ThreadId),
@@ -37,7 +28,6 @@ pub enum MockCall {
     AnswerQuestion(ThreadId, String),
 }
 
-/// Shared log of calls observed by one [`MockAgentProvider`].
 #[derive(Default, Clone)]
 pub struct MockAgentCalls(pub Arc<Mutex<Vec<MockCall>>>);
 
@@ -55,30 +45,19 @@ impl MockAgentCalls {
     }
 }
 
-/// How a faulted mock answers `interrupt_turn`.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum InterruptFault {
-    /// Reject the interrupt as a transport failure.
     Fail(String),
-    /// Never answer the interrupt.
     Hang,
 }
 
-/// Mock provider.
-///
-/// Construct one per test; it is cheap to clone via `Arc`. The
-/// `kind` field determines what
-/// [`AgentProvider::kind`](codemux_lib::agent_provider::AgentProvider::kind)
-/// returns so the ProviderRegistry routes to the right mock.
 pub struct MockAgentProvider {
     kind: ProviderKind,
     report_sessions: std::sync::atomic::AtomicBool,
     pub async_questions: bool,
     pub calls: MockAgentCalls,
     pub event_tx: broadcast::Sender<ProviderRuntimeEvent>,
-    /// Live-session registry so `has_session` mirrors a real adapter:
-    /// `start_session` inserts, `stop_session` removes.
     live: Arc<Mutex<HashSet<ThreadId>>>,
     rollback_error: Arc<Mutex<Option<String>>>,
     fast_mode_error: Mutex<Option<ProviderError>>,
@@ -88,20 +67,13 @@ pub struct MockAgentProvider {
     start_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     stop_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     stop_error: Mutex<Option<ProviderError>>,
-    /// What every `interrupt_turn` does instead of acknowledging.
     interrupt_fault: Mutex<Option<InterruptFault>>,
-    /// Threads `turn_active` reports as running a turn. The mock never
-    /// runs turns itself, so tests set this to stand in for one.
     active_turns: Mutex<HashSet<ThreadId>>,
     send_error: Mutex<Option<ProviderError>>,
     send_error_after_accept: Mutex<Option<ProviderError>>,
-    /// Every `StartSessionInput` received, in order, so tests can assert
-    /// on what the command layer actually handed the provider (workspace
-    /// id, env overlay, resume cursor) rather than only that it was called.
     start_inputs: Arc<Mutex<Vec<StartSessionInput>>>,
     queue_next_send: std::sync::atomic::AtomicBool,
     queued_input: Mutex<Option<SendTurnInput>>,
-    /// Every decision `respond_to_request` received, in order.
     decisions: Mutex<Vec<ApprovalDecision>>,
 }
 
@@ -135,13 +107,11 @@ impl MockAgentProvider {
         }
     }
 
-    /// Snapshot of every decision `respond_to_request` received so far.
     #[allow(dead_code)]
     pub fn decisions(&self) -> Vec<ApprovalDecision> {
         self.decisions.lock().unwrap().clone()
     }
 
-    /// Queue without dispatching, as profile-serialized adapters do.
     #[allow(dead_code)]
     pub fn queue_next_send(&self) {
         self.queue_next_send.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -151,7 +121,6 @@ impl MockAgentProvider {
         self.queued_input.lock().unwrap().take().expect("queued send")
     }
 
-    /// Snapshot of every `start_session` input received so far.
     #[allow(dead_code)]
     pub fn start_inputs(&self) -> Vec<StartSessionInput> {
         self.start_inputs.lock().unwrap().clone()
@@ -167,14 +136,11 @@ impl MockAgentProvider {
         *self.fast_mode_error.lock().unwrap() = Some(error);
     }
 
-    /// Make the next `start_session` fail with `error`.
     #[allow(dead_code)]
     pub fn fail_next_start(&self, error: ProviderError) {
         *self.start_error.lock().unwrap() = Some(error);
     }
 
-    /// Keep the next `start_session` in flight until the returned release
-    /// is notified (a slow CLI start). The first notify fires on entry.
     #[allow(dead_code)]
     pub fn hold_next_start(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
         let entered = Arc::new(tokio::sync::Notify::new());
@@ -183,8 +149,6 @@ impl MockAgentProvider {
         (entered, release)
     }
 
-    /// Keep the next `stop_session` in flight until the returned release is
-    /// notified (a slow shutdown). The first notify fires on entry.
     #[allow(dead_code)]
     pub fn hold_next_stop(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
         let entered = Arc::new(tokio::sync::Notify::new());
@@ -193,20 +157,16 @@ impl MockAgentProvider {
         (entered, release)
     }
 
-    /// Make the next `stop_session` fail with `error`, leaving the session up.
     #[allow(dead_code)]
     pub fn fail_next_stop(&self, error: ProviderError) {
         *self.stop_error.lock().unwrap() = Some(error);
     }
 
-    /// Make every later `interrupt_turn` misbehave, standing in for a wedged
-    /// provider that never stops on its own.
     #[allow(dead_code)]
     pub fn fault_interrupts(&self, fault: InterruptFault) {
         *self.interrupt_fault.lock().unwrap() = Some(fault);
     }
 
-    /// Barrier after the provider has accepted the request, before its ACK.
     #[allow(dead_code)]
     pub fn hold_next_ack(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
         let accepted = Arc::new(tokio::sync::Notify::new());
@@ -215,7 +175,6 @@ impl MockAgentProvider {
         (accepted, release)
     }
 
-    /// Report a turn in flight (or not) on `thread` from `turn_active`.
     #[allow(dead_code)]
     pub fn set_turn_active(&self, thread: &str, active: bool) {
         let mut turns = self.active_turns.lock().unwrap();
@@ -226,7 +185,6 @@ impl MockAgentProvider {
         }
     }
 
-    /// Keep one dispatch in flight while a test drives concurrent commands.
     #[allow(dead_code)]
     pub fn hold_next_send(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
         let entered = Arc::new(tokio::sync::Notify::new());
@@ -235,7 +193,6 @@ impl MockAgentProvider {
         (entered, release)
     }
 
-    /// Reject the next `send_turn` (after any held gate releases).
     #[allow(dead_code)]
     pub fn fail_next_send(&self, error: ProviderError) {
         *self.send_error.lock().unwrap() = Some(error);
@@ -245,8 +202,6 @@ impl MockAgentProvider {
         *self.send_error_after_accept.lock().unwrap() = Some(error);
     }
 
-    /// Convenience: emit a runtime event via the broadcaster, the
-    /// same path a real provider would use.
     #[allow(dead_code)]
     pub fn emit(&self, event: ProviderRuntimeEvent) {
         let _ = self.event_tx.send(event);
@@ -319,8 +274,6 @@ impl AgentProvider for MockAgentProvider {
     async fn send_turn(&self, input: SendTurnInput) -> Result<TurnStartResult, ProviderError> {
         if self.queue_next_send.swap(false, std::sync::atomic::Ordering::SeqCst) {
             *self.queued_input.lock().unwrap() = Some(input);
-            // Unique per send: the event bridge keys queued messages by this ID
-            // process-wide, and tests run in parallel.
             let queued_id = format!("deferred-native-queue-{}", uuid::Uuid::new_v4());
             return Ok(TurnStartResult { steered: false, turn_id: TurnId(String::new()), queued_id: Some(queued_id) });
         }

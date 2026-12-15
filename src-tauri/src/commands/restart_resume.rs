@@ -45,27 +45,17 @@ use super::agent_chat::{
 };
 use super::usage_resume::{activity_lock, now_ms, queued_turn, thread_busy};
 
-/// Settings key gating the resume. Absent or anything but `"false"` means
-/// enabled — the feature defaults ON. Off leaves the manual Continue.
 pub const RESTART_RESUME_SETTING_KEY: &str = "agents.auto_resume_after_restart";
 
-/// Leading text of every resume turn. The frontend matches on it to show a
-/// "Resumed after restart" divider instead of the text. Changing it breaks
-/// that.
 pub const RESTART_RESUME_NOTE_PREFIX: &str = "[Resumed automatically after an app restart";
 
-/// Automatic resumes allowed in a row before the user's next message.
 pub const MAX_RESUMES_IN_A_ROW: i64 = 2;
 
-/// How long a yielded run whose delegated work finished may take to pick
-/// its own turn back up before it counts as over.
 #[cfg(not(feature = "test-fixtures"))]
 const YIELD_SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(feature = "test-fixtures")]
 const YIELD_SETTLE_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The turn sent to a resumed chat. `graceful` says whether the app quit
-/// or stopped unexpectedly.
 pub fn resume_note(graceful: bool) -> String {
     let cause = if graceful {
         "Codemux quit"
@@ -89,30 +79,14 @@ fn parse_provider(id: &str) -> Option<ProviderKind> {
     serde_json::from_value(serde_json::Value::String(id.to_string())).ok()
 }
 
-// ── Live bookkeeping ─────────────────────────────────────────────────
-
 #[derive(Default)]
 struct Live {
-    /// Automatic resumes in a row behind a thread's current turn. Cleared by
-    /// the user's next message.
     chain: HashMap<String, i64>,
-    /// Threads being resumed this run, from reopening the session until the
-    /// resume turn ends.
     resuming: HashSet<String>,
-    /// Threads whose provider started a fresh conversation while they were
-    /// being resumed.
     lost: HashSet<String>,
-    /// Threads whose turn ended while delegated work still held the run.
-    /// `Some(generation)` once that work started finishing: a settle is
-    /// pending, and only the one for the latest generation may act.
     yielded: HashMap<String, Option<u64>>,
     next_yield: u64,
-    /// Chats the launch pass has taken but not decided yet. The user acting
-    /// on one first (a send, a Stop) takes it out of the pass.
     candidates: HashSet<String>,
-    /// Saved-queue drains under way, by thread, with the token each was
-    /// started under. A Stop removes the entry, which ends the drain before
-    /// its next send.
     draining: HashMap<String, u64>,
     next_drain: u64,
 }
@@ -124,8 +98,6 @@ fn live() -> std::sync::MutexGuard<'static, Live> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Mirror one provider event into the running-turn table. Best-effort: a
-/// failed write only affects what a restart can resume.
 pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEvent) {
     if super::queued_turns::exiting() {
         return;
@@ -154,34 +126,22 @@ pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEv
             }
             SessionStatus::WaitingApproval { request_id } => waiting(thread_id, &request_id.0, true),
             SessionStatus::Closed | SessionStatus::Error { .. } => {
-                // The resumed run failed: its saved queue stays manual.
                 let mut live = live();
                 live.resuming.remove(&thread_id.0);
                 live.yielded.remove(&thread_id.0);
                 db.clear_restart_turn(&thread_id.0).map(drop)
             }
-            // `Ready` alone is no end: a session can report it while its
-            // first turn is already starting. But a send that fails after
-            // `Running` ends with only `Ready`, so check whether a turn is
-            // still active and clear the row if not.
             SessionStatus::Ready => {
                 settle_if_idle(app, thread_id);
                 return;
             }
             SessionStatus::Starting => return,
         },
-        // A late end of an older turn: Claude clears its turn before it
-        // publishes the end, so a send can start the next turn first. The
-        // newer turn's own end settles the run.
         ProviderRuntimeEvent::TurnCompleted { thread_id, turn_id, .. }
             if db.restart_turn_is_other(&thread_id.0, &turn_id.0).unwrap_or(false) =>
         {
             return;
         }
-        // A provider can end its turn while work it delegated still runs
-        // (Claude yields to wait on its subagents): the run goes on, so it
-        // stays resumable and a resumed one has not finished yet. The real
-        // end is a later turn end, or a `Ready` once the work is done.
         ProviderRuntimeEvent::TurnCompleted { thread_id, status, .. }
             if app
                 .try_state::<SubagentTracker>()
@@ -189,17 +149,11 @@ pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEv
         {
             let mut live = live();
             live.yielded.insert(thread_id.0.clone(), None);
-            // A failed resumed turn disarms the saved queue now, whatever
-            // its subagents do next.
             if !matches!(status, TurnStatus::Success) {
                 live.resuming.remove(&thread_id.0);
             }
             return;
         }
-        // The delegated work behind a yielded run finished. The provider may
-        // pick its turn back up, or the run is over with no turn end of its
-        // own. Wait out a quiet moment after the last such finish, then
-        // settle the row if nothing runs.
         ProviderRuntimeEvent::SubagentUpdated { thread_id, subagent }
             if !matches!(subagent.status, SubagentStatus::Pending | SubagentStatus::Running) =>
         {
@@ -224,9 +178,6 @@ pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEv
             }
             return;
         }
-        // The parent's own output after its delegated work started finishing:
-        // the provider picked the run back up (Claude can continue without
-        // reporting a new turn). Its own turn end settles it now.
         ProviderRuntimeEvent::ContentDelta { thread_id, subagent_id: None, .. }
         | ProviderRuntimeEvent::ItemCompleted { thread_id, subagent_id: None, .. } => {
             let mut live = live();
@@ -237,7 +188,6 @@ pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEv
         }
         ProviderRuntimeEvent::TurnCompleted { thread_id, turn_id, status, .. } => {
             let result = match db.end_restart_turn(&thread_id.0, &turn_id.0) {
-                // A newer turn started since the check above.
                 Ok(false) => return,
                 ended => ended.map(drop),
             };
@@ -245,8 +195,6 @@ pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEv
             let drain = {
                 let mut live = live();
                 let resumed = live.resuming.remove(&thread_id.0);
-                // Registered before the drain starts, so a Stop from here on
-                // always finds it.
                 (resumed && matches!(status, TurnStatus::Success)).then(|| {
                     live.next_drain += 1;
                     let token = live.next_drain;
@@ -263,9 +211,6 @@ pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEv
             }
             result
         }
-        // The provider could not reopen the conversation and started a
-        // fresh one: the resumed turn has no history behind it, so its end
-        // must not send the saved queue on top.
         ProviderRuntimeEvent::ResumeCursorUpdated { thread_id, resume_cursor }
             if resume_cursor.is_null() =>
         {
@@ -300,8 +245,6 @@ pub(crate) fn on_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEv
     }
 }
 
-/// Clear the thread's running turn, unless a turn is still active or a newer
-/// one replaced it meanwhile.
 fn settle_if_idle<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId) {
     let Some(db) = app.try_state::<DatabaseStore>() else {
         return;
@@ -323,9 +266,6 @@ fn settle_if_idle<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId) {
         }
         let db: State<'_, DatabaseStore> = app.state();
         match db.clear_restart_turn_if(&thread_id.0, &row.turn_id) {
-            // The run ended without a turn end of its own, so a resumed
-            // chat's saved queue stays manual rather than going out after
-            // some later turn.
             Ok(true) => {
                 let mut live = live();
                 live.resuming.remove(&thread_id.0);
@@ -337,9 +277,6 @@ fn settle_if_idle<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId) {
     });
 }
 
-/// The user sent a message: automatic resumes start counting again (also
-/// for a running turn the message was steered into), and a chat still
-/// waiting for the launch pass is the user's now.
 pub(super) fn on_user_activity(db: &DatabaseStore, thread_id: &str) {
     {
         let mut live = live();
@@ -351,8 +288,6 @@ pub(super) fn on_user_activity(db: &DatabaseStore, thread_id: &str) {
     }
 }
 
-/// The user stopped or closed the chat: nothing to resume, and its saved
-/// queue stays manual.
 pub(super) fn forget_stopped_thread<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     if super::queued_turns::exiting() {
         return;
@@ -373,8 +308,6 @@ pub(super) fn forget_stopped_thread<R: Runtime>(app: &AppHandle<R>, thread_id: &
     }
 }
 
-/// The app is quitting: mark this run's running turns as stopped by a quit.
-/// Call after [`super::queued_turns::mark_exiting`].
 pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
     let Some(db) = app.try_state::<DatabaseStore>() else {
         return;
@@ -386,28 +319,17 @@ pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-// ── Deciding ─────────────────────────────────────────────────────────
-
-/// What is known about a chat an earlier run left running.
 #[derive(Debug, Clone, Default)]
 pub struct ResumeFacts {
     pub enabled: bool,
-    /// Open approvals or questions when the app stopped.
     pub waiting: bool,
-    /// Automatic resumes in a row that led to the cut-off turn.
     pub chain: i64,
     pub session_exists: bool,
-    /// The workspace is open (closed workspaces are archived).
     pub workspace_open: bool,
-    /// The chat runs here, not on a remote host or another device.
     pub local: bool,
     pub worktree_exists: bool,
     pub delegated_child: bool,
-    /// The provider can reopen this conversation with its history, and
-    /// refuses rather than starting over when it can't.
     pub provider_resumes: bool,
-    /// Something is already running on the chat, or a usage-limit resume
-    /// owns it.
     pub busy: bool,
 }
 
@@ -422,21 +344,17 @@ pub enum SkipReason {
     ManualOnly,
     CapReached,
     Busy,
-    /// The provider could not reopen the original conversation.
     ConversationLost,
-    /// The user acted on the chat before the launch pass reached it.
     UserTookOver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeDecision {
     Resume,
-    /// Blocked on the user: show it as needing input, do not send.
     Resurface,
     Skip(SkipReason),
 }
 
-/// Pure, so every rule is unit-testable.
 pub fn decide(facts: &ResumeFacts) -> ResumeDecision {
     use ResumeDecision::*;
     use SkipReason::*;
@@ -505,18 +423,10 @@ async fn gather_facts<R: Runtime>(
     facts.delegated_child = super::delegation::is_delegated_child(app, &row.thread_id) && db.delegation_task_for_child(&row.thread_id).ok().flatten().is_none();
     if let Some(provider) = provider {
         let registry: State<'_, ProviderRegistry> = app.state();
-        // Only providers that refuse, rather than quietly replace, a
-        // conversation they can't reopen (see `dispatch`). The others start
-        // a fresh session inside the adapter and stay on the manual
-        // Continue.
         let resumable = matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
             && lookup_provider(&registry, provider)
                 .await
                 .is_ok_and(|impl_| impl_.capabilities().supports_session_resume);
-        // Without its saved conversation the provider would start over, and
-        // the note would make no sense to it. Claude's lives in a local file,
-        // in the home of the account the thread is bound to, and the session
-        // start would drop the id if it were gone.
         let conversation = session.sdk_session_id.as_deref().is_some_and(|id| {
             provider != ProviderKind::Claude
                 || !facts.local
@@ -534,9 +444,6 @@ async fn gather_facts<R: Runtime>(
     (facts, provider)
 }
 
-// ── Acting ───────────────────────────────────────────────────────────
-
-/// Show a chat that was waiting on the user as needing input again.
 fn resurface<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     let state: State<'_, AppStateStore> = app.state();
     if state.set_pane_status_by_thread(thread_id, PaneStatus::Permission) {
@@ -565,13 +472,9 @@ async fn dispatch<R: Runtime>(
     {
         let mut live = live();
         live.lost.remove(&row.thread_id);
-        // Watched from here on: a provider can fall back to a fresh
-        // conversation while the session is still reopening.
         live.resuming.insert(row.thread_id.clone());
         live.chain.insert(row.thread_id.clone(), row.chain + 1);
     }
-    // Reopen the original conversation first. The send path would quietly
-    // start a fresh one if it can't, and the note means nothing there.
     let reopened = super::agent_chat::ensure_live_session_mode(app, provider, &thread_id, true).await;
     let lost = live().lost.remove(&row.thread_id);
     if let Err(error) = reopened {
@@ -600,17 +503,12 @@ async fn dispatch<R: Runtime>(
     result.map(drop)
 }
 
-/// Decide and act on one chat an earlier run left running.
 async fn resume_one<R: Runtime>(app: &AppHandle<R>, row: RestartResumeRecord) -> ResumeDecision {
     let lock = activity_lock(&row.thread_id);
-    // Holding the activity lock makes a user send wait for this dispatch;
-    // a send already under way wins.
     let Ok(_guard) = lock.try_lock() else {
         live().candidates.remove(&row.thread_id);
         return ResumeDecision::Skip(SkipReason::Busy);
     };
-    // Taken out under the lock: a user send or Stop either ran before this
-    // (and removed it) or waits for this decision.
     if !live().candidates.remove(&row.thread_id) {
         return ResumeDecision::Skip(SkipReason::UserTookOver);
     }
@@ -642,8 +540,6 @@ async fn resume_one<R: Runtime>(app: &AppHandle<R>, row: RestartResumeRecord) ->
     decision
 }
 
-/// Take every chat a run other than `epoch` left running and resume each
-/// that should.
 async fn resume_after_restart<R: Runtime>(
     app: &AppHandle<R>,
     epoch: &str,
@@ -675,13 +571,7 @@ async fn resume_after_restart<R: Runtime>(
     decisions
 }
 
-/// Send a resumed chat's saved queue in order, through the same command the
-/// user's Send uses. The first starts a turn and the rest queue behind it.
-/// A Stop on the chat ends the drain before its next send, and the first
-/// failure ends it too; what is left stays saved.
 async fn drain_saved_queue<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId, token: u64) {
-    // A quit also ends it: a send accepted now would leave its row neither
-    // saved nor recorded as running for the next launch.
     let cancelled = || {
         super::queued_turns::exiting() || live().draining.get(&thread_id.0) != Some(&token)
     };
@@ -700,8 +590,6 @@ async fn drain_saved_queue<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId,
         finish();
         return;
     };
-    // Listed through the pane's command, which drops rows whose message
-    // already reached the transcript before an earlier crash.
     let saved: Vec<String> =
         match super::queued_turns::agent_chat_list_queued_turns(app.clone(), thread_id.clone()).await {
             Ok(rows) => rows.into_iter().filter(|row| row.saved).map(|row| row.queued_id).collect(),
@@ -733,8 +621,6 @@ async fn drain_saved_queue<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId,
                 "[codemux::restart_resume] saved turn {queued_id} on thread={} stays saved: {error}",
                 thread_id.0
             );
-            // A refused caller owns only its own saved message. Keep that
-            // row visible and let unrelated saved work behind it proceed.
             let db = app.state::<DatabaseStore>();
             let blocked_item = db.get_queued_turn(&thread_id.0,&queued_id)
                 .and_then(|row|row.provenance.delivery_id)
@@ -758,8 +644,6 @@ pub(crate) async fn test_drain_saved_queue<R: Runtime>(app: &AppHandle<R>, threa
     drain_saved_queue(app,thread,token).await;
 }
 
-/// Resume the chats the last run left running. Called once from app setup,
-/// after the providers are registered and the delegation journal drained.
 pub async fn spawn_restart_resume<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         super::context_handoff::recover(&app).await;
@@ -767,8 +651,6 @@ pub async fn spawn_restart_resume<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-/// Run the launch pass with mock providers, as the launch after this run
-/// (`next_epoch`), and return each decision.
 #[cfg(feature = "test-fixtures")]
 pub async fn resume_after_restart_for_test<R: Runtime>(
     app: &AppHandle<R>,
@@ -804,7 +686,6 @@ mod tests {
     fn a_chat_waiting_on_the_user_is_resurfaced_not_sent() {
         let facts = ResumeFacts { waiting: true, ..resumable() };
         assert_eq!(decide(&facts), ResumeDecision::Resurface);
-        // Even when the provider could not resume it on its own.
         let manual = ResumeFacts { provider_resumes: false, ..facts };
         assert_eq!(decide(&manual), ResumeDecision::Resurface);
     }
@@ -826,10 +707,8 @@ mod tests {
         for (facts, reason) in cases {
             assert_eq!(decide(&facts), ResumeDecision::Skip(reason), "{facts:?}");
         }
-        // Turned off: even a waiting chat is left as it is today.
         let off = ResumeFacts { enabled: false, waiting: true, ..resumable() };
         assert_eq!(decide(&off), ResumeDecision::Skip(Disabled));
-        // An archived chat waiting on the user is not resurfaced either.
         let archived = ResumeFacts { workspace_open: false, waiting: true, ..resumable() };
         assert_eq!(decide(&archived), ResumeDecision::Skip(WorkspaceClosed));
     }
@@ -842,8 +721,6 @@ mod tests {
         assert!(crash.starts_with(RESTART_RESUME_NOTE_PREFIX));
         assert!(quit.contains("Codemux quit") && crash.contains("stopped unexpectedly"));
         assert!(quit.contains("git status") && quit.contains("Do not redo work"));
-        // The usage-limit resume skips both automatic notes when it quotes
-        // the user's request.
         assert!(quit.starts_with(super::super::usage_resume::AUTOMATIC_RESUME_PREFIX));
     }
 }

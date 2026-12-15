@@ -1,8 +1,8 @@
 import { create } from "zustand";
-export interface QuestionAttention {
-  revision: number;
-  workspaces: Record<string, number>;
-}
+import type { QuestionAttention } from "@/tauri/tasks";
+
+export type { QuestionAttention } from "@/tauri/tasks";
+
 export const useQuestionAttention = create<QuestionAttention>(() => ({
   revision: -1,
   workspaces: {},

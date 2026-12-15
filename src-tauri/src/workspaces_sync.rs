@@ -1,51 +1,3 @@
-//! Workspaces sync — pull/push the user's workspace registry across
-//! their devices. Modeled 1:1 on `hosts_sync.rs` and `automations_sync.rs`.
-//!
-//! What syncs (the metadata that lets another device discover a
-//! workspace exists and reason about it):
-//! - `title`
-//! - `host_server_id` — which host the workspace currently lives on
-//! - `project_path` (informational; only meaningful on the originating device)
-//! - `project_remote` — git remote URL so other devices know where to clone
-//! - `git_branch`
-//! - `created_at` / `updated_at` / `deleted_at`
-//!
-//! What does NOT sync (per-device runtime state):
-//! - `cwd`, `worktree_path`, `pane_statuses`, terminal sessions, surface tree
-//! - Git deltas (ahead/behind/changed_files) — read from the local git tree
-//! - `notification_count`, `notifications_muted` — per-device user state
-//! - `pinned_at` — sidebar-inbox visibility override; where a card sits in
-//!   *this* device's sidebar is not a property of the workspace itself
-//!
-//! Wire model:
-//! - `pull(token)` → GET `/api/workspaces` → upsert each server row
-//!   into the local `workspaces_sync` table. Server values replace clean
-//!   rows with a matching `server_id`.
-//! - `push(token)` → for each local row with `dirty=1`:
-//!     - if `deleted_at IS NOT NULL && server_id IS NOT NULL`:
-//!       DELETE `/api/workspaces/:server_id`, then
-//!       `mark_workspace_sync_pushed` so the next
-//!       `purge_acknowledged_workspace_sync_deletes` removes the
-//!       tombstone.
-//!     - elif `server_id IS NULL`: POST `/api/workspaces` → server
-//!       returns the assigned `id`, which we bind to the local row.
-//!     - elif `server_id IS NOT NULL`: PATCH `/api/workspaces/:server_id`
-//!       with the updated fields. Clear dirty if those values still match.
-//! - `try_sync_with_app(app)` serializes pulls and known-ID writes and
-//!   releases the lock before first uploads.
-//!   Failed pushes leave rows dirty for the next pass to retry.
-//!
-//! Auth/security: the desktop's Bearer token (decrypted from the local
-//! encrypted store) is attached to every request. The server enforces
-//! per-user isolation via `authenticateBearer(c)` + a `WHERE user_id =
-//! :authed` clause baked into every query. A 401 is treated as
-//! "log in again"; we log and bail.
-//!
-//! Failure mode policy: a failed push leaves the row dirty and logs
-//! once. We do not surface the error to the user via toast — they
-//! already see the workspace in the UI, and the sync indicator (TBD)
-//! tells them when it last completed.
-
 use crate::auth::{api_base_url, AuthState};
 use crate::database::{DatabaseStore, WorkspaceSyncRecord};
 use crate::state::AppStateSnapshot;
@@ -57,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tauri::Manager;
 
-/// Wire shape returned by `GET /api/workspaces` and `POST /api/workspaces`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerWorkspace {
     pub id: String,
@@ -113,12 +64,9 @@ struct WorkspaceUpsertBody<'a> {
     workspace_kind: Option<&'a str>,
 }
 
-// Pulls and writes for known server IDs share this lock. A first POST may
-// wait indefinitely for its receipt, so it runs after the lock is released.
 static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ATTEMPTS: Attempts = std::sync::LazyLock::new(Default::default);
 
-/// Pull and push the signed-in user's registry. Skip when signed out.
 pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     let linked_lock = SYNC_LOCK.lock().await;
     let Some(auth) = app.try_state::<AuthState>() else {
@@ -140,17 +88,6 @@ pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> 
     combine(pull, linked.and(unlinked))
 }
 
-/// Pull server state into the local `workspaces_sync` table.
-/// Idempotent. Rows that exist on the server but not locally are
-/// inserted; rows that exist locally AND on the server (matched by
-/// `server_id`) are updated in place; purely-local rows (no
-/// `server_id` yet) are untouched.
-///
-/// We never delete a local row purely because the server lacks it —
-/// that is the symmetry of the design: local creates wait for the
-/// next push to learn their `server_id`. A row whose `server_id` is
-/// non-null but missing from the server response is treated as a
-/// server-side deletion the local hasn't observed yet.
 pub async fn pull(token: &str, db: &DatabaseStore) -> Result<(), String> {
     let _linked = SYNC_LOCK.lock().await;
     let request = SyncRequest::linked(token, SyncGuard::unchecked())?;
@@ -158,15 +95,11 @@ pub async fn pull(token: &str, db: &DatabaseStore) -> Result<(), String> {
 }
 
 async fn pull_locked(request: &SyncRequest<'_>, db: &DatabaseStore) -> Result<(), String> {
-    // A first-upload receipt can bind during the GET. Only sweep IDs
-    // already known when the request started.
     let local = request.commit(|| db.list_workspaces_sync_for_sync())?;
     let resp = request
         .send(request.request(Method::GET, "/api/workspaces"))
         .await?;
     if !resp.status().is_success() {
-        // 404 = endpoint not deployed on this server. Harmless skip
-        // so dev/prod skew doesn't break the desktop.
         if resp.status().as_u16() == 404 {
             return Ok(());
         }
@@ -202,11 +135,6 @@ fn apply_pulled(
         )?;
     }
 
-    // Server-side deletion sweep: if a local row has a server_id the
-    // server no longer returns, it was deleted elsewhere. Tombstone
-    // it locally — dirty stays 0 (server-sourced changes are always
-    // clean). A row with unpushed changes is left to its push, which
-    // settles a row the server dropped (see `push_update`).
     for local_row in local {
         if let Some(sid) = &local_row.server_id {
             if !server_ids.contains(sid) && local_row.deleted_at.is_none() && !local_row.dirty {
@@ -234,44 +162,17 @@ fn apply_pulled(
         }
     }
 
-    // Collapse cross-device duplicate sibling rows (see `dedupe_sibling_rows`).
     dedupe_sibling_rows(db);
 
     Ok(())
 }
 
-/// Collapse duplicate **un-adopted sibling** rows that describe the same
-/// physical remote workspace.
-///
-/// When Device A and Device B both poll the same host before either's push
-/// lands, each POSTs its own cloud row for one workspace; after a pull both
-/// devices then see two cards. The server now prevents this at the source
-/// (issue #66): `POST /api/workspaces` upserts (`ON CONFLICT`) against a
-/// partial unique index on the workspace's stable identity —
-/// `(user_id, host_server_id, project_uid, git_branch, workspace_kind)`
-/// `WHERE deleted_at IS NULL AND project_uid IS NOT NULL AND host_server_id`
-/// `IS NOT NULL` (lives in the `codemux-api` repo) — so a racing second
-/// insert updates the existing row instead of creating a twin. The server
-/// can only enforce the `project_uid` fallback identity because `origin_uid`
-/// is local-only and never synced.
-///
-/// This client-side pass is kept as defense-in-depth: it still collapses any
-/// duplicates created before the index shipped or by an older server, and it
-/// converges on the same keeper the server's backfill does. We group
-/// un-adopted siblings (`workspace_id IS NULL`) by `(host, origin_uid)` —
-/// or, since `origin_uid` is local-only and absent on cloud-pulled rows, by
-/// `(host, project_uid, branch, kind)` — keep the canonical row (one with a
-/// `server_id`, lowest id), and tombstone the rest so the next push removes
-/// the cloud duplicate. Adopted rows (a real local workspace) are never
-/// touched.
 fn dedupe_sibling_rows(db: &DatabaseStore) {
     use std::collections::HashMap;
     let rows = db.list_workspaces_sync();
     let mut groups: HashMap<String, Vec<&crate::database::WorkspaceSyncRecord>> =
         HashMap::new();
     for r in &rows {
-        // Only un-adopted siblings are dedup candidates; an adopted row is a
-        // real local workspace, not a duplicate card.
         if r.workspace_id.is_some() {
             continue;
         }
@@ -287,7 +188,6 @@ fn dedupe_sibling_rows(db: &DatabaseStore) {
                 r.workspace_kind.as_deref().unwrap_or(""),
             )
         } else {
-            // No stable identity to group on — leave it alone.
             continue;
         };
         groups.entry(key).or_default().push(r);
@@ -296,8 +196,6 @@ fn dedupe_sibling_rows(db: &DatabaseStore) {
         if group.len() < 2 {
             continue;
         }
-        // Keeper = a row WITH a server_id first (already known to the cloud),
-        // then lowest server_id, then lowest local id. Index 0 survives.
         group.sort_by(|a, b| {
             b.server_id
                 .is_some()
@@ -317,10 +215,6 @@ fn dedupe_sibling_rows(db: &DatabaseStore) {
     }
 }
 
-/// Push every dirty local row to the server. Each row is handled
-/// independently so a single failed PATCH doesn't strand other dirty
-/// rows; failures are logged and the row stays dirty for the next
-/// sync to retry.
 pub async fn push(token: &str, db: &DatabaseStore) -> Result<(), String> {
     let linked = SYNC_LOCK.lock().await;
     sync_fixed(token, db, linked, false).await
@@ -472,7 +366,6 @@ async fn push_update(
     if resp.status() == reqwest::StatusCode::NOT_FOUND
         && server_lacks_workspace(request, server_id, listed).await
     {
-        // A deleted server row wins once the PATCH snapshot is still current.
         return request.commit(|| db.mark_workspace_sync_missing(row))?;
     }
     if !resp.status().is_success() {
@@ -481,11 +374,6 @@ async fn push_update(
     request.commit(|| db.mark_workspace_sync_pushed(row))?
 }
 
-/// Whether the account's workspace list is readable and has no live row
-/// `server_id`. A server without the workspaces API answers 404 to
-/// everything, so a 404 alone does not say the row is gone. The list is
-/// fetched once per push pass, into `listed`; if it cannot be read, no row
-/// is taken to be gone.
 async fn server_lacks_workspace(
     request: &SyncRequest<'_>,
     server_id: &str,
@@ -527,18 +415,12 @@ async fn push_delete(
     let resp = request
         .send(request.request(Method::DELETE, &format!("/api/workspaces/{server_id}")))
         .await?;
-    // 404 = already gone server-side, treat as success.
     if !resp.status().is_success() && resp.status().as_u16() != 404 {
         return Err(format!("API error: {}", resp.status()));
     }
     request.commit(|| db.mark_workspace_sync_pushed(row))?
 }
 
-/// Read the workspace's git HEAD sha by shelling out to `git
-/// rev-parse HEAD` in the given directory. Returns None if git
-/// isn't installed, the directory isn't a git repo, or the repo
-/// has no commits yet. Cheap (single git process per workspace per
-/// reconcile, ~10ms each) so we don't cache.
 fn read_git_head_sha(path: &str) -> Option<String> {
     if path.is_empty() {
         return None;
@@ -586,12 +468,8 @@ fn read_git_head_sha(path: &str) -> Option<String> {
 /// from a snapshot taken before a close cannot slip a row in after it.
 static RECONCILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// `ui_state` key prefix: one row per workspace closed while a layout
-/// recovery is pending (`<prefix><workspace id>`), so recording one close
-/// never rewrites, or loses, another.
 const CLOSED_DURING_RECOVERY: &str = "workspaces_sync.closed_during_recovery:";
 
-/// Closes not yet saved; retried every reconcile until they are.
 static CLOSED_UNPERSISTED: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -599,15 +477,11 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Save every close still held only in memory; each is forgotten from
-/// memory only once its row is written.
 fn persist_unsaved_closes(db: &DatabaseStore) {
     let mut unsaved = lock(&CLOSED_UNPERSISTED);
     unsaved.retain(|wid| db.set_ui_state(&format!("{CLOSED_DURING_RECOVERY}{wid}"), "1").is_err());
 }
 
-/// Every workspace closed while the current layout recovery is pending, or
-/// an error if the saved ones cannot be read.
 fn closed_during_recovery(db: &DatabaseStore) -> Result<HashSet<String>, String> {
     let mut closed: HashSet<String> = db
         .ui_state_keys_with_prefix(CLOSED_DURING_RECOVERY)?
@@ -618,11 +492,6 @@ fn closed_during_recovery(db: &DatabaseStore) -> Result<HashSet<String>, String>
     Ok(closed)
 }
 
-/// The user closed `workspace_id`: mark its sync row deleted. While a
-/// layout recovery is pending, reconcile infers no closes, so the close is
-/// also remembered — saved so it survives a restart, and kept in memory
-/// and retried until that save works — and reconcile keeps applying it: it
-/// never re-adds that workspace and retries the deletion every tick.
 pub fn record_closed(db: &DatabaseStore, workspace_id: &str) -> Result<(), String> {
     let _serialised = lock(&RECONCILE_LOCK);
     if (crate::state::layout_recovery_pending() || crate::state::retained_layouts().protects(workspace_id))
@@ -633,9 +502,6 @@ pub fn record_closed(db: &DatabaseStore, workspace_id: &str) -> Result<(), Strin
     db.soft_delete_workspace_sync_by_workspace_id(workspace_id)
 }
 
-/// Mirror `snapshot` into the sync table, taking it as current state.
-/// Production code calls [`reconcile_from_state`], which checks the state
-/// as it is now as well.
 pub fn reconcile_from_snapshot(
     db: &DatabaseStore,
     snapshot: &AppStateSnapshot,
@@ -644,15 +510,6 @@ pub fn reconcile_from_snapshot(
     reconcile_inner(db, snapshot, &|| ids.clone())
 }
 
-/// Take a snapshot of `state` and mirror it. A pass can be delayed anywhere —
-/// after taking its snapshot, or in the Git reads — while workspaces open
-/// and close. So before writing anything, under the lock, it also reads
-/// which workspaces exist now: it writes rows only for workspaces in both
-/// its snapshot and current state (so it never republishes one closed
-/// meanwhile), and deletes a row only when its workspace is in neither —
-/// reading current state once more just before, after the rows (so it
-/// never deletes one opened or adopted meanwhile). A stale pass can at worst write
-/// a workspace's older details, which the next one corrects.
 pub fn reconcile_from_state(
     db: &DatabaseStore,
     state: &crate::state::AppStateStore,
@@ -666,12 +523,9 @@ fn reconcile_inner(
     snapshot: &AppStateSnapshot,
     current_ids: &dyn Fn() -> HashSet<String>,
 ) -> Result<(), String> {
-    // Git first, outside the lock: a slow repository must not hold up a
-    // close being recorded.
     let heads: HashMap<String, Option<String>> = snapshot
         .workspaces
         .iter()
-        // Only the workspaces the loop below mirrors.
         .filter(|ws| {
             !ws.attach_only
                 && !matches!(
@@ -697,28 +551,21 @@ fn reconcile_inner(
                 closed
             }
             Err(error) => {
-                // Without the list, any write here could re-add a closed
-                // workspace; try again next tick.
                 eprintln!("[workspaces-sync] cannot read recovery-time closes ({error}); skipping this reconcile");
                 return Ok(());
             }
         }
     } else {
-        // Recovery over: closes are inferred again, so the list is done.
         let _ = db.delete_ui_state_with_prefix(CLOSED_DURING_RECOVERY);
         lock(&CLOSED_UNPERSISTED).clear();
         HashSet::new()
     };
-    // Build local host_id → server_id map for translating
-    // WorkspaceSnapshot.host_id (i64) into host_server_id (TEXT).
     let host_id_to_server: HashMap<i64, String> = db
         .list_hosts_for_sync()
         .into_iter()
         .filter_map(|h| h.server_id.map(|sid| (h.id, sid)))
         .collect();
 
-    // Index existing sync rows by their local workspace_id so we can
-    // tell INSERT from UPDATE in one pass without a per-row SELECT.
     let sync_rows = db.list_workspaces_sync();
     let sync_by_wid: HashMap<&str, &crate::database::WorkspaceSyncRecord> =
         sync_rows
@@ -726,8 +573,6 @@ fn reconcile_inner(
             .filter_map(|r| r.workspace_id.as_deref().map(|wid| (wid, r)))
             .collect();
 
-    // app_state ids we'll keep — anything else with a workspace_id
-    // gets soft-deleted at the end.
     let mut live_wids: HashSet<String> = HashSet::new();
 
     for ws in &snapshot.workspaces {
@@ -735,23 +580,14 @@ fn reconcile_inner(
         if matches!(ws.workspace_type, crate::state::WorkspaceType::Removed) {
             continue;
         }
-        // Home workspaces don't represent a project to sync — skip.
         if matches!(ws.workspace_type, crate::state::WorkspaceType::Home) {
             continue;
         }
-        // Attach-in-place ("open on host") workspaces are a *local view*
-        // onto a workspace that already lives — and is already published —
-        // on its host (the inventory poller owns that row). Mirroring it
-        // here would create a duplicate cloud row that phantoms on every
-        // other device, and closing the local view (a detach) would then
-        // soft-delete it. Skip: the host row is the source of truth.
         if ws.attach_only {
             continue;
         }
 
         let wid = ws.workspace_id.0.clone();
-        // Closed since this snapshot was taken, or during recovery: a
-        // snapshot that still lists it is older than the close.
         if closed.contains(&wid) || !present_now.contains(&wid) {
             continue;
         }
@@ -762,25 +598,11 @@ fn reconcile_inner(
             .and_then(|hid| host_id_to_server.get(&hid).cloned());
         let title = ws.title.as_str();
         let project_path = ws.project_root.as_deref();
-        // project_remote isn't on WorkspaceSnapshot today (see the
-        // workspace creation doc) — leave as None for v1. When we
-        // wire it in later, this is the only call site that needs
-        // updating.
         let project_remote: Option<&str> = None;
         let git_branch = ws.git_branch.as_deref();
-        // First-class project identity, stamped on the snapshot at
-        // create time (`set_workspace_project_root`). Local-only sync
-        // columns for now (cloud doesn't carry them yet); they let the
-        // overview group by project_uid and the pull-conflict guard
-        // match exactly.
         let project_uid = ws.project_uid.as_deref();
         let workspace_kind = ws.workspace_kind.as_deref();
 
-        // The workspace's git HEAD sha (read above, outside the lock) so
-        // Phase-4 divergence detection can compare across devices.
-        // Best-effort: None if git isn't installed, the workspace isn't a
-        // git repo, or it has no commits. From the worktree_path when set,
-        // else the cwd.
         let git_head_sha: Option<String> = heads.get(&wid).cloned().flatten();
         let git_head_sha_ref = git_head_sha.as_deref();
 
@@ -821,23 +643,11 @@ fn reconcile_inner(
             project_uid,
             workspace_kind,
         ) {
-            // UNIQUE(workspace_id) collision shouldn't happen given
-            // the index pass above — log and continue.
             eprintln!("[workspaces-sync] insert failed for {wid}: {error}");
         }
     }
 
-    // Soft-delete sync rows whose workspace_id is no longer in
-    // app_state. Rows with no workspace_id (pulled-only) are skipped
-    // by construction (the filter_map above excludes them).
-    //
-    // While an unreadable saved layout awaits recovery, a workspace missing
-    // from it is missing, not closed: deleting its row would remove it from
-    // every other device too. Nothing is inferred then; a workspace really
-    // closed has its row deleted by the close itself (`record_closed`).
     for wid in &closed {
-        // Retained layouts also suppress inferred deletion of these IDs.
-        // An explicit close still wins and its write can be retried.
         if let Err(error) = db.soft_delete_workspace_sync_by_workspace_id(wid) {
             eprintln!("[workspaces-sync] soft-delete failed for {wid}: {error}");
         }
@@ -845,8 +655,6 @@ fn reconcile_inner(
     if recovering {
         return Ok(());
     }
-    // Read membership again: a workspace adopted after the first read may
-    // have linked one of `sync_rows` since.
     let present_late = current_ids();
     for row in &sync_rows {
         if let Some(wid) = &row.workspace_id {
@@ -865,7 +673,6 @@ fn reconcile_inner(
     Ok(())
 }
 
-/// Foreground sync with a fixed token. Skip if another pass owns the lock.
 #[allow(dead_code)]
 pub async fn sync_workspaces(token: &str, db: &DatabaseStore) -> Result<(), String> {
     let Ok(linked) = SYNC_LOCK.try_lock() else {
@@ -921,12 +728,10 @@ mod tests {
             .unwrap();
         db.mark_workspace_sync_synced(row.id, Some("42")).unwrap();
 
-        // Confirm the synced state.
         let listed = db.list_workspaces_sync();
         assert!(!listed[0].dirty);
         assert_eq!(listed[0].server_id.as_deref(), Some("42"));
 
-        // Mutate.
         db.update_workspace_sync_by_workspace_id(
             "workspace-2",
             "after",
@@ -958,19 +763,15 @@ mod tests {
         db.soft_delete_workspace_sync_by_workspace_id("workspace-3")
             .unwrap();
 
-        // list() hides the tombstone, list_for_sync() shows it.
         assert_eq!(db.list_workspaces_sync().len(), 0);
         let all = db.list_workspaces_sync_for_sync();
         assert_eq!(all.len(), 1);
         assert!(all[0].deleted_at.is_some());
         assert!(all[0].dirty);
 
-        // Until the push acknowledges, dirty stays — purge is a no-op.
         db.purge_acknowledged_workspace_sync_deletes().unwrap();
         assert_eq!(db.list_workspaces_sync_for_sync().len(), 1);
 
-        // Mark synced (simulating the post-DELETE callback) then purge:
-        // the row is gone for good.
         db.mark_workspace_sync_synced(all[0].id, None).unwrap();
         db.purge_acknowledged_workspace_sync_deletes().unwrap();
         assert_eq!(db.list_workspaces_sync_for_sync().len(), 0);
@@ -989,14 +790,11 @@ mod tests {
         db.update_workspace_sync_by_workspace_id("ws-inflight", "renamed", None, None, None, Some("main"), None, None, None)
             .unwrap();
 
-        // The PATCH carrying the rename is in flight when the workspace is
-        // closed; then its success is acknowledged.
         let in_flight = db.list_dirty_workspaces_sync().pop().unwrap();
         db.soft_delete_workspace_sync_by_workspace_id("ws-inflight").unwrap();
         db.mark_workspace_sync_pushed(&in_flight).unwrap();
         assert!(db.list_dirty_workspaces_sync()[0].deleted_at.is_some());
 
-        // A PATCH 404 confirmed by the account list must also preserve this close.
         db.mark_workspace_sync_missing(&in_flight).unwrap();
 
         let delete = server
@@ -1061,8 +859,6 @@ mod tests {
                                 posted.notify_one();
                                 release_receipt.notified().await;
                             }
-                            // Overlapping callers can POST the same unlinked row.
-                            // Model a workspace API that returns its canonical ID.
                             Json(serde_json::json!({
                                 "workspace": server_workspace("srv-new", None)
                             }))
@@ -1316,7 +1112,6 @@ mod tests {
     #[serial]
     fn upsert_from_server_is_idempotent_and_clean() {
         let db = fresh_db();
-        // First call — inserts.
         db.upsert_workspace_sync_from_server(
             "200",
             "from-server",
@@ -1341,8 +1136,6 @@ mod tests {
         assert_eq!(listed[0].workspace_kind.as_deref(), Some("main"));
         assert!(!listed[0].dirty, "server-sourced rows must be clean");
 
-        // Second call — same server_id but a new updated_at and new
-        // title. Should UPDATE in place (no duplicate row).
         db.upsert_workspace_sync_from_server(
             "200",
             "renamed-server-side",
@@ -1373,9 +1166,6 @@ mod tests {
     #[serial]
     fn dedupe_collapses_cross_device_duplicate_siblings() {
         let db = fresh_db();
-        // The cross-device race: two cloud rows for ONE physical workspace,
-        // both un-adopted siblings, same host + project_uid + branch + kind,
-        // origin_uid null (it's local-only, absent on cloud-pulled rows).
         db.upsert_workspace_sync_from_server(
             "S1", "proj", Some("host-1"), Some("/srv/proj"), None,
             Some("main"), None, "t", "t", None, Some("puid-1"), Some("main"),
@@ -1390,12 +1180,10 @@ mod tests {
 
         super::dedupe_sibling_rows(&db);
 
-        // Exactly one survives — the lowest server_id (S1); S2 is tombstoned.
         let live = db.list_workspaces_sync();
         assert_eq!(live.len(), 1, "duplicate collapsed to one");
         assert_eq!(live[0].server_id.as_deref(), Some("S1"));
 
-        // An ADOPTED row sharing the same identity is NOT a dedup candidate.
         db.link_workspace_sync_to_local("S1", "ws-local").unwrap();
         db.upsert_workspace_sync_from_server(
             "S3", "proj", Some("host-1"), Some("/srv/proj"), None,
@@ -1403,7 +1191,6 @@ mod tests {
         )
         .unwrap();
         super::dedupe_sibling_rows(&db);
-        // S1 (adopted) + S3 (sibling) both remain — adopted rows are spared.
         assert_eq!(db.list_workspaces_sync().len(), 2);
     }
 
@@ -1411,8 +1198,6 @@ mod tests {
     #[serial]
     fn link_local_id_after_adoption() {
         let db = fresh_db();
-        // Server gave us a row without a local id (we discovered it
-        // via pull — another device created it).
         db.upsert_workspace_sync_from_server(
             "300",
             "discovered",
@@ -1431,7 +1216,6 @@ mod tests {
         let listed = db.list_workspaces_sync();
         assert!(listed[0].workspace_id.is_none());
 
-        // Adopt: stamp the local workspace id.
         db.link_workspace_sync_to_local("300", "workspace-42").unwrap();
         let listed = db.list_workspaces_sync();
         assert_eq!(listed[0].workspace_id.as_deref(), Some("workspace-42"));
@@ -1440,10 +1224,6 @@ mod tests {
     #[test]
     #[serial]
     fn unlink_reverts_adopted_row_to_remote_only() {
-        // Adoption-failure rollback: after linking a row to a local
-        // shell, if the pull fails we must REVERT the row to a sibling
-        // (workspace_id NULL) so reconcile doesn't tombstone it and the
-        // overview keeps offering "Pull to this device".
         let db = fresh_db();
         db.upsert_workspace_sync_from_server(
             "300",
@@ -1477,11 +1257,6 @@ mod tests {
     #[test]
     #[serial]
     fn find_by_host_and_origin_uid_excludes_soft_deleted() {
-        // Contract: the live-row lookup must not return a tombstone — a
-        // future production caller expecting "live" semantics would
-        // otherwise reintroduce the resurrection class of bug. The
-        // dedicated `find_remote_discovered_tombstone` is the only path
-        // that may see soft-deleted rows.
         let db = fresh_db();
         let row = db
             .insert_remote_discovered_workspace_sync(
@@ -1506,15 +1281,6 @@ mod tests {
             "the tombstone lookup still finds it (for undelete-on-reappear)"
         );
     }
-
-    // ── reconcile_from_snapshot regression guards ───────────────
-    //
-    // These exercise the full reconcile bridge, not just the DB
-    // mutations underneath. The motivating regression is the close
-    // path: when a workspace is closed locally, the `workspaces_sync`
-    // row MUST be soft-deleted in the same tick so the overview
-    // doesn't briefly render the closed workspace as "lives on
-    // another device" (see use-overview-items.ts step 2).
 
     fn make_ws(id: &str, title: &str) -> crate::state::WorkspaceSnapshot {
         use crate::state::*;
@@ -1626,10 +1392,6 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_skips_attach_in_place_workspaces() {
-        // An "open on host" workspace is a local VIEW onto a host workspace
-        // the inventory poller already publishes. Mirroring it here would
-        // create a duplicate cloud row that phantoms on every other device.
-        // The reconcile must skip it entirely (like Home).
         let db = fresh_db();
         let mut attach = make_ws("workspace-onhost", "remote-svc");
         attach.attach_only = true;
@@ -1647,10 +1409,6 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_threads_project_identity_from_snapshot() {
-        // A local workspace stamped with project_uid + workspace_kind
-        // (by `set_workspace_project_root` at create) must carry those
-        // onto its sync row, so the overview groups by project and the
-        // pull-conflict guard can match exactly.
         let db = fresh_db();
         let mut ws = make_ws("workspace-P", "passpage");
         ws.project_root = Some("/home/agent/projects/passpage".into());
@@ -1664,8 +1422,6 @@ mod tests {
         assert_eq!(row.project_uid.as_deref(), Some("uid-passpage"));
         assert_eq!(row.workspace_kind.as_deref(), Some("main"));
 
-        // Idempotent: an identical reconcile must not re-dirty the row
-        // (otherwise every tick would burn a cloud PATCH).
         db.mark_workspace_sync_synced(row.id, Some("cloud-1")).unwrap();
         let mut ws2 = make_ws("workspace-P", "passpage");
         ws2.project_root = Some("/home/agent/projects/passpage".into());
@@ -1682,16 +1438,11 @@ mod tests {
     #[serial]
     fn during_layout_recovery_only_workspaces_really_closed_are_deleted() {
         let db = fresh_db();
-        // Rows synced before the unreadable layout. One is missing from the
-        // fallback; the other is restored and then closed, before any
-        // background reconcile has run.
         for wid in ["ws-recovery-missing", "ws-recovery-closed"] {
             db.insert_workspace_sync(wid, "old", None, None, None, None, None, None, None).unwrap();
         }
         crate::state::TEST_RECOVERY_PENDING.with(|p| p.set(Some(true)));
 
-        // The close: an explicit record, then the reconcile the close path
-        // runs with the post-close snapshot.
         super::record_closed(&db, "ws-recovery-closed").unwrap();
         super::reconcile_from_snapshot(&db, &make_snapshot(Vec::new())).unwrap();
         crate::state::TEST_RECOVERY_PENDING.with(|p| p.set(None));
@@ -1711,21 +1462,16 @@ mod tests {
             db.list_workspaces_sync().iter().any(|r| r.workspace_id.as_deref() == Some("ws-close-stale"))
         };
 
-        // Closed before it ever had a row; then a reconcile from a snapshot
-        // taken before the close.
         super::record_closed(&db, "ws-close-stale").unwrap();
         super::reconcile_from_snapshot(&db, &stale).unwrap();
         assert!(!live(&db), "a stale snapshot does not re-add a closed workspace");
 
-        // A row that slipped in anyway (or whose deletion failed) is deleted
-        // on the next tick — also after a restart, from the persisted list.
         super::lock(&super::CLOSED_UNPERSISTED).clear();
         db.insert_workspace_sync("ws-close-stale", "closed", None, None, None, None, None, None, None)
             .unwrap();
         super::reconcile_from_snapshot(&db, &make_snapshot(Vec::new())).unwrap();
         assert!(!live(&db), "the close is retried");
 
-        // Once recovery is over the list is cleared.
         crate::state::TEST_RECOVERY_PENDING.with(|p| p.set(None));
         super::reconcile_from_snapshot(&db, &make_snapshot(Vec::new())).unwrap();
         assert!(db.ui_state_keys_with_prefix(super::CLOSED_DURING_RECOVERY).unwrap().is_empty());
@@ -1735,8 +1481,6 @@ mod tests {
     #[serial]
     fn a_reconcile_from_an_older_snapshot_never_undoes_a_newer_one() {
         let db = fresh_db();
-        // A newer pass published a workspace opened after the old pass took
-        // its snapshot; the old pass, delayed anywhere since, then runs.
         super::reconcile_from_snapshot(&db, &make_snapshot(vec![make_ws("ws-after-stale", "new")])).unwrap();
         let now: std::collections::HashSet<String> = ["ws-after-stale".to_string()].into();
         super::reconcile_inner(&db, &make_snapshot(Vec::new()), &|| now.clone()).unwrap();
@@ -1751,8 +1495,6 @@ mod tests {
     #[serial]
     fn a_reconcile_from_an_older_snapshot_never_republishes_a_closed_workspace() {
         let db = fresh_db();
-        // The old pass captured the workspace; it was closed before the pass
-        // wrote its first row; then the pass resumes.
         let before_close = make_snapshot(vec![make_ws("ws-closed-race", "closed")]);
         super::reconcile_inner(&db, &before_close, &|| std::collections::HashSet::new()).unwrap();
 
@@ -1768,8 +1510,6 @@ mod tests {
     #[serial]
     fn a_row_adopted_during_a_reconcile_is_not_deleted() {
         let db = fresh_db();
-        // The adoption links an existing row to a new workspace after the
-        // pass's first look at current state.
         let row = db
             .insert_workspace_sync("ws-adopted-midway", "adopted", None, None, None, None, None, None, None)
             .unwrap();
@@ -1799,7 +1539,6 @@ mod tests {
             db.insert_workspace_sync(wid, "copy", None, None, None, None, None, None, None).unwrap();
         }
         crate::state::TEST_RECOVERY_PENDING.with(|p| p.set(Some(true)));
-        // What closing a standalone copy now does after removing it.
         super::record_closed(&db, "ws-copy-closed").unwrap();
         super::reconcile_from_snapshot(&db, &make_snapshot(Vec::new())).unwrap();
         crate::state::TEST_RECOVERY_PENDING.with(|p| p.set(None));
@@ -1821,8 +1560,6 @@ mod tests {
         app.manage(AuthState::default());
         let db = app.state::<DatabaseStore>();
         save_token(&db, "token", "2099-01-01T00:00:00Z").unwrap();
-        // An already-synced copy, and an unrelated workspace missing from
-        // the fallback layout.
         for (wid, sid) in [("ws-pull-closed", "srv-pull-closed"), ("ws-pull-missing", "srv-pull-missing")] {
             let row = db.insert_workspace_sync(wid, "copy", None, None, None, None, None, None, None).unwrap();
             db.mark_workspace_sync_synced(row.id, Some(sid)).unwrap();
@@ -1831,8 +1568,6 @@ mod tests {
         super::record_closed(&db, "ws-pull-closed").unwrap();
         super::reconcile_from_snapshot(&db, &make_snapshot(Vec::new())).unwrap();
 
-        // The server still lists both as live. Only the explicit close should
-        // be sent back as a DELETE, then purged from the local sync table.
         let mut server = mockito::Server::new_async().await;
         let workspaces = ["srv-pull-closed", "srv-pull-missing"].map(|id| {
             serde_json::json!({
@@ -1879,10 +1614,8 @@ mod tests {
     fn a_close_whose_save_failed_is_saved_on_a_later_tick_and_survives_a_restart() {
         let db = fresh_db();
         crate::state::TEST_RECOVERY_PENDING.with(|p| p.set(Some(true)));
-        // The close's own save failed: it is held only in memory.
         super::lock(&super::CLOSED_UNPERSISTED).insert("ws-close-unsaved".to_string());
 
-        // A later tick saves it and forgets it from memory.
         super::reconcile_from_snapshot(&db, &make_snapshot(Vec::new())).unwrap();
         assert!(super::lock(&super::CLOSED_UNPERSISTED).is_empty());
         assert_eq!(
@@ -1890,8 +1623,6 @@ mod tests {
             [format!("{}ws-close-unsaved", super::CLOSED_DURING_RECOVERY)]
         );
 
-        // After a restart, a snapshot from before the close does not
-        // re-add it.
         super::reconcile_from_snapshot(&db, &make_snapshot(vec![make_ws("ws-close-unsaved", "x")])).unwrap();
         crate::state::TEST_RECOVERY_PENDING.with(|p| p.set(None));
         assert!(!db
@@ -1904,26 +1635,16 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_soft_deletes_row_when_workspace_closed() {
-        // The regression guard for the "closed workspace briefly appears
-        // as 'lives on another device'" bug. When a local workspace is
-        // closed, the close path now calls reconcile_from_snapshot
-        // immediately, which must soft-delete the orphan sync row so
-        // the overview no longer treats it as a sibling-device row.
         let db = fresh_db();
 
-        // First reconcile: workspace exists, row gets inserted.
         let with_ws =
             make_snapshot(vec![make_ws("workspace-doomed", "to-be-closed")]);
         super::reconcile_from_snapshot(&db, &with_ws).unwrap();
         assert_eq!(db.list_workspaces_sync().len(), 1);
 
-        // Simulate close: snapshot no longer contains the workspace.
         let empty = make_snapshot(Vec::new());
         super::reconcile_from_snapshot(&db, &empty).unwrap();
 
-        // The sync row must be soft-deleted: invisible to list(),
-        // visible (with deleted_at + dirty) to list_for_sync() so the
-        // next push can DELETE it on the server.
         assert_eq!(
             db.list_workspaces_sync().len(),
             0,
@@ -1939,10 +1660,6 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_preserves_pulled_only_rows() {
-        // Sibling-device rows arrive via pull and have `workspace_id IS
-        // NULL`. Reconcile must NEVER touch them — they have no
-        // app_state counterpart by design. Otherwise closing a local
-        // workspace could accidentally soft-delete a sibling row.
         let db = fresh_db();
         db.upsert_workspace_sync_from_server(
             "srv-99",
@@ -1969,14 +1686,6 @@ mod tests {
         assert!(after[0].workspace_id.is_none());
         assert_eq!(after[0].title, "from-sibling");
     }
-
-    // ── Host-inventory auto-publish helpers ─────────────────────
-    //
-    // These guard the contract that the inventory reconcile relies
-    // on: `(host_server_id, origin_uid)` is a stable identity that
-    // dedupes across repeated polls; the rest of the fields can
-    // change in place without losing the cloud `server_id` once it's
-    // been assigned by the first push.
 
     #[test]
     #[serial]
@@ -2010,8 +1719,6 @@ mod tests {
             "daemon-reported default_branch must round-trip through the sync row"
         );
 
-        // The lookup function returns this row when queried by
-        // (host, uid) and rejects mismatching pairs.
         let found = db.find_workspace_sync_by_host_and_origin_uid("host-1", "uuid-abc");
         assert!(found.is_some());
         assert_eq!(found.unwrap().id, row.id);
@@ -2030,11 +1737,6 @@ mod tests {
     #[test]
     #[serial]
     fn update_remote_discovered_keeps_server_id_and_marks_dirty() {
-        // The poll reconcile must update mutable fields in place
-        // without dropping the cloud `server_id` the first push
-        // assigned — otherwise other devices would see a brand-new
-        // workspace appear every poll cycle instead of seeing the
-        // existing one update.
         let db = fresh_db();
         let row = db
             .insert_remote_discovered_workspace_sync(
@@ -2050,7 +1752,6 @@ mod tests {
                 None,
             )
             .unwrap();
-        // Simulate the first push assigning a cloud server_id.
         db.mark_workspace_sync_synced(row.id, Some("9001")).unwrap();
         let after_push = db
             .find_workspace_sync_by_host_and_origin_uid("host-7", "uuid-zeta")
@@ -2107,9 +1808,6 @@ mod tests {
             .unwrap();
         db.insert_remote_discovered_workspace_sync("host-B", "uid-3", "b1", None, None, None, None, None, None, None)
             .unwrap();
-        // A local-on-this-device row with no origin_uid must not
-        // appear in the host scope, even if it carries the same
-        // host_server_id (e.g. a workspace pushed from this device).
         db.insert_workspace_sync(
             "workspace-local",
             "local-pushed",

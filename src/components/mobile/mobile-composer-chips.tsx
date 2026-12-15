@@ -3,9 +3,6 @@ import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
 
-/** The phone hides the desktop's status row under the composer, so the two
- *  facts worth a glance mid-conversation — what changed, and the PR — ride
- *  just above it as one-tap shortcuts into the matching tool. */
 export function MobileComposerChips({ workspaceId }: { workspaceId: string }) {
   const summary = useAppStore(
     useShallow((s) => {

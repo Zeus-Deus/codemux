@@ -1,10 +1,3 @@
-//! Restart journal for cross-provider delegation.
-//!
-//! Delegated tasks live in memory (`commands::delegation`); this table only
-//! remembers which tasks were still open, so the next launch can mark their
-//! cards Stopped instead of leaving them spinning forever. Deliberately no
-//! foreign keys: `collapse_duplicate_agent_chat_sessions` deletes session
-//! rows through the cascade, and a journal row must outlive that.
 use super::*;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
@@ -20,12 +13,10 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("Failed to create delegated task journal: {e}"))
 }
 
-/// One delegated task that had not finished when it was journaled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegatedOpenTask {
     pub child_thread_id: String,
     pub parent_thread_id: String,
-    /// Lowercase provider id (`"codex"`, `"claude"`, ...).
     pub provider: String,
     pub title: String,
     pub created_at_ms: i64,
@@ -65,8 +56,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Take every journaled task, oldest first, and empty the journal in the
-    /// same transaction so a crash mid-drain cannot report a task twice.
     pub fn drain_delegated_open_tasks(&self) -> Result<Vec<DelegatedOpenTask>, String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn
@@ -101,8 +90,6 @@ impl DatabaseStore {
         Ok(tasks)
     }
 
-    /// Whether the thread has an async question the user has not answered or
-    /// dismissed yet. A delegated child waiting on one is not finished.
     pub fn has_open_async_question(&self, thread_id: &str) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -153,7 +140,6 @@ mod tests {
 
     #[test]
     fn delegated_journal_survives_without_a_session_row() {
-        // No FK: the journal must not depend on the session row existing.
         let db = DatabaseStore::new_in_memory();
         db.insert_delegated_open_task(&task("orphan", "missing-parent", 1))
             .unwrap();

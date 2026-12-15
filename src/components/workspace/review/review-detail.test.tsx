@@ -5,8 +5,6 @@ import { render, screen, act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-// ── Mock Tauri commands ──
-
 const mockSubmitPrReview = vi.fn().mockResolvedValue(undefined);
 const mockMergePullRequest = vi.fn().mockResolvedValue(undefined);
 const mockSetPrReady = vi.fn().mockResolvedValue(undefined);
@@ -74,7 +72,6 @@ import { resolveProvider } from "@/lib/source-control";
 import { ALL_OPERATIONS } from "@/lib/provider-auth";
 import { _resetRateLimitGate, getPausedUntil } from "@/lib/pr-rate-limit";
 
-/** GitLab's declaration: everything but the verdict it does not have. */
 const GITLAB_OPERATIONS = { ...ALL_OPERATIONS, request_changes: false };
 import type { CheckInfo, PullRequestInfo } from "@/tauri/types";
 
@@ -170,14 +167,6 @@ function flush() {
   return act(() => new Promise((r) => setTimeout(r, 0)));
 }
 
-/**
- * Geometry-affecting classes on the primary slot.
- *
- * Binding rule 1 says these must not change between states — only
- * colour may. `text-[#…]` is a colour and is filtered out; arbitrary and
- * named UI sizes (`text-[0.75rem]`, `text-label`) are font sizes and
- * therefore geometry, so they stay.
- */
 function primaryGeometry(): string {
   const el = screen.getByTestId("review-primary-action");
   return Array.from(el.classList)
@@ -190,7 +179,6 @@ function primaryGeometry(): string {
     .join(" ");
 }
 
-/** One open thread, carrying the REST id a GitHub reply is addressed to. */
 function threadFixture() {
   return [
     {
@@ -217,8 +205,6 @@ beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
   _resetRateLimitGate();
-  // No threads by default: a test that is not about threads should not
-  // have a second copy of the conversation on screen.
   mockGetPrReviewThreads.mockResolvedValue([]);
   _resetPrDrafts();
   _resetHeadOidTracking();
@@ -272,8 +258,6 @@ describe("phone reviews", () => {
   });
 });
 
-// ── 1. Action bar state machine ──
-
 describe("action bar state machine", () => {
   it("gives a reviewer the verdict controls, not a merge button", async () => {
     renderDetail({ pr: makePr({ author: "someone-else" }) });
@@ -311,11 +295,9 @@ describe("action bar state machine", () => {
       "data-bar-state",
       "author-blocked",
     );
-    // Not "Merge unavailable" — the reason, in words, beside the button.
     const sentence = screen.getByTestId("bar-sentence");
     expect(sentence).toHaveTextContent("Conflicts with main");
     expect(screen.getByTestId("review-primary-action")).toHaveTextContent("Merge");
-    // Merge's description points at the sentence that explains it.
     expect(sentence.id).not.toBe("");
     expect(screen.getByTestId("review-primary-action")).toHaveAttribute(
       "aria-describedby",
@@ -345,9 +327,6 @@ describe("action bar state machine", () => {
   });
 
   it("keeps the primary slot the same size and position across states", async () => {
-    // Binding rule 1: a state change repaints the primary; it never
-    // moves or resizes it. If Merge lands where Approve was, someone
-    // merges by accident.
     const { unmount } = renderDetail();
     await flush();
     const green = primaryGeometry();
@@ -369,8 +348,6 @@ describe("action bar state machine", () => {
     expect(green).not.toBe("");
   });
 });
-
-// ── 2. Verdict submit ──
 
 describe("submitting a verdict", () => {
   it("sends the typed text with the chosen verdict", async () => {
@@ -401,10 +378,8 @@ describe("submitting a verdict", () => {
     expect(notice).toHaveAttribute("data-drift-kind", "submit-failed");
     expect(notice).toHaveTextContent("host unreachable");
     expect(notice).toHaveTextContent("your notes are still here");
-    // The text is never the casualty.
     expect(screen.getByTestId("review-composer")).toHaveValue("Needs a test");
 
-    // Retry resubmits the same verdict and the same text.
     mockSubmitPrReview.mockResolvedValueOnce(undefined);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
@@ -418,8 +393,6 @@ describe("submitting a verdict", () => {
   });
 });
 
-// ── 3. Merge sheet ──
-
 describe("merge sheet", () => {
   it("prefills the commit title, follows the strategy, and merges", async () => {
     const user = userEvent.setup();
@@ -431,11 +404,8 @@ describe("merge sheet", () => {
     const titleField = await screen.findByTestId("merge-commit-title");
     expect(titleField).toHaveValue("feat: keep unsent drafts in the sidebar (#172)");
     expect(screen.getByTestId("merge-confirm")).toHaveTextContent("Squash and merge");
-    // A green merge's sheet carries no warning.
     expect(screen.queryByTestId("merge-blocked-reason")).not.toBeInTheDocument();
 
-    // Switching strategy rewrites the confirm label — the button says
-    // what it will do.
     await user.click(screen.getByTestId("merge-strategy-rebase"));
     expect(screen.getByTestId("merge-confirm")).toHaveTextContent("Rebase and merge");
 
@@ -491,7 +461,6 @@ describe("merge sheet", () => {
     await waitFor(() => {
       expect(screen.getByTestId("merge-confirm")).toHaveTextContent("Merging");
     });
-    // The bar's own primary keeps its geometry throughout.
     expect(primaryGeometry()).toBe(before);
 
     await act(async () => {
@@ -613,8 +582,6 @@ describe("state changes", () => {
   });
 });
 
-// ── 4. Drift notices ──
-
 describe("drift notices", () => {
   it("turns the panel into a record when the PR is merged elsewhere", async () => {
     const { rerender } = renderDetail();
@@ -624,7 +591,6 @@ describe("drift notices", () => {
       "author-green",
     );
 
-    // A poll lands with the PR merged by someone else.
     rerender({
       pr: makePr({
         state: "MERGED",
@@ -638,7 +604,6 @@ describe("drift notices", () => {
     expect(notice).toHaveAttribute("data-drift-kind", "merged");
     expect(notice).toHaveTextContent("Merged by juliusm");
     expect(screen.getByRole("button", { name: "Switch to main" })).toBeInTheDocument();
-    // A record, not a form.
     expect(screen.getByTestId("review-action-bar")).toHaveAttribute(
       "data-bar-state",
       "record",
@@ -656,7 +621,6 @@ describe("drift notices", () => {
     expect(notice).toHaveTextContent("Showing data from 4m ago");
     expect(screen.getByRole("button", { name: "Retry now" })).toBeInTheDocument();
 
-    // Binding rule 2: the content being read is still there.
     expect(
       screen.getByText("feat: keep unsent drafts in the sidebar"),
     ).toBeInTheDocument();
@@ -708,7 +672,6 @@ describe("drift notices", () => {
 
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
-    // A click here would be dropped, so the buttons must not look live.
     const ready = screen.getByTestId("review-primary-action");
     expect(ready).toBeDisabled();
     expect(ready).toHaveTextContent("Ready for review");
@@ -732,7 +695,6 @@ describe("drift notices", () => {
 
     await user.click(screen.getByTestId("review-primary-action"));
 
-    // track() would drop this click, so Pull must not look live.
     const pull = screen.getByRole("button", { name: "Pull" });
     expect(pull).toBeDisabled();
     expect(pull).toHaveTextContent("Pull");
@@ -745,7 +707,6 @@ describe("drift notices", () => {
   });
 
   it("shows only the most severe notice", async () => {
-    // Merged outranks a stale poll and a moved remote.
     renderDetail({
       pr: makePr({ state: "MERGED", merged_by: "juliusm" }),
       staleAgeMs: 60_000,
@@ -761,8 +722,6 @@ describe("drift notices", () => {
   });
 });
 
-// ── 5. Description edit ──
-
 describe("description editing", () => {
   it("survives a refetch and saves through update_pull_request", async () => {
     const user = userEvent.setup();
@@ -774,11 +733,9 @@ describe("description editing", () => {
     await user.clear(editor);
     await user.type(editor, "Rewritten body");
 
-    // A 2.5s poll lands with a fresh PR object while you are typing.
     rerender({ pr: makePr({ updated_at: new Date().toISOString() }) });
     await flush();
 
-    // Binding rule 4: nothing typed is discarded.
     expect(screen.getByTestId("description-editor")).toHaveValue("Rewritten body");
 
     await user.click(screen.getByTestId("description-save"));
@@ -794,12 +751,9 @@ describe("description editing", () => {
 
 });
 
-// ── Description fold ──
-
 describe("description fold", () => {
   const LONG = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n");
 
-  /** The clip is the thing that hides text; the control is the way back. */
   const clipped = () =>
     screen.getByTestId("review-description").querySelector(".max-h-40.overflow-hidden");
 
@@ -811,14 +765,11 @@ describe("description fold", () => {
     expect(clipped()).not.toBeNull();
     expect(screen.getByTestId("description-fold")).toBeInTheDocument();
 
-    // Open and re-fold, so "folded" is what this PR remembers.
     await user.click(screen.getByTestId("description-fold"));
     expect(clipped()).toBeNull();
     await user.click(screen.getByTestId("description-fold"));
     expect(clipped()).not.toBeNull();
 
-    // The body is edited down to a few lines. The remembered fold no
-    // longer applies: nothing may stay clipped with no control beside it.
     rerender({
       pr: makePr({ body: "Short enough to read in one go." }),
     });
@@ -828,8 +779,6 @@ describe("description fold", () => {
     expect(clipped()).toBeNull();
   });
 });
-
-// ── Reviewers line ──
 
 describe("reviewers line", () => {
   it("turns absence into an action", async () => {
@@ -859,8 +808,6 @@ describe("reviewers line", () => {
   });
 });
 
-// ── Checks ──
-
 describe("checks", () => {
   it("shows rows only for checks that need reading", async () => {
     renderDetail({
@@ -870,13 +817,10 @@ describe("checks", () => {
 
     expect(screen.getByText("2 of 3 passed")).toBeInTheDocument();
     expect(screen.getByTestId("check-row-rust")).toBeInTheDocument();
-    // Green checks are the ones you don't have to read.
     expect(screen.queryByTestId("check-row-build")).not.toBeInTheDocument();
   });
 
 });
-
-// ── GitLab capability ──
 
 describe("gitlab", () => {
   it("does not draw a request-changes verdict GitLab cannot record", async () => {
@@ -891,8 +835,6 @@ describe("gitlab", () => {
     expect(screen.queryByTestId("verdict-request-changes")).not.toBeInTheDocument();
   });
 });
-
-// ── Agent handoffs ──
 
 describe("agent handoffs", () => {
   const FAILING = check("web-checks (windows-latest)", "fail");
@@ -919,7 +861,6 @@ describe("agent handoffs", () => {
     expect(arg.pr.head_branch).toBe("agent/investigate-draft-mode");
     expect(arg.projectRoot).toBe("/repo");
     expect(arg.cli).toBe("gh");
-    // Checked out here ⇒ the thread opens in this workspace, no worktree.
     expect(arg.currentWorkspaceId).toBe("ws-1");
   });
 
@@ -972,7 +913,6 @@ describe("agent handoffs", () => {
 
     const button = screen.getByTestId("resolve-conflicts-with-agent");
     expect(button).toBeInTheDocument();
-    // Rule 1: the primary slot still belongs to Merge.
     expect(screen.getByTestId("review-primary-action")).toHaveTextContent("Merge");
     expect(
       button.compareDocumentPosition(screen.getByTestId("review-primary-action")) &
@@ -1008,10 +948,6 @@ describe("agent handoffs", () => {
   });
 });
 
-/**
- * The same component, given a project path and a number instead of a
- * workspace — which is all the Pull Requests page has.
- */
 describe("without a workspace (the Pull Requests page)", () => {
   const pageProps = {
     workspaceId: null,
@@ -1025,9 +961,7 @@ describe("without a workspace (the Pull Requests page)", () => {
 
     expect(screen.getByTestId("review-detail")).toBeInTheDocument();
     expect(screen.getByTestId("review-header")).toHaveTextContent("#285");
-    // The action bar still works without a workspace.
     expect(screen.getByTestId("review-primary-action")).toBeInTheDocument();
-    // Nothing here is standing in the branch, so the panel's tag is gone.
     expect(screen.queryByTestId("checked-out-here")).toBeNull();
 
     const checkout = screen.getByTestId("detail-checkout");
@@ -1058,8 +992,6 @@ describe("without a workspace (the Pull Requests page)", () => {
     expect(screen.getByTestId("checked-out-here")).toBeInTheDocument();
   });
 });
-
-// ── Review threads ──
 
 describe("review threads", () => {
   beforeEach(() => {
@@ -1110,12 +1042,6 @@ describe("review threads", () => {
     );
   });
 
-  /**
-   * The whole point of the declaration: a host that serves threads but
-   * has not declared the two writes gets a thread list you can read and
-   * not one control that would answer a click with an apology. A merged
-   * pull request is a record; there is nothing to answer.
-   */
   it.each([
     ["the writes are undeclared", { operations: { ...ALL_OPERATIONS, thread_reply: false, thread_resolve: false } }],
     ["the pull request is merged", { pr: makePr({ state: "MERGED", merged_by: "juliusm" }) }],
@@ -1128,7 +1054,6 @@ describe("review threads", () => {
     expect(screen.queryByTestId("thread-resolve-PRRT_1")).not.toBeInTheDocument();
   });
 
-  /** The flat list and the thread must not both draw the same comment. */
   it("renders a comment carried by a thread exactly once", async () => {
     renderDetail({
       inlineComments: [
@@ -1159,7 +1084,6 @@ describe("review threads", () => {
         screen.getAllByText(/Worth a comment on why this survives a reload/),
       ).toHaveLength(1),
     );
-    // The verdict summary is a different resource and stays.
     expect(
       screen.getByText(/Left two notes on the draft store/),
     ).toBeInTheDocument();

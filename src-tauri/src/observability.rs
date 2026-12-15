@@ -32,27 +32,8 @@ pub struct MetricsSnapshot {
 pub struct FeatureFlags {
     pub unstable_browser_automation: bool,
     pub unstable_indexing: bool,
-    /// Gates the agent-chat pane kind, its Tauri command surface, and
-    /// the runtime provider registry.
-    ///
-    /// Defaults to `true` — the Agent Chat GUI is the default
-    /// interface (promoted out of Beta). When `false` (Settings →
-    /// Interface toggle) the chat pane is not selectable in the UI,
-    /// lifecycle commands return `FeatureDisabled`, and the provider
-    /// registry is not initialised at startup — the classic
-    /// terminal-first (CLI) interface renders instead.
     #[serde(default = "default_true")]
     pub enable_agent_chat: bool,
-    /// Gates the lazy-workspace-creation path: sidebar-plus and
-    /// boot-into-Home open a client-side chat draft instead of
-    /// eagerly materialising a workspace. The draft is promoted to a
-    /// real workspace on first message send.
-    ///
-    /// Defaults to `true`, paired with [`enable_agent_chat`] — the
-    /// two always move together through `set_agent_chat_enabled`
-    /// (every production read site pairs them with `&&`).
-    ///
-    /// [`enable_agent_chat`]: FeatureFlags::enable_agent_chat
     #[serde(default = "default_true")]
     pub enable_lazy_workspace_creation: bool,
 }
@@ -69,22 +50,6 @@ pub struct ObservabilitySnapshot {
     pub metrics: MetricsSnapshot,
     #[serde(default = "default_feature_flags")]
     pub feature_flags: FeatureFlags,
-    /// One-time migration marker for the Agent Chat GUI promotion
-    /// (Beta → default-on). Because the whole snapshot is re-saved on
-    /// every log/metric mutation, every pre-promotion install has an
-    /// explicit `enable_agent_chat: false` on disk (the old default) —
-    /// indistinguishable from a deliberate opt-out. On the first load
-    /// where no marker is found, both agent-chat flags are forced on
-    /// and the marker is stamped; from then on the Settings → Interface
-    /// toggle is fully respected.
-    ///
-    /// Read-only back-compat surface: the authoritative marker is the
-    /// standalone `agent_chat_promoted` sentinel file next to this
-    /// snapshot (see `promote_agent_chat_default`), because an older
-    /// binary re-serializes the snapshot without this field and would
-    /// otherwise erase it on a downgrade → upgrade round trip. This
-    /// field is still honoured on read for installs promoted before
-    /// the sentinel existed.
     #[serde(default)]
     pub agent_chat_promoted: bool,
 }
@@ -143,20 +108,10 @@ impl ObservabilityStore {
         let _ = save_snapshot(&snapshot);
     }
 
-    /// Read the current feature-flag snapshot.
-    ///
-    /// Callers that only need one flag should use the explicit
-    /// accessor (e.g. [`agent_chat_enabled`](Self::agent_chat_enabled))
-    /// so the call site documents which flag it depends on.
     pub fn feature_flags(&self) -> FeatureFlags {
         self.inner.lock().unwrap().feature_flags.clone()
     }
 
-    /// Whether the agent-chat pane and provider registry are enabled.
-    ///
-    /// This is a plain boolean read, cheap to call from command
-    /// entry-points. The gate defaults to `false`; see
-    /// [`FeatureFlags::enable_agent_chat`] for how to flip it.
     pub fn agent_chat_enabled(&self) -> bool {
         self.inner.lock().unwrap().feature_flags.enable_agent_chat
     }
@@ -176,10 +131,6 @@ pub fn load_observability_store() -> ObservabilityStore {
     }
 }
 
-/// Outcome of trying to read a snapshot file, distinguishing "file is
-/// absent" (safe to look elsewhere) from "file exists but is broken"
-/// (fall back to defaults loudly — do NOT resurrect state from another
-/// location, which could silently flip feature flags).
 enum ReadOutcome {
     Loaded(Box<ObservabilitySnapshot>),
     Missing,
@@ -191,8 +142,6 @@ fn read_snapshot(path: &Path) -> ReadOutcome {
         Ok(contents) => match serde_json::from_str::<ObservabilitySnapshot>(&contents) {
             Ok(snapshot) => ReadOutcome::Loaded(Box::new(snapshot)),
             Err(error) => {
-                // Don't swallow: partial/corrupt JSON silently defaulting to
-                // `enable_agent_chat: false` cost us hours. Log and continue.
                 eprintln!(
                     "[codemux::observability] Failed to parse {}: {error}. Falling back to defaults.",
                     path.display()
@@ -211,15 +160,6 @@ fn read_snapshot(path: &Path) -> ReadOutcome {
     }
 }
 
-/// Load the snapshot from the per-build `path`; when it doesn't exist
-/// yet, fall back to the legacy machine-shared location and copy it
-/// forward once.
-///
-/// The copy (rather than a move) keeps the legacy file intact so an
-/// older installed release that still reads `~/.codemux/` keeps
-/// working after a downgrade. After migration each build owns its own
-/// file, so they diverge from that point on — which is the fix for
-/// the shared-flags bug (see [`snapshot_path`]).
 fn load_or_migrate_snapshot(path: &Path, legacy_path: &Path) -> ObservabilitySnapshot {
     let mut snapshot = match read_snapshot(path) {
         ReadOutcome::Loaded(snapshot) => *snapshot,
@@ -227,8 +167,6 @@ fn load_or_migrate_snapshot(path: &Path, legacy_path: &Path) -> ObservabilitySna
         ReadOutcome::Missing => match read_snapshot(legacy_path) {
             ReadOutcome::Loaded(snapshot) => {
                 if let Err(error) = save_snapshot_to(path, &snapshot) {
-                    // Non-fatal: the next mutation re-attempts the write via
-                    // `save_snapshot`. Until then we serve the legacy state.
                     eprintln!(
                         "[codemux::observability] Failed to migrate legacy snapshot {} -> {}: {error}",
                         legacy_path.display(),
@@ -268,10 +206,6 @@ fn load_or_migrate_snapshot(path: &Path, legacy_path: &Path) -> ObservabilitySna
 fn promote_agent_chat_default(snapshot: &mut ObservabilitySnapshot, path: &Path) {
     let marker_path = promotion_marker_path(path);
     let marker_file_present = marker_path.exists();
-    // Either marker counts: the sentinel file (written from here on)
-    // or the legacy snapshot field (installs promoted before the
-    // sentinel existed, and fresh installs, whose `default_snapshot`
-    // is already the promoted state).
     let already_promoted = marker_file_present || snapshot.agent_chat_promoted;
 
     if !already_promoted {
@@ -281,21 +215,13 @@ fn promote_agent_chat_default(snapshot: &mut ObservabilitySnapshot, path: &Path)
     snapshot.agent_chat_promoted = true;
 
     if !marker_file_present {
-        // Written on every path, including the "already promoted via
-        // the snapshot field" and fresh-install ones — that is what
-        // makes a later downgrade → upgrade cycle safe. Cheap: one
-        // tiny write, once per install.
         if let Err(error) = write_promotion_marker(&marker_path) {
-            // Non-fatal: without the sentinel we simply fall back to
-            // the snapshot field, i.e. today's behavior.
             eprintln!("[codemux::observability] {error}");
         }
     }
 
     if !already_promoted {
         if let Err(error) = save_snapshot_to(path, snapshot) {
-            // Non-fatal: the promotion re-applies on every boot until a
-            // save sticks, and any snapshot mutation persists it too.
             eprintln!(
                 "[codemux::observability] Failed to persist agent-chat promotion to {}: {error}",
                 path.display()
@@ -304,11 +230,6 @@ fn promote_agent_chat_default(snapshot: &mut ObservabilitySnapshot, path: &Path)
     }
 }
 
-/// Sentinel file recording that the one-time Agent Chat GUI promotion
-/// has already been applied — `<data root>/agent_chat_promoted`,
-/// alongside `observability.json`. A standalone file (rather than only
-/// a snapshot key) because older binaries rewrite the snapshot without
-/// keys they don't know about, but never delete unrelated files.
 fn promotion_marker_path(snapshot_path: &Path) -> PathBuf {
     snapshot_path
         .parent()
@@ -344,19 +265,9 @@ fn default_snapshot() -> ObservabilitySnapshot {
         feature_flags: FeatureFlags {
             unstable_browser_automation: true,
             unstable_indexing: true,
-            // The Agent Chat GUI is the default interface (promoted out
-            // of Beta). The `Settings → Interface` toggle flips both
-            // flags atomically back to the classic CLI view — they're
-            // paired in every production read site, so the user-facing
-            // decision is one switch. Existing installs are upgraded
-            // once via `promote_agent_chat_default`; an opt-out made
-            // after that is respected (the persisted file wins over
-            // these literals).
             enable_agent_chat: true,
             enable_lazy_workspace_creation: true,
         },
-        // Fresh installs never need the one-time promotion — the flag
-        // literals above are already the promoted state.
         agent_chat_promoted: true,
     }
 }
@@ -405,18 +316,12 @@ fn snapshot_path() -> PathBuf {
     data_root().join("observability.json")
 }
 
-/// Mirrors `settings_sync::cache_dir()` — the canonical per-build
-/// local-state root.
 fn data_root() -> PathBuf {
     let data_dir = dirs::data_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".local/share"));
     data_dir.join(crate::APP_DIR_NAME)
 }
 
-/// Pre-migration location, shared by every build on the machine.
-/// Read-only from here on: consulted once when the per-build file
-/// doesn't exist yet, never written to. Left in place so older
-/// installed versions that still read it keep working.
 fn legacy_snapshot_path() -> PathBuf {
     let root = dirs::home_dir()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
@@ -485,12 +390,6 @@ mod tests {
         );
     }
 
-    /// First launch after the path change: the per-build file doesn't
-    /// exist, but the legacy machine-shared one does. The legacy state
-    /// must be adopted (users who opted into the Beta keep it) and
-    /// copied into the per-build location so subsequent flips no
-    /// longer touch shared state. The legacy file itself stays intact
-    /// for older installed versions.
     #[test]
     fn load_migrates_legacy_snapshot_once() {
         let tmp = tempfile::tempdir().expect("create tempdir");
@@ -529,8 +428,6 @@ mod tests {
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         fs::write(&legacy, serde_json::to_string_pretty(&legacy_snapshot).unwrap()).unwrap();
 
-        // Per-build state: user explicitly opted out of the GUI after
-        // the promotion already ran (marker stamped).
         let mut new_snapshot = default_snapshot();
         new_snapshot.feature_flags.enable_agent_chat = false;
         new_snapshot.feature_flags.enable_lazy_workspace_creation = false;
@@ -545,8 +442,6 @@ mod tests {
         );
     }
 
-    /// Fresh machine: neither file exists. Defaults apply and nothing
-    /// is written until the first real mutation.
     #[test]
     fn load_defaults_when_no_snapshot_exists() {
         let tmp = tempfile::tempdir().expect("create tempdir");
@@ -647,8 +542,6 @@ mod tests {
         let legacy = tmp.path().join(".codemux").join("observability.json");
         let new = tmp.path().join("data").join("observability.json");
 
-        // Hand-write a pre-promotion file: flags explicitly false, no
-        // marker key at all (serde default = false).
         let mut old = default_snapshot();
         old.feature_flags.enable_agent_chat = false;
         old.feature_flags.enable_lazy_workspace_creation = false;
@@ -660,22 +553,17 @@ mod tests {
         assert!(loaded.feature_flags.enable_lazy_workspace_creation);
         assert!(loaded.agent_chat_promoted, "promotion must stamp the marker");
 
-        // The upgraded state must be persisted so the next boot
-        // doesn't depend on re-running the migration.
         let persisted: ObservabilitySnapshot =
             serde_json::from_str(&fs::read_to_string(&new).unwrap()).unwrap();
         assert!(persisted.feature_flags.enable_agent_chat);
         assert!(persisted.agent_chat_promoted);
 
-        // …and the downgrade-proof sentinel is written alongside it.
         assert!(
             promotion_marker_path(&new).exists(),
             "promotion must drop the standalone sentinel file"
         );
     }
 
-    /// After the promotion has run, a user's explicit opt-out (flags
-    /// false, marker true) is respected on every subsequent load.
     #[test]
     fn promotion_respects_post_promotion_opt_out() {
         let tmp = tempfile::tempdir().expect("create tempdir");
@@ -696,8 +584,6 @@ mod tests {
             "an opt-out made after the promotion must never be overridden"
         );
         assert!(!loaded.feature_flags.enable_lazy_workspace_creation);
-        // Reading a legacy field-only marker must upgrade it to the
-        // sentinel file, otherwise the next downgrade erases it.
         assert!(
             promotion_marker_path(&new).exists(),
             "a field-only marker must be mirrored into the sentinel file"
@@ -717,12 +603,9 @@ mod tests {
         let legacy = tmp.path().join(".codemux").join("observability.json");
         let new = tmp.path().join("data").join("observability.json");
 
-        // User opted out on a current binary…
         let mut opted_out = default_snapshot();
         opted_out.feature_flags.enable_agent_chat = false;
         opted_out.feature_flags.enable_lazy_workspace_creation = false;
-        // …then downgraded: the old binary rewrote the file, dropping
-        // the marker field but leaving the sentinel alone.
         write_snapshot_without_marker_field(&new, &opted_out);
         write_promotion_marker(&promotion_marker_path(&new)).expect("write sentinel");
 
@@ -736,9 +619,6 @@ mod tests {
         assert!(loaded.agent_chat_promoted, "the sentinel re-stamps the in-memory marker");
     }
 
-    /// Without the sentinel the same file *is* a genuine pre-promotion
-    /// install and must be upgraded — pins that the previous test
-    /// passes because of the sentinel, not because of the flags.
     #[test]
     fn marker_field_erasure_without_sentinel_still_promotes() {
         let tmp = tempfile::tempdir().expect("create tempdir");
@@ -755,10 +635,6 @@ mod tests {
         assert!(loaded.feature_flags.enable_agent_chat);
     }
 
-    /// Fresh install: nothing to migrate, but the sentinel is still
-    /// stamped so a later opt-out can't be undone by a downgrade →
-    /// upgrade cycle. The snapshot itself stays unwritten until a real
-    /// mutation.
     #[test]
     fn fresh_install_stamps_the_sentinel_without_writing_a_snapshot() {
         let tmp = tempfile::tempdir().expect("create tempdir");
@@ -789,8 +665,6 @@ mod tests {
         assert!(starting.enable_agent_chat, "default is on (GUI is the default interface)");
         assert!(starting.enable_lazy_workspace_creation, "default is on");
 
-        // Mirror what `commands::set_agent_chat_enabled(enabled=false)`
-        // does — the Settings → Interface opt-out back to CLI.
         let mut next = store.feature_flags();
         next.enable_agent_chat = false;
         next.enable_lazy_workspace_creation = false;
@@ -800,7 +674,6 @@ mod tests {
         assert!(!after_off.enable_agent_chat);
         assert!(!after_off.enable_lazy_workspace_creation);
 
-        // And the symmetric on flip.
         let mut next = store.feature_flags();
         next.enable_agent_chat = true;
         next.enable_lazy_workspace_creation = true;
@@ -810,7 +683,6 @@ mod tests {
         assert!(after_on.enable_agent_chat);
         assert!(after_on.enable_lazy_workspace_creation);
 
-        // Other flags untouched by the toggle.
         assert!(after_on.unstable_browser_automation);
         assert!(after_on.unstable_indexing);
     }

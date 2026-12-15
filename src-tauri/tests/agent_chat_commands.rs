@@ -45,8 +45,6 @@ use tauri::Manager;
 
 use crate::mock_agent_provider::{MockAgentProvider, MockCall};
 
-// ── Helpers ──
-
 fn test_observability(enable_agent_chat: bool) -> ObservabilityStore {
     let store = ObservabilityStore::default();
     let mut flags = store.feature_flags();
@@ -79,16 +77,12 @@ fn start_input(thread_id: &str) -> StartSessionInput {
     }
 }
 
-// ── Feature flag gate ──
-
 #[test]
 fn feature_flag_gates_agent_chat() {
     let err = feature_flag_on(&test_observability(false)).expect_err("flag off should reject");
     assert_eq!(err, FEATURE_DISABLED_ERROR);
     feature_flag_on(&test_observability(true)).expect("flag on should accept");
 }
-
-// ── Pane lifecycle ──
 
 #[test]
 fn chat_pane_create_and_close() {
@@ -113,16 +107,12 @@ fn chat_pane_create_and_close() {
         "error should mention the missing workspace id, got: {err}"
     );
 
-    // The Tauri command wrapper swallows the second close's unknown-pane
-    // error (`let _ = ...`) so double-close is a no-op for the UI.
     store.close_pane(&pane_id.0).expect("first close");
     assert!(
         store.close_pane(&pane_id.0).is_err(),
         "second close on the same pane should error at the store level"
     );
 }
-
-// ── Provider registry routing ──
 
 #[tokio::test]
 async fn registry_routes_sessions_to_the_selected_provider() {
@@ -218,10 +208,6 @@ async fn response_on_dead_nonresumable_session_persists_terminal_stale_event() {
     }
 }
 
-// ── Event bridge ──
-
-/// Routing key for the per-thread channels: a thread-scoped runtime
-/// warning must go to its thread, a threadless one to the global bus.
 #[test]
 fn thread_id_for_event_extracts_bound_threads() {
     let delta = ProviderRuntimeEvent::ContentDelta {
@@ -250,11 +236,6 @@ fn thread_id_for_event_extracts_bound_threads() {
     );
 }
 
-/// Build a MockRuntime app with the managed state `forward_event`
-/// touches: an in-memory DatabaseStore (transcript persistence), the
-/// per-thread channel registry (issue #75 routing), and the
-/// AppStateStore (chat sessions publish their lifecycle into
-/// `pane_statuses` so the sidebar shows working/needs-input/review).
 fn mock_app_with_chat_state() -> tauri::App<tauri::test::MockRuntime> {
     let app = tauri::test::mock_app();
     app.manage(DatabaseStore::new_in_memory());
@@ -392,8 +373,6 @@ async fn usage_resume_manual_dispatch_failure_reports_why_after_disarm() {
     .await
     .unwrap_err();
 
-    // The schedule was cleared before the dispatch, and clients learn why
-    // nothing will happen next instead of being left on "cancelled".
     assert!(db.get_agent_chat_usage_resume(thread).is_none());
     assert_eq!(
         usage_resume_cancel_reasons(&captured),
@@ -466,8 +445,6 @@ async fn usage_resume_manual_dispatch_failure_keeps_a_newer_limit() {
     let (result, reset) = tokio::join!(resume, newer_limit);
     result.unwrap_err();
 
-    // The limit reported mid-dispatch stays armed, and no failure report
-    // follows it to overwrite that schedule on any client.
     let row = db
         .get_agent_chat_usage_resume(thread)
         .expect("newer limit remains armed");
@@ -576,8 +553,6 @@ fn event_bridge_persists_exact_grok_usage_once_per_turn() {
     forward_event(&handle, usage());
     assert!(db.usage_rows_since(0).unwrap().is_empty());
     forward_event(&handle, completed());
-    // Replaying the same terminal pair upserts `thread + turn`; it does not
-    // charge the same provider turn twice.
     forward_event(&handle, usage());
     forward_event(&handle, completed());
 
@@ -593,9 +568,6 @@ fn event_bridge_persists_exact_grok_usage_once_per_turn() {
     assert_eq!(row.cost_source.as_deref(), Some("provider"));
 }
 
-/// Real `tauri::ipc::Channel` whose handler decodes and captures every
-/// payload, mirroring what the frontend's `useAgentChatEvents` channel
-/// receives.
 fn capture_channel() -> (
     Channel<AgentChatEventPayload>,
     Arc<std::sync::Mutex<Vec<AgentChatEventPayload>>>,
@@ -624,12 +596,9 @@ fn text_delta(thread: &str, text: &str) -> ProviderRuntimeEvent {
 
 #[tokio::test]
 async fn event_bridge_routes_thread_events_to_attached_channel() {
-    // Thread-scoped events must arrive over the per-thread Channel —
-    // and must NOT be broadcast on the global agent_chat_event bus.
     let app = mock_app_with_chat_state();
     let handle = app.handle().clone();
 
-    // Bus spy: any thread-scoped event landing here is a regression.
     let bus_hits = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let bus_hits_clone = bus_hits.clone();
     handle.listen(AGENT_CHAT_EVENT, move |event| {
@@ -653,8 +622,6 @@ async fn event_bridge_routes_thread_events_to_attached_channel() {
     };
     forward_event(&handle, event);
 
-    // Channel delivery is synchronous in the mock runtime (the closure
-    // runs inline inside send), so the capture is observable now.
     let received = captured.lock().unwrap();
     assert_eq!(received.len(), 1, "exactly one event over the channel");
     assert_eq!(received[0].thread_id.0, "thread-bridge");
@@ -666,7 +633,6 @@ async fn event_bridge_routes_thread_events_to_attached_channel() {
     }
     drop(received);
 
-    // Give the (async) event bus a moment, then assert silence.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
         bus_hits.lock().unwrap().is_empty(),
@@ -676,16 +642,9 @@ async fn event_bridge_routes_thread_events_to_attached_channel() {
 
 #[tokio::test]
 async fn event_bridge_persists_transcript_even_without_channel() {
-    // The replay-semantics split: transcript events are persisted to
-    // the DB regardless of whether a pane is attached, so a
-    // late-attaching pane can hydrate the full transcript and the
-    // channel only ever needs to carry live events.
     let app = mock_app_with_chat_state();
     let handle = app.handle().clone();
 
-    // append_agent_chat_message silently drops rows whose parent
-    // session is missing (FK), so seed the session row the way
-    // agent_chat_start_session does.
     {
         let db: State<'_, DatabaseStore> = handle.state();
         db.upsert_agent_chat_session("thread-unattached", "ws-1", None, "claude")
@@ -700,7 +659,6 @@ async fn event_bridge_persists_transcript_even_without_channel() {
             text: "persisted while nobody watched".into(),
         },
     };
-    // No channel attached — must not panic, must still persist.
     forward_event(&handle, event);
 
     let db: State<'_, DatabaseStore> = handle.state();
@@ -711,8 +669,6 @@ async fn event_bridge_persists_transcript_even_without_channel() {
 
 #[tokio::test]
 async fn event_bridge_emits_threadless_warnings_on_event_bus() {
-    // Global RuntimeWarnings have no thread to route by; they keep the
-    // low-frequency global event bus.
     let app = mock_app_with_chat_state();
     let handle = app.handle().clone();
 
@@ -748,8 +704,6 @@ async fn event_bridge_emits_threadless_warnings_on_event_bus() {
     }
 }
 
-/// Bind a chat pane to `thread` inside `state` and return its pane id.
-/// The pane must carry a thread id for the status walker to resolve it.
 fn bind_chat_pane(state: &AppStateStore, workspace_id: &str, thread: &str) -> String {
     let pane = state
         .create_agent_chat_pane(workspace_id, None, None, None, None)
@@ -760,16 +714,10 @@ fn bind_chat_pane(state: &AppStateStore, workspace_id: &str, thread: &str) -> St
 
 #[tokio::test]
 async fn forward_event_publishes_status_into_pane_statuses() {
-    // A chat session's lifecycle must land in the shared pane_statuses
-    // store so the sidebar renders working/needs-input/review for chat
-    // workspaces, exactly like terminal agents.
     let app = mock_app_with_chat_state();
     let handle = app.handle().clone();
     let state: State<'_, AppStateStore> = handle.state();
 
-    // Put the chat pane in a NON-active workspace so a completed turn
-    // resolves to Review (the active-workspace path downgrades to Idle,
-    // covered separately below).
     let bg_ws = state
         .create_workspace_with_layout(
             std::path::PathBuf::from("/tmp/codemux-chat-status-bg"),
@@ -777,7 +725,6 @@ async fn forward_event_publishes_status_into_pane_statuses() {
         )
         .0;
     let pane = bind_chat_pane(&state, &bg_ws, "thread-status");
-    // Foreground a different workspace so `bg_ws` is not active.
     let fg_ws = state
         .create_workspace_with_layout(
             std::path::PathBuf::from("/tmp/codemux-chat-status-fg"),
@@ -788,14 +735,12 @@ async fn forward_event_publishes_status_into_pane_statuses() {
 
     let status_of = |pane: &str| state.snapshot().pane_statuses.get(pane).cloned();
 
-    // Streaming deltas → Working.
     forward_event(&handle, text_delta("thread-status", "hello"));
     assert_eq!(
         status_of(&pane),
         Some(codemux_lib::state::PaneStatus::Working)
     );
 
-    // A pending approval → Permission.
     forward_event(
         &handle,
         ProviderRuntimeEvent::RequestOpened {
@@ -813,7 +758,6 @@ async fn forward_event_publishes_status_into_pane_statuses() {
         Some(codemux_lib::state::PaneStatus::Permission)
     );
 
-    // Turn finishes while the workspace is NOT active → Review.
     forward_event(
         &handle,
         ProviderRuntimeEvent::TurnCompleted {
@@ -828,7 +772,6 @@ async fn forward_event_publishes_status_into_pane_statuses() {
         Some(codemux_lib::state::PaneStatus::Review)
     );
 
-    // Session closes → entry cleared.
     forward_event(
         &handle,
         ProviderRuntimeEvent::SessionStateChanged {
@@ -845,15 +788,10 @@ async fn forward_event_publishes_status_into_pane_statuses() {
 
 #[tokio::test]
 async fn forward_event_downgrades_review_to_idle_in_active_workspace() {
-    // Parity with the terminal path: a turn that finishes in the
-    // workspace the user is already looking at clears to Idle instead of
-    // nagging with a review dot.
     let app = mock_app_with_chat_state();
     let handle = app.handle().clone();
     let state: State<'_, AppStateStore> = handle.state();
 
-    // An event for a thread with no resolvable chat pane must not seed a
-    // spurious pane_statuses entry (and must not panic).
     forward_event(&handle, text_delta("no-such-thread", "hi"));
     assert!(
         state.snapshot().pane_statuses.is_empty(),
@@ -862,7 +800,6 @@ async fn forward_event_downgrades_review_to_idle_in_active_workspace() {
 
     let active_ws = state.snapshot().active_workspace_id.0;
     let pane = bind_chat_pane(&state, &active_ws, "thread-focused");
-    // create_agent_chat_pane keeps its workspace active; assert that.
     assert!(state.is_thread_pane_in_active_workspace("thread-focused"));
 
     forward_event(&handle, text_delta("thread-focused", "hi"));
@@ -889,10 +826,6 @@ async fn forward_event_downgrades_review_to_idle_in_active_workspace() {
 
 #[tokio::test]
 async fn full_bridge_pipeline_streams_provider_events_per_thread() {
-    // End-to-end through the real pipeline: provider broadcast →
-    // spawn_event_bridge task → forward_event → per-thread Channel.
-    // This is the same path a live Claude/Codex session takes, with
-    // only the provider mocked.
     let app = mock_app_with_chat_state();
     app.manage(ProviderRegistry::new());
     let handle = app.handle().clone();
@@ -909,7 +842,6 @@ async fn full_bridge_pipeline_streams_provider_events_per_thread() {
     channels.attach("pipe-a", channel_a);
     channels.attach("pipe-b", channel_b);
 
-    // Interleave token streams for two threads plus a completion.
     for i in 0..20 {
         provider.emit(text_delta("pipe-a", &format!("tok-a{i}")));
         provider.emit(text_delta("pipe-b", &format!("tok-b{i}")));
@@ -923,8 +855,6 @@ async fn full_bridge_pipeline_streams_provider_events_per_thread() {
         },
     });
 
-    // The bridge task consumes the broadcast asynchronously — poll
-    // until everything has flowed through (bounded by a timeout).
     timeout(Duration::from_secs(5), async {
         loop {
             if captured_a.lock().unwrap().len() == 21 && captured_b.lock().unwrap().len() == 20 {
@@ -938,7 +868,6 @@ async fn full_bridge_pipeline_streams_provider_events_per_thread() {
 
     let a = captured_a.lock().unwrap();
     assert!(a.iter().all(|p| p.thread_id.0 == "pipe-a"));
-    // Token ordering survives the async hop.
     for (i, payload) in a.iter().take(20).enumerate() {
         match &payload.event {
             ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
@@ -958,20 +887,6 @@ async fn full_bridge_pipeline_streams_provider_events_per_thread() {
     assert!(b.iter().all(|p| p.thread_id.0 == "pipe-b"));
 }
 
-// ── Backend auto-resume after a restart ──
-//
-// The bug: after the app is closed and reopened, the provider's live
-// session map is empty (no startup rehydration) but the persisted
-// `agent_chat_sessions` row survives. Every turn on the reopened pane
-// used to hit `session_not_found`. `ensure_live_session` must transparently
-// rebuild the session from that row — reusing the SAME thread_id, resuming
-// from the persisted `sdk_session_id`, with the persisted model — so the
-// turn goes through.
-//
-// Drives the REAL `ClaudeAgentProvider` against the `fake_claude_sidecar`
-// (script-driven, no SDK / Anthropic account) so we can assert on exactly
-// what `start-session` the auto-resume sent.
-
 mod auto_resume {
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -988,8 +903,6 @@ mod auto_resume {
         PathBuf::from(env!("CARGO_BIN_EXE_fake_claude_sidecar"))
     }
 
-    /// Minimal POSIX shell escaper, mirroring the local module in
-    /// `claude_adapter.rs` (which is a test-local module, not a crate).
     mod shell_escape {
         pub fn escape<S: AsRef<str>>(s: S) -> String {
             let s = s.as_ref();
@@ -1014,11 +927,6 @@ mod auto_resume {
         }
     }
 
-    /// Bash wrapper that exports `FAKE_CLAUDE_SIDECAR_CAPTURE=<path>` then
-    /// `exec`s the fake sidecar, so the sidecar records every received
-    /// `start-session`'s params to `capture` for later assertion. Mirrors
-    /// `claude_adapter.rs::wrapper_with_env`. Written into `dir` (a
-    /// caller-owned tempdir that must outlive the spawned session).
     fn capture_wrapper(dir: &std::path::Path, capture: &std::path::Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("wrap.sh");
@@ -1062,20 +970,12 @@ mod auto_resume {
         std::fs::create_dir_all(&cwd).unwrap();
         let wrapper = capture_wrapper(tmp.path(), &capture);
 
-        // The Claude resume preflight probes `$CLAUDE_CONFIG_DIR/projects`
-        // for the session's on-disk JSONL and drops the cursor only when it
-        // is DEFINITIVELY gone. Point the config at a temp dir whose file
-        // EXISTS so the cursor is treated as resumable (the on-disk-present
-        // case this test models); without this the preflight would see the
-        // real machine's `~/.claude` and drop a fake session id.
         let config_dir = tmp.path().join("claude-config");
         let proj = config_dir.join("projects").join("-workdir");
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(proj.join("sdk-uuid-123.jsonl"), b"{}").unwrap();
         std::env::set_var("CLAUDE_CONFIG_DIR", &config_dir);
 
-        // Managed state the command path touches. A fresh provider whose
-        // session map is EMPTY models the post-restart process.
         let app = tauri::test::mock_app();
         app.manage(DatabaseStore::new_in_memory());
         app.manage(AppStateStore::default());
@@ -1090,8 +990,6 @@ mod auto_resume {
                 .await;
         }
 
-        // Seed the persisted row exactly as it would survive a restart:
-        // a live sdk_session_id + a chosen model, but NO live session.
         let thread = ThreadId("chat-pane-448-1783369893274".into());
         {
             let db: tauri::State<'_, DatabaseStore> = handle.state();
@@ -1110,25 +1008,20 @@ mod auto_resume {
             .unwrap();
         }
 
-        // Precondition: the map is empty (the restart bug's starting point).
         assert!(
             !provider.has_session(&thread).await,
             "no live session should exist before auto-resume"
         );
 
-        // The choke point: rebuild the dead session from the DB row.
         ensure_live_session(&handle, ProviderKind::Claude, &thread)
             .await
             .expect("auto-resume should succeed");
 
-        // The session is live again under the SAME thread_id.
         assert!(
             provider.has_session(&thread).await,
             "auto-resume must rebind a live session to the same thread_id"
         );
 
-        // The fake sidecar received a start-session carrying the persisted
-        // resume cursor and model.
         let captured = read_capture(&capture);
         assert_eq!(captured.len(), 1, "exactly one start-session was sent");
         let params = &captured[0]["params"];
@@ -1152,7 +1045,6 @@ mod auto_resume {
             "persisted model threaded through to the SDK start-session"
         );
 
-        // And a turn now goes through instead of session_not_found.
         provider
             .send_turn(SendTurnInput {
                 thread_id: thread.clone(),
@@ -1199,8 +1091,6 @@ mod auto_resume {
                 .await;
         }
 
-        // Seed a legacy row: upsert never writes permission_mode, so it is
-        // NULL — the pre-column shape.
         let thread = ThreadId("chat-pane-legacy-null-pm".into());
         {
             let db: tauri::State<'_, DatabaseStore> = handle.state();
@@ -1219,8 +1109,6 @@ mod auto_resume {
             .await
             .expect("auto-resume should succeed");
 
-        // The start-session carried the Claude provider default rather than
-        // launching in `default` mode.
         let captured = read_capture(&capture);
         assert_eq!(captured.len(), 1, "exactly one start-session was sent");
         let params = &captured[0]["params"];
@@ -1230,7 +1118,6 @@ mod auto_resume {
             "NULL permission_mode must resolve to the Claude provider default"
         );
 
-        // And the row was healed so future rebuilds + the frontend seed agree.
         let db: tauri::State<'_, DatabaseStore> = handle.state();
         assert_eq!(
             db.get_agent_chat_session(&thread.0)
@@ -1271,7 +1158,6 @@ mod auto_resume {
                 .unwrap();
         }
 
-        // Start a real session so the map has an entry.
         provider
             .start_session(codemux_lib::agent_provider::StartSessionInput {
                 thread_id: thread.clone(),
@@ -1295,7 +1181,6 @@ mod auto_resume {
             .expect("start ok");
         let captures_after_start = read_capture(&capture).len();
 
-        // ensure_live_session must NOT start a second session.
         ensure_live_session(&handle, ProviderKind::Claude, &thread)
             .await
             .expect("no-op ok");
@@ -1306,12 +1191,6 @@ mod auto_resume {
         );
     }
 }
-
-// ── Run checkpoints (issue #80) ──
-//
-// Backend checkpoint creation through the same blocking helper the
-// start-session background task calls: a REAL temp git repo + an
-// in-memory DatabaseStore.
 
 mod run_checkpoints {
     use std::path::{Path, PathBuf};
@@ -1348,9 +1227,6 @@ mod run_checkpoints {
 
     fn session_db(thread_id: &str, repo: &Path) -> DatabaseStore {
         let db = DatabaseStore::new_in_memory();
-        // The checkpoint row FKs onto the session row, mirroring the
-        // production ordering (session persisted before the
-        // checkpoint task runs).
         db.upsert_agent_chat_session(thread_id, "ws-1", Some(&repo.to_string_lossy()), "claude")
             .expect("session row");
         db
@@ -1361,7 +1237,6 @@ mod run_checkpoints {
         let (_dir, repo) = setup_repo();
         let db = session_db("thread-cp", &repo);
 
-        // Pre-run dirty state: unstaged edit + untracked file.
         std::fs::write(repo.join("code.txt"), "user-edit").unwrap();
         std::fs::write(repo.join("scratch.txt"), "user-notes").unwrap();
 
@@ -1372,7 +1247,6 @@ mod run_checkpoints {
         assert_eq!(record.workspace_id, "ws-1");
         assert!(!record.created_at.is_empty(), "created_at re-read from DB");
         assert_eq!(record.branch.as_deref(), Some("main"));
-        // Recorded in the DB and anchored in the repo.
         let stored = db
             .get_agent_chat_checkpoint("thread-cp")
             .expect("row persisted");
@@ -1382,7 +1256,6 @@ mod run_checkpoints {
             stored.snapshot_commit
         );
 
-        // The checkpoint did not disturb the user's state.
         let status = git(&repo, &["status", "--porcelain"]);
         assert!(status.contains(" M code.txt"), "got: {status}");
         assert!(status.contains("?? scratch.txt"), "got: {status}");
@@ -1416,12 +1289,6 @@ mod run_checkpoints {
     }
 }
 
-/// Full production glue for the background run checkpoint (issue #80):
-/// `spawn_run_checkpoint_with_gate` on a mock app — async spawn →
-/// blocking pool → REAL git snapshot → DB row through managed state →
-/// `agent_chat_checkpoint` event emission. Only the settings-cache
-/// read is injected (gate fn), so the test never touches the user's
-/// real settings cache.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn background_checkpoint_spawn_persists_and_emits_event() {
     use codemux_lib::commands::agent_chat::{
@@ -1429,7 +1296,6 @@ async fn background_checkpoint_spawn_persists_and_emits_event() {
         AGENT_CHAT_CHECKPOINT_EVENT,
     };
 
-    // Real repo with a dirty worktree.
     let dir = tempfile::TempDir::new().expect("temp dir");
     let repo = dir.path().to_path_buf();
     let git = |args: &[&str]| {
@@ -1485,14 +1351,11 @@ async fn background_checkpoint_spawn_persists_and_emits_event() {
     assert_eq!(payload.checkpoint.workspace_id, "ws-1");
     assert!(!payload.checkpoint.snapshot_commit.is_empty());
 
-    // The row is queryable through the same managed state the restore
-    // command uses.
     let db = handle.state::<DatabaseStore>();
     let stored = db
         .get_agent_chat_checkpoint("thread-bg")
         .expect("row persisted by the background task");
     assert_eq!(stored.snapshot_commit, payload.checkpoint.snapshot_commit);
-    // And the snapshot is a real commit anchored in the repo.
     let out = std::process::Command::new("git")
         .args(["cat-file", "-t", &stored.snapshot_commit])
         .current_dir(&repo)
@@ -1501,8 +1364,6 @@ async fn background_checkpoint_spawn_persists_and_emits_event() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "commit");
 }
 
-/// The gate is evaluated INSIDE the background task: when it reports
-/// "feature off", nothing is written and no event fires.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn background_checkpoint_spawn_is_a_noop_when_gate_is_off() {
     use codemux_lib::commands::agent_chat::spawn_run_checkpoint_with_gate;
@@ -1520,15 +1381,11 @@ async fn background_checkpoint_spawn_is_a_noop_when_gate_is_off() {
         || false,
     );
 
-    // Give the spawned task time to run, then assert nothing landed.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let db = handle.state::<DatabaseStore>();
     assert!(db.get_agent_chat_checkpoint("thread-off").is_none());
 }
 
-/// Command-level E2E for the full true-revert transaction: real git
-/// snapshots and restore, provider-native rollback, transcript trim, and
-/// checkpoint-ref cleanup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_revert_restores_workspace_provider_and_transcript_together() {
     use codemux_lib::agent_provider::AgentProvider;
@@ -1673,9 +1530,6 @@ async fn turn_revert_restores_workspace_provider_and_transcript_together() {
         "all later checkpoint refs are deleted"
     );
 
-    // A second revert on the shortened timeline must count provider turns
-    // from the new tail, restore the older snapshot, and leave no stale
-    // transcript rows or checkpoint refs behind.
     std::fs::write(repo.join("code.txt"), "v2-after-first-revert").unwrap();
     std::fs::write(repo.join("second-artifact.txt"), "remove me too").unwrap();
     let first_ref = remaining[0].ref_name.clone();
@@ -1712,8 +1566,6 @@ async fn turn_revert_restores_workspace_provider_and_transcript_together() {
     );
 }
 
-/// The undo's whole safety rule: once a newer turn has checkpointed, restoring
-/// the pre-revert files would clobber that turn's work, so the undo refuses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_turn_revert_refuses_after_a_newer_turn() {
     use codemux_lib::agent_provider::AgentProvider;
@@ -1798,7 +1650,6 @@ async fn undo_turn_revert_refuses_after_a_newer_turn() {
         .expect("revert succeeds");
     assert_eq!(std::fs::read_to_string(repo.join("code.txt")).unwrap(), "v2");
 
-    // A newer turn starts from the reverted state and writes its own work.
     let db = handle.state::<DatabaseStore>();
     capture(&db, 2, "nonce-newer");
     std::fs::write(repo.join("code.txt"), "newer turn's work").unwrap();
@@ -1811,7 +1662,6 @@ async fn undo_turn_revert_refuses_after_a_newer_turn() {
         std::fs::read_to_string(repo.join("code.txt")).unwrap(),
         "newer turn's work"
     );
-    // The refusal is final: the stale undo entry is dropped.
     let error = agent_chat_undo_turn_revert(handle.clone(), THREAD.into())
         .await
         .expect_err("no undo remains");
@@ -1905,9 +1755,6 @@ async fn failed_provider_rollback_compensates_workspace_and_keeps_local_history(
         std::fs::read_to_string(repo.join("artifact.txt")).unwrap(),
         "keep"
     );
-    // The compensating restore takes its own safety snapshot; its ref must
-    // live in a namespace that cannot D/F-conflict with the pre-restore ref
-    // already written for this thread.
     let compensation_safety_ref =
         codemux_lib::git::pre_restore_failed_ref_name("thread-compensate");
     let safety_status = std::process::Command::new("git")
@@ -2015,18 +1862,6 @@ async fn deleting_a_session_removes_all_hidden_checkpoint_refs() {
     }
 }
 
-// ── Workspace identity handed to the provider ─────────────────────────
-//
-// Both session-minting paths must hand the adapter the workspace that
-// OWNS the chat pane — never one an IPC caller supplied — so the
-// adapter's MCP dispatches route to the pane's workspace. The fresh-start
-// command itself can't be driven here: `agent_chat_start_session` primes
-// the MCP registry, which spawns the built-in `<current_exe> mcp` child
-// (this test binary) plus the user's real MCP configs. Its derivation is
-// the shared `pane_workspace_context` helper, asserted directly; the
-// rebuild path is driven end-to-end through `ensure_live_session` with
-// the mock provider capturing the `StartSessionInput`.
-
 mod workspace_identity {
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -2066,7 +1901,6 @@ mod workspace_identity {
         );
         assert_eq!(env.get("KEEP_ME").map(String::as_str), Some("1"));
 
-        // An orphaned pane injects nothing and names no workspace.
         assert_eq!(
             pane_workspace_context(&state, "pane-orphan", None, None),
             (None, None)
@@ -2075,9 +1909,6 @@ mod workspace_identity {
 
     #[test]
     fn ipc_input_cannot_carry_a_workspace_id() {
-        // The IPC shape never sets `workspace_id`; a caller that tries must
-        // be ignored so a pane cannot point its tool calls at a workspace it
-        // does not live in.
         let input: StartSessionInput = serde_json::from_value(serde_json::json!({
             "thread_id": "thread-ipc",
             "cwd": "/tmp/codemux-test",
@@ -2103,8 +1934,6 @@ mod workspace_identity {
             registry.set_codex(mock.clone() as _).await;
         }
 
-        // A chat pane bound to the thread inside a workspace, plus the
-        // persisted row the rebuild reads.
         let thread = ThreadId("thread-rebuild-identity".into());
         let state: tauri::State<'_, AppStateStore> = handle.state();
         let ws = state.create_workspace_at_path(PathBuf::from("/tmp/codemux-ws-rebuild"));
@@ -2240,8 +2069,6 @@ async fn async_question_command_claims_once_and_keeps_other_providers_disabled()
     }
 }
 
-// ── Usage-limit auto-resume ──
-
 fn rate_limited_turn(thread: &str, turn: &str) -> ProviderRuntimeEvent {
     ProviderRuntimeEvent::TurnCompleted {
         thread_id: ThreadId(thread.into()),
@@ -2268,9 +2095,6 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// A provider that reports the limit only through a `rate_limit` turn
-/// status gets a notice synthesized ahead of the settled turn, with the
-/// reset taken from its last quota reading and the resume armed centrally.
 #[test]
 fn usage_limit_codex_turn_waits_for_weekly_and_hourly_windows() {
     use codemux_lib::agent_provider::{PlanUsageWindow, PlanWindowKind};
@@ -2321,9 +2145,6 @@ fn usage_limit_codex_turn_waits_for_weekly_and_hourly_windows() {
     assert_eq!(armed.attempts, 0);
 }
 
-/// A provider that already emitted its own notice this turn does not get a
-/// second one when the turn then settles with `rate_limit`; a repeat of the
-/// same notice is dropped; a disabled setting reports without arming.
 #[test]
 fn usage_limit_notice_is_deduped_per_turn_and_respects_the_setting() {
     let app = mock_app_with_chat_state();
@@ -2357,7 +2178,6 @@ fn usage_limit_notice_is_deduped_per_turn_and_respects_the_setting() {
     assert_eq!(notices[0]["auto_resume_blocked_reason"], "disabled");
     assert!(db.get_agent_chat_usage_resume("thread-dedupe").is_none());
 
-    // The next turn may raise its own notice again.
     forward_event(&handle, notice());
     let count = persisted_types(&db, "thread-dedupe")
         .iter()

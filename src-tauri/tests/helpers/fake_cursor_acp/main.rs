@@ -129,7 +129,6 @@ fn chunk(session_id: &str, text: &str) -> Value {
     })
 }
 
-/// The prompt's plain text, concatenated across content blocks.
 fn prompt_text(params: &Value) -> String {
     params
         .get("prompt")
@@ -150,18 +149,14 @@ fn requested_chunk_count(text: &str) -> Option<usize> {
     digits.parse().ok()
 }
 
-/// `<ms>` in `hold-permission-after:<ms>`.
 fn requested_permission_delay(text: &str) -> Option<u64> {
     let rest = text.split_once("hold-permission-after:")?.1;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
 
-/// A run of the CLI killed if it has not exited by then, so a hung child
-/// cannot hold the turn forever.
 const EXEC_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// `exec-codemux <runs>`: every run's exit code and output, as JSON.
 fn exec_codemux(text: &str) -> Value {
     let runs = text
         .split_once("exec-codemux")
@@ -171,8 +166,6 @@ fn exec_codemux(text: &str) -> Value {
     let Some(Value::Array(runs)) = runs else {
         return json!({"error": "exec-codemux needs a JSON array of runs"});
     };
-    // Without it the CLI looks in /run/user/<uid>, where the developer's own
-    // Codemux may be listening.
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
         return json!({"error": "exec-codemux refuses to run without XDG_RUNTIME_DIR"});
     };
@@ -202,7 +195,6 @@ fn exec_one(bin: &std::path::Path, runtime: &std::ffi::OsStr, run: &Value) -> Va
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(run["stdin"].as_str().unwrap_or_default().as_bytes());
     }
-    // Read both pipes on their own threads so a full pipe never blocks the child.
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
             let mut text = String::new();
@@ -220,7 +212,6 @@ fn exec_one(bin: &std::path::Path, runtime: &std::ffi::OsStr, run: &Value) -> Va
             Ok(Some(status)) => break status.code(),
             Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => {
-                // This fixture started it, so it may stop it.
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -231,7 +222,6 @@ fn exec_one(bin: &std::path::Path, runtime: &std::ffi::OsStr, run: &Value) -> Va
 }
 
 fn main() {
-    // Explicit per-child opt-in; without it the legacy Cursor fixture is unchanged.
     if let Some(root) = std::env::var_os("CODEMUX_AGENT_CONTROL_FIXTURE_ROOT") {
         fixture_peer::run(root.into());
         return;
@@ -240,11 +230,7 @@ fn main() {
     let mut stdin = BufReader::new(stdin.lock());
     let mut line = String::new();
     let mut next_request_id = 1_000;
-    // Id of a `session/prompt` deliberately left unanswered until a
-    // `session/cancel` arrives.
     let mut held_prompt: Option<Value> = None;
-    // A `hold-permission` turn: the permission request's id, and the
-    // prompt (id and session) it holds until that request is answered.
     let mut held_permission: Option<(Value, Value, String)> = None;
     let mut mcp_servers = Value::Null;
     let mut capability_harvest = false;
@@ -271,8 +257,6 @@ fn main() {
             }
         };
         let Some(method) = message.get("method").and_then(Value::as_str) else {
-            // A response to one of our server-initiated requests. Only a
-            // `hold-permission` turn waits for one.
             if held_permission.as_ref().is_some_and(|(request, _, _)| message.get("id") == Some(request)) {
                 let (_, prompt, session_id) = held_permission.take().expect("checked above");
                 let outcome = &message["result"]["outcome"];
@@ -338,8 +322,6 @@ fn main() {
                         }
                     }));
                 }
-                // The catalogue lands after the session exists, never in
-                // the initialize result.
                 write_line(&available_commands("fake-cursor-session"));
             }
             "session/set_config_option" => {
@@ -359,7 +341,6 @@ fn main() {
                     .to_string();
                 let text = prompt_text(&params);
                 if text.contains("exec-codemux") {
-                    // Runs before the other keywords: its JSON may contain any of them.
                     write_line(&chunk(&session_id, &exec_codemux(&text).to_string()));
                     if let Some(id) = id {
                         write_line(&json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
@@ -367,7 +348,6 @@ fn main() {
                     continue;
                 }
                 if text.contains("hold-permission") {
-                    // Checked before `permission`, which it contains.
                     if let Some(ms) = requested_permission_delay(&text) {
                         std::thread::sleep(std::time::Duration::from_millis(ms));
                     }
@@ -389,10 +369,6 @@ fn main() {
                     continue;
                 }
                 if text.contains("await-cancel") {
-                    // Hold the turn open. Only a `session/cancel` ends it,
-                    // so the adapter has to actually deliver the Stop —
-                    // and deliver it AFTER this prompt, or we would never
-                    // have gotten here to hold anything.
                     held_prompt = id;
                     continue;
                 }

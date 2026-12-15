@@ -25,8 +25,6 @@ afterEach(() => {
 
 describe("NeedsYouAnnouncer", () => {
   it("stays quiet about workspaces already blocked at load, but stamps when they started waiting", () => {
-    // A blocker in a folded project never mounts a row, so its per-row
-    // `observeStatus` never runs; the jump-to-needs-you order relies on this.
     useSidebarDensityStore.setState({ statusSince: {}, settledAt: {}, lastSeenAt: {} });
     setStatuses({ pa: "permission" });
     render(<NeedsYouAnnouncer />);
@@ -43,7 +41,6 @@ describe("NeedsYouAnnouncer", () => {
     setStatuses({ pa: "permission" });
     expect(screen.getByRole("status")).toHaveTextContent("Auth fix needs you");
 
-    // Still blocked on the next snapshot: nothing new to say.
     const before = screen.getByRole("status").firstElementChild;
     setStatuses({ pa: "permission", pb: "working" });
     expect(screen.getByRole("status").firstElementChild).toBe(before);
@@ -73,7 +70,6 @@ describe("NeedsYouAnnouncer", () => {
     render(<NeedsYouAnnouncer />);
     expect(useSidebarDensityStore.getState().statusSince["ws-a"]?.at).toBe(firstBlockedAt);
 
-    // It unblocks with no row mounted to record that, then blocks again.
     setStatuses({ pa: "working" });
     expect(useSidebarDensityStore.getState().statusSince["ws-a"]?.status).toBe("working");
     setStatuses({ pa: "permission" });

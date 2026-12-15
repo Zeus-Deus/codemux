@@ -1,9 +1,3 @@
-//! OpenCode integration for the shared chat runtime.
-//!
-//! The server manager maintains a local HTTP server. The provider handles
-//! chat lifecycle and capability discovery, and the per-chat SSE listener
-//! translates server events into shared runtime events.
-
 pub mod agent;
 pub mod api;
 pub mod capabilities;

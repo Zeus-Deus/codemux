@@ -20,18 +20,12 @@ import { expiryTimerDelay, localSetupCommands, tailscaleServeCommand } from "./o
 import { validatePort } from "./remote-access-utils";
 import { SectionHeader, SettingsCard, SubsectionHeader } from "./settings-primitives";
 
-/** The outside-agent guide, on GitHub until the docs site has the page. */
 export const OUTSIDE_AGENTS_GUIDE_URL = "https://github.com/Zeus-Deus/codemux/blob/main/docs/outside-agents.md";
 
-/** The same rule the backend applies to a personal token's label. */
 const TOKEN_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/;
 
 const DESCRIPTION = "Let Claude Code, Codex, Hermes or any MCP client work with Codemux: open workspaces, start threads, wait for their results and read them.";
 
-/** Settings → Connections → Outside assistants: inbound control of Codemux,
- *  separate from the outbound MCP servers in-app agents use. A paired browser
- *  gets no connector controls; `codemux serve` has no desktop, so the shell is
- *  the way in there. */
 export function OutsideAssistantsSection() {
   if (isRemoteClient()) {
     return (
@@ -55,8 +49,6 @@ function NativeOutsideAssistantsSection() {
   const [portDraft, setPortDraft] = useState("");
   const [tokenLabel, setTokenLabel] = useState("");
   const [tokenAccess, setTokenAccess] = useState<AgentConnectorAccess>("supervised");
-  // The one-time token stays in this component's state only: never a store,
-  // event, toast or label. Done and unmount drop it.
   const [issued, setIssued] = useState<AgentConnectorIssuedToken | null>(null);
   const mounted = useRef(false);
   const generation = useRef(0);
@@ -77,9 +69,6 @@ function NativeOutsideAssistantsSection() {
       fresh.current = true;
       setVerified(true);
       if (!originEdited.current) setOrigin(next.publicOrigin ?? "");
-      // A revoked or reissued token's reveal would offer a dead credential.
-      // Reissuing keeps the client row, so match the grant. Only a verified
-      // read may drop it, so a failed read-back never loses a fresh one.
       setIssued((current) => current && !next.clients.some((client) => client.grantId === current.grantId) ? null : current);
     } catch {
       if (mounted.current && request === generation.current) {
@@ -111,15 +100,12 @@ function NativeOutsideAssistantsSection() {
     let disposed = false;
     let unlisten: UnlistenFn | null = null;
     const onChange = () => { if (!disposed) invalidate(); };
-    // The event is invalidation only; its payload is never read. The
-    // connector owns its listener, so Remote Access changes don't matter here.
     void onAgentConnectorChanged(onChange).then((dispose) => {
       if (disposed) { dispose(); return; }
       unlisten = dispose;
     }).catch(() => {
       if (!disposed) setSubscriptionError("Live connection updates are unavailable. Reopen Settings to retry.");
     }).then(() => {
-      // Subscribe before reading, so a change cannot fall into a blind gap.
       if (!disposed) void reload();
     });
     window.addEventListener("focus", onChange);
@@ -133,7 +119,6 @@ function NativeOutsideAssistantsSection() {
     };
   }, [reload, invalidate]);
 
-  /** Write, then trust only an authoritative read-back. */
   const mutate = async <T,>(action: () => Promise<T>, failure: string, afterWrite?: (result: T) => void) => {
     if (!status || !fresh.current || mutating.current) return;
     if ([...status.pending, ...status.clients].some((row) => Date.parse(row.expiresAt) <= Date.now())) {
@@ -260,7 +245,6 @@ function NativeOutsideAssistantsSection() {
                 </div>
                 <p className="text-label text-muted-foreground">
                   Free the port and retry, or pick another one.{" "}
-                  {/* The saved origin is the issuer, so only a loopback address carries the port. */}
                   {status.publicOrigin ? "After a port change, point your HTTPS proxy at the new port." : "A new port signs out every assistant that has access."}
                 </p>
               </SettingsCard>
@@ -326,7 +310,6 @@ function NativeOutsideAssistantsSection() {
                   </ul>
                 )}
               </SettingsCard>
-              {/* A token issued while the listener is down would be signed out by the port change that fixes it. */}
               {status.enabled && status.listenerRunning && (
                 <div className="mt-3">
                   <TokenForm label={tokenLabel} access={tokenAccess} locked={locked}
@@ -343,7 +326,6 @@ function NativeOutsideAssistantsSection() {
 }
 
 function isHttpsOrigin(value: string): boolean {
-  // Check the literal input before URL parsing can normalize paths or slashes.
   if (/[\u0000-\u001f\u007f]/.test(value) || !/^https:\/\/[^/?#\\\s@]+\/?$/.test(value)) return false;
   try {
     const url = new URL(value);

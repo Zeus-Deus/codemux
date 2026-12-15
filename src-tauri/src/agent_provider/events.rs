@@ -1072,8 +1072,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // ── SubagentStatus wire form ──
-
     #[test]
     fn subagent_status_and_task_kind_serialize_snake_case() {
         for (value, expected) in [
@@ -1088,8 +1086,6 @@ mod tests {
             assert_eq!(value.unwrap(), json!(expected));
         }
     }
-
-    // ── SubagentSnapshot additive serde ──
 
     fn full_snapshot() -> SubagentSnapshot {
         SubagentSnapshot {
@@ -1120,8 +1116,6 @@ mod tests {
 
     #[test]
     fn subagent_snapshot_deserializes_with_only_id_and_status() {
-        // A future (or minimal) payload that omits every optional field
-        // must still deserialise, defaulting the optionals to None.
         let snap: SubagentSnapshot =
             serde_json::from_value(json!({"subagent_id": "s1", "status": "running"})).unwrap();
         assert_eq!(snap.subagent_id, "s1");
@@ -1130,12 +1124,8 @@ mod tests {
         assert!(snap.tool_use_count.is_none());
         assert!(snap.provider_ref.is_none());
         assert!(snap.effort.is_none(), "payloads persisted before `effort` existed decode as None");
-        // The graceful-degradation contract: an SDK that never reports a task
-        // type leaves this `None`, and every consumer treats that as agent work.
         assert!(snap.task_kind.is_none());
     }
-
-    // ── Watch-loop classification ──
 
     #[test]
     fn watch_loop_task_types_classify_as_monitor() {
@@ -1153,7 +1143,6 @@ mod tests {
         assert_eq!(classify_task_kind(None), SubagentTaskKind::Agent);
         assert_eq!(classify_task_kind(Some("")), SubagentTaskKind::Agent);
         assert_eq!(classify_task_kind(Some("subagent")), SubagentTaskKind::Agent);
-        // A task type a future SDK invents must land on the conservative side.
         assert_eq!(
             classify_task_kind(Some("some_future_kind")),
             SubagentTaskKind::Agent
@@ -1162,7 +1151,6 @@ mod tests {
 
     #[test]
     fn subagent_snapshot_deserializes_empty_object_to_defaults() {
-        // Maximally-additive: even `{}` deserialises (empty id, Pending).
         let snap: SubagentSnapshot = serde_json::from_value(json!({})).unwrap();
         assert_eq!(snap.subagent_id, "");
         assert_eq!(snap.status, SubagentStatus::Pending);
@@ -1183,19 +1171,12 @@ mod tests {
         assert_eq!(v["thread_id"], "t1");
         assert_eq!(v["subagent"]["subagent_id"], "toolu_root");
         assert_eq!(v["subagent"]["status"], "running");
-        // Round-trips back to a SubagentUpdated with every populated field.
         let back: ProviderRuntimeEvent = serde_json::from_value(v).unwrap();
         let ProviderRuntimeEvent::SubagentUpdated { subagent, .. } = back else {
             panic!("expected SubagentUpdated, got {back:?}");
         };
         assert_eq!(subagent, full_snapshot());
     }
-
-    // ── Additive serde on the tagged variants ──
-    //
-    // The whole point of `#[serde(default)]` on `subagent_id`: payloads
-    // persisted BEFORE subagents existed (no `subagent_id` key) must
-    // still deserialise.
 
     #[test]
     fn item_completed_deserializes_with_and_without_subagent_id() {
@@ -1235,8 +1216,6 @@ mod tests {
         }
     }
 
-    // ── RunStalled wire form ──
-
     #[test]
     fn run_stalled_serializes_snake_case_tagged() {
         let event = ProviderRuntimeEvent::RunStalled {
@@ -1247,7 +1226,6 @@ mod tests {
         assert_eq!(v["type"], "run_stalled");
         assert_eq!(v["thread_id"], "t1");
         assert_eq!(v["silent_for_secs"], 640);
-        // Round-trips back to a RunStalled.
         let back: ProviderRuntimeEvent = serde_json::from_value(v).unwrap();
         match back {
             ProviderRuntimeEvent::RunStalled {
@@ -1260,8 +1238,6 @@ mod tests {
             other => panic!("expected RunStalled, got {other:?}"),
         }
     }
-
-    // ── Usage-limit wire form ──
 
     #[test]
     fn usage_limit_reached_wire_shape_round_trips() {
@@ -1350,8 +1326,6 @@ mod tests {
         ));
     }
 
-    // ── child_exit_events ordering ──
-
     #[test]
     fn child_exit_events_settles_turn_then_errors() {
         let events = child_exit_events(
@@ -1407,7 +1381,6 @@ mod tests {
 
     #[test]
     fn old_request_opened_without_subagent_id_deserializes() {
-        // Predates BOTH tool_use_id and subagent_id — both default None.
         let old = json!({
             "type": "request_opened",
             "thread_id": "t1",

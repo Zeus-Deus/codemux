@@ -1,8 +1,3 @@
-// A paired browser (the path a phone takes) may remove a clean worktree, but
-// never force a delete or delete a branch. The web-remote guard refuses those
-// flags per command with its own text before the backend runs; the backend
-// still refuses a dirty worktree; and the paired browser's delete dialog
-// offers neither a branch checkbox nor "Force delete". No provider is used.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -19,10 +14,8 @@ export const description =
 const BRANCH_REFUSED = "web-remote: deleting a branch is only available in the Codemux desktop app";
 const FORCE_REFUSED = "web-remote: force delete is only available in the Codemux desktop app";
 
-/** A sandbox path under HOME, as the host sees it (<root>/home). */
 const onHost = (ctx, path) => path.replace(process.env.HOME, `${ctx.env.ROOT}/home`);
 
-/** The error text of a refused invoke, or null when it succeeded. */
 const refusal = (promise) => promise.then(() => null, (error) => error.message);
 
 async function worktree(ctx, repo, branch) {
@@ -37,7 +30,6 @@ async function worktree(ctx, repo, branch) {
   return { workspaceId, path: workspace.worktree_path };
 }
 
-/** Opens the dirty row's "Delete worktree…" dialog the way a right-click does. */
 async function openDeleteDialog(ctx, card) {
   await ctx.driver.eval(`(() => {
     const el = document.querySelector(${JSON.stringify(card)});
@@ -70,7 +62,6 @@ export async function run(ctx) {
   const clean = await worktree(ctx, repo, cleanBranch);
   const dirty = await worktree(ctx, repo, dirtyBranch);
   try {
-    // An uncommitted file, written the way a paired client edits files.
     await ctx.driver.invoke("write_file", { path: join(dirty.path, "notes.txt"), content: "not committed\n" });
     const close = (target, flags) => refusal(ctx.driver.invoke("close_workspace_with_worktree",
       { workspaceId: target.workspaceId, removeWorktree: true, deleteBranch: false, forceDelete: false, ...flags }));
@@ -89,7 +80,6 @@ export async function run(ctx) {
     ctx.check("the backend refuses a dirty worktree and keeps it",
       /uncommitted change\(s\)/.test(dirtyRefused ?? "") && existsSync(onHost(ctx, dirty.path)), dirtyRefused);
 
-    // The paired browser's own dialog for the dirty row.
     await ctx.driver.clickSelector('[aria-label="Activity view"]').catch(() => {});
     const card = `[data-inbox-card="${dirty.workspaceId}"]`;
     const listed = await ctx.waitFor(`!!document.querySelector('${card}')`, { timeout: 30_000, label: "the dirty worktree's card" }).catch(() => false);
@@ -102,12 +92,8 @@ export async function run(ctx) {
       return { text: d.innerText, checkboxes: d.querySelectorAll('[role="checkbox"], input[type="checkbox"]').length }; })()`);
     ctx.check("the paired browser's delete dialog keeps the branch and has no branch checkbox",
       dialog.checkboxes === 0 && dialog.text.includes("The branch is kept."), dialog);
-    // Only the desktop halves of these shots are evidence. The phone shell
-    // has no "Delete worktree…" (its workspace actions are rename, pin, mute
-    // and archive), so at 390×844 the shot shows its workspace list.
     ctx.observe("phone shots", "remote-delete-dialog-mobile and remote-delete-refused-mobile show the phone shell's list, not the dialog or toast");
     await ctx.shot("remote-delete-dialog");
-    // The phone-width shot can unmount the dialog; reopen it at desktop width.
     if (!(await ctx.driver.eval(`!!document.querySelector('[role="dialog"]')`))) await openDeleteDialog(ctx, card);
     await ctx.driver.eval(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.innerText.trim() === "Delete").click(), true`);
     const toast = await ctx.waitFor(`(() => { const t = [...document.querySelectorAll('[data-sonner-toast]')]
@@ -118,7 +104,6 @@ export async function run(ctx) {
     ctx.check("the dirty checkout is still there", existsSync(onHost(ctx, dirty.path)));
     await ctx.shot("remote-delete-refused");
   } finally {
-    // The owner, through the control socket, may force it.
     for (const target of [clean, dirty]) {
       const open = (await ctx.codemux("get_app_state", {})).workspaces.some((w) => w.workspace_id === target.workspaceId);
       if (open) await ctx.codemux("close_workspace", { workspace_id: target.workspaceId, delete_worktree: true, force_delete: true }).catch(() => {});

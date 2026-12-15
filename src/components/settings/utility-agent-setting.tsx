@@ -107,9 +107,6 @@ export function UtilityAgentSetting() {
       ) : (
         <>
           <MultiProviderModelPicker
-            // The utility runner has no Cursor backend, so offering a
-            // Cursor row here would only produce
-            // `utility_provider_unsupported` at generation time.
             allowedProviders={NON_INTERACTIVE_CLI_PROVIDERS}
             provider={customProvider}
             model={customModel}

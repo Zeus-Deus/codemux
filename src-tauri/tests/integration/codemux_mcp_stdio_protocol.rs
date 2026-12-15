@@ -1,10 +1,3 @@
-//! `codemux mcp` as a real child process, driven the way MCP clients drive it.
-//!
-//! The child gets a cleared environment and private home and runtime dirs, so
-//! it can never reach a developer's running app, and an agent shell running
-//! these tests cannot change what it lists. The test process's own
-//! environment is never touched.
-
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -74,7 +67,6 @@ impl Server {
         stdin.flush().unwrap();
     }
 
-    /// The next output line, or `None` when stdout closed or `wait` passed.
     fn next(&self, wait: Duration) -> Option<Value> {
         let line = self.lines.recv_timeout(wait).ok()?;
         Some(serde_json::from_str(&line).unwrap_or_else(|error| panic!("not JSON ({error}): {line}")))
@@ -88,7 +80,6 @@ impl Server {
         self.stdin.take();
     }
 
-    /// Every line written until stdout closes.
     fn rest(&self) -> Vec<Value> {
         let mut lines = Vec::new();
         while let Some(line) = self.next(REPLY_TIMEOUT) {
@@ -111,7 +102,6 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // Only this test's own child.
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -155,7 +145,6 @@ fn discover_probe_gets_method_not_found_then_initialize_echoes_2025_11_25() {
     assert!(server.exits_within(REPLY_TIMEOUT).expect("exits at EOF").success());
 }
 
-/// A stateless-era (2026-07-28) request, `_meta` envelope included.
 fn modern(id: u64, method: &str, version: &str, mut params: Value) -> Value {
     params["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": version,
@@ -168,14 +157,12 @@ fn modern(id: u64, method: &str, version: &str, mut params: Value) -> Value {
 #[test]
 fn stateless_and_initialize_era_clients_share_one_codemux_mcp() {
     if !codemux_lib::mcp::protocol::MODERN_ERA_ENABLED {
-        // Switched off, every request is initialize-era, which the other tests cover.
         eprintln!("skipped: the stateless era is switched off (mcp::protocol::MODERN_ERA_ENABLED)");
         return;
     }
     let root = tempfile::tempdir().unwrap();
     let mut server = Server::spawn(root.path());
 
-    // A stateless client probes, is answered, and works without `initialize`.
     server.send(modern(1, "server/discover", "2026-07-28", json!({})));
     let discover = server.reply();
     assert_eq!(discover["id"], 1);
@@ -191,7 +178,6 @@ fn stateless_and_initialize_era_clients_share_one_codemux_mcp() {
     assert_eq!(modern_list["result"]["resultType"], "complete");
     assert_eq!(modern_list["result"]["cacheScope"], "private");
 
-    // An initialize-era client on the same process sees the same catalog, unmarked.
     server.send(initialize(3, "2024-11-05"));
     assert_eq!(server.reply()["result"]["protocolVersion"], "2024-11-05");
     server.send(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }));
@@ -199,7 +185,6 @@ fn stateless_and_initialize_era_clients_share_one_codemux_mcp() {
     assert_eq!(legacy_list["result"]["tools"], modern_list["result"]["tools"]);
     assert!(legacy_list["result"].get("resultType").is_none(), "{legacy_list}");
 
-    // Both call the same tool; only the stateless result is marked.
     let mut call = html_render(5);
     call["params"]["_meta"] = modern(0, "", "2026-07-28", json!({}))["params"]["_meta"].clone();
     server.send(call);
@@ -210,7 +195,6 @@ fn stateless_and_initialize_era_clients_share_one_codemux_mcp() {
     assert!(legacy_call["result"].get("resultType").is_none(), "{legacy_call}");
     assert_eq!(modern_call["result"]["content"], legacy_call["result"]["content"]);
 
-    // A revision nobody speaks lists the supported ones; no envelope is the fallback signal.
     server.send(modern(7, "server/discover", "2099-01-01", json!({})));
     let refused = server.reply();
     assert_eq!((refused["id"].clone(), refused["error"]["code"].clone()), (json!(7), json!(-32022)), "{refused}");
@@ -227,7 +211,6 @@ fn stateless_and_initialize_era_clients_share_one_codemux_mcp() {
 fn piped_session_still_gets_its_replies_after_stdin_closes() {
     let root = tempfile::tempdir().unwrap();
     let mut server = Server::spawn(root.path());
-    // Everything at once, then EOF: `printf '...' | codemux mcp`.
     server.send(initialize(1, "2025-06-18"));
     server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     server.send(html_render(2));
@@ -250,7 +233,6 @@ fn notifications_never_get_an_output_line() {
     server.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 99 } }));
     server.send(json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" }));
     server.send(json!({ "jsonrpc": "2.0", "id": 9, "method": "ping" }));
-    // The first line out is the ping's reply: nothing was written before it.
     let first = server.reply();
     assert_eq!(first["id"], 9, "{first}");
     assert_eq!(first["result"], json!({}));
@@ -258,8 +240,6 @@ fn notifications_never_get_an_output_line() {
     assert!(server.rest().is_empty());
 }
 
-/// A control socket that reads each request and never answers, so a native
-/// tool call stays in flight.
 #[cfg(unix)]
 struct SilentSocket {
     path: PathBuf,
@@ -271,7 +251,6 @@ struct SilentSocket {
 impl SilentSocket {
     fn bind(runtime_dir: &Path) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
-        // The basename `codemux` uses for the build under test.
         let name = if cfg!(debug_assertions) { "codemux-dev.sock" } else { "codemux.sock" };
         let path = runtime_dir.join(name);
         std::fs::create_dir_all(runtime_dir).unwrap();
@@ -305,7 +284,6 @@ impl SilentSocket {
 impl Drop for SilentSocket {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Wake the accept loop so its thread ends.
         let _ = std::os::unix::net::UnixStream::connect(&self.path);
     }
 }
@@ -328,19 +306,14 @@ fn ping_and_cancel_work_while_a_native_call_waits_on_the_socket() {
     server.send(wait(2));
     assert!(socket.next_request().contains("thread_wait"));
 
-    // The call is parked at the socket; cheap requests and legacy tools still answer.
     server.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }));
     assert_eq!(server.reply()["id"], 3);
     server.send(html_render(4));
     assert_eq!(server.reply()["id"], 4);
 
-    // A cancelled call gets no reply, and its id is free again afterwards.
     server.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 } }));
     server.send(json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }));
     assert_eq!(server.reply()["id"], 5);
-    // The cancelled call frees its id from its own task, which can run after
-    // a cheap request's immediate reply. A ping reusing the id is refused as
-    // "already in flight" until then.
     let deadline = Instant::now() + REPLY_TIMEOUT;
     loop {
         server.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }));
@@ -354,7 +327,6 @@ fn ping_and_cancel_work_while_a_native_call_waits_on_the_socket() {
     server.send(wait(2));
     assert!(socket.next_request().contains("thread_wait"));
 
-    // Stdin closing ends a parked wait instead of waiting on it.
     server.close_stdin();
     let rest = server.rest();
     assert!(rest.is_empty(), "a cancelled or abandoned wait gets no reply: {rest:?}");
@@ -362,10 +334,6 @@ fn ping_and_cancel_work_while_a_native_call_waits_on_the_socket() {
     assert!(status.success());
 }
 
-/// A real dual-era client: the MCP Python SDK (2.x) that Hermes Agent ships.
-/// `CODEMUX_TEST_MCP_PYTHON` names its interpreter; otherwise Hermes's own
-/// virtualenv is used when it is installed. `None` (the test is skipped)
-/// when neither has an SDK that knows the stateless era.
 #[cfg(unix)]
 fn dual_era_python() -> Option<PathBuf> {
     let python = std::env::var_os("CODEMUX_TEST_MCP_PYTHON").map(PathBuf::from).or_else(|| {
@@ -380,8 +348,6 @@ fn dual_era_python() -> Option<PathBuf> {
     probe.is_ok_and(|status| status.success()).then_some(python)
 }
 
-/// Connects to `codemux mcp` once per connect mode given after the env JSON
-/// and reports what each session negotiated, listed and got back.
 #[cfg(unix)]
 const DUAL_ERA_CLIENT: &str = r#"
 import asyncio, json, sys
@@ -414,8 +380,6 @@ async def main():
 asyncio.run(main())
 "#;
 
-/// An isolated `codemux serve` the SDK's `codemux mcp` children reach through
-/// their private `XDG_RUNTIME_DIR`. Stopped by its own pid when dropped.
 #[cfg(unix)]
 struct Serve {
     child: Child,
@@ -432,7 +396,6 @@ impl Serve {
         ("XDG_RUNTIME_DIR", "run"),
     ];
 
-    /// The isolated env every process of this test runs with.
     fn env(root: &Path) -> Vec<(String, String)> {
         let mut env = vec![("HOME".to_owned(), root.display().to_string())];
         for (key, dir) in Self::DIRS {
@@ -455,7 +418,6 @@ impl Serve {
             .envs(Self::env(root.path()))
             .env("PATH", "/usr/bin:/bin")
             .env("SHELL", "/bin/sh")
-            // In-process terminals and no reachable account API.
             .env("CODEMUX_DISABLE_PTY_DAEMON", "1")
             .env("CODEMUX_API_URL", "http://127.0.0.1:1")
             .current_dir(root.path())
@@ -513,11 +475,6 @@ impl Drop for Serve {
     }
 }
 
-/// The MCP Python SDK connects to the same `codemux mcp` build three ways:
-/// probing (`auto`, which goes stateless), pinned to 2026-07-28, and with
-/// `initialize`. All three list one catalog and run a local tool and a
-/// registry tool that reaches the app. With the stateless era switched off,
-/// the probing client falls back to `initialize` and nothing is pinned.
 #[cfg(unix)]
 #[test]
 fn a_real_dual_era_sdk_drives_codemux_mcp_in_both_eras() {

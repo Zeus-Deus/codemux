@@ -27,8 +27,6 @@ import { cn } from "@/lib/utils";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useUIStore } from "@/stores/ui-store";
 
-/** Guards against an accidental reload. Real bindings, but nothing anyone
- *  looks up, so they stay on the Settings page only. */
 const HIDDEN_IDS = new Set(["blockReload", "blockHardReload", "blockF5Reload"]);
 
 export interface ShortcutRow {
@@ -43,12 +41,6 @@ export interface ShortcutGroup {
   rows: ShortcutRow[];
 }
 
-/**
- * Fold a numbered series ("Switch to tab 1" … "Switch to tab 9") into one row
- * when its bindings still follow the series, so nine near-identical rows read
- * as "Switch to tab 1–9 · Ctrl+1–9". A series the user has rebound unevenly
- * stays expanded, since one row could no longer describe it.
- */
 function foldSeries(entries: ResolvedEntry[]): ShortcutRow[] {
   const rows: ShortcutRow[] = [];
   const seen = new Set<string>();
@@ -83,8 +75,6 @@ function foldSeries(entries: ResolvedEntry[]): ShortcutRow[] {
   return rows;
 }
 
-/** The cheat sheet's groups, in registry order, filtered by `query` against
- *  each row's label and keys. Unbound actions are left out. */
 export function buildShortcutGroups(
   keybindMap: Map<string, ResolvedEntry>,
   query: string,
@@ -108,20 +98,12 @@ export function buildShortcutGroups(
   return groups;
 }
 
-/**
- * Read-only reference for every binding, layered over whatever is open so
- * checking a shortcut never means leaving the work. Rebinding stays on
- * Settings ▸ Shortcuts, one click away. Mounted only while open (see
- * `App`), so the filter starts empty each time.
- */
 export function ShortcutsSheet() {
   const mobile = useMobileLayout();
   const setOpen = useUIStore((s) => s.setShowShortcutsSheet);
   const { keybindMap } = useResolvedKeybinds();
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  // Escape reaches the sheet only through `closeOverlay`, which is
-  // rebindable, so the hint names whatever actually closes it.
   const closeKeys = useShortcutLabel("closeOverlay");
   const groups = useMemo(
     () => buildShortcutGroups(keybindMap, query),
@@ -201,8 +183,6 @@ export function ShortcutsSheet() {
               No shortcuts match “{query.trim()}”
             </p>
           ) : (
-            // A lone group (say, after filtering) takes the full width, so its
-            // keycaps sit at the dialog's edge, not beside an empty column.
             <div className={cn("gap-x-6", groups.length > 1 && "sm:columns-2")}>
               {groups.map((group) => (
                 <section
@@ -219,9 +199,6 @@ export function ShortcutsSheet() {
                         key={row.id}
                         className="flex min-h-7 items-center justify-between gap-3 py-0.5 text-body-sm"
                       >
-                        {/* Wraps instead of truncating: half of the 640px
-                            sheet is too narrow for labels such as "New
-                            workspace in current project". */}
                         <span className="min-w-0 leading-snug text-foreground">
                           {row.label}
                         </span>

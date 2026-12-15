@@ -1,5 +1,3 @@
-// Appended only to a TEMPORARY diagnostic copy of production precise_wheel.rs.
-// The adapter changes dispatch pacing; production input and duplicate logic stay.
 #[derive(Default)]
 struct DiagnosticGlide {
     template: Option<gdk::Event>,
@@ -27,8 +25,6 @@ impl DiagnosticGlide {
         let raw:*mut gdk::ffi::GdkEvent=event.to_glib_none().0;
         self.destination+=unsafe {(*raw).scroll.delta_y};
         let distance=self.destination-self.position;
-        // Viewport gain here is124px per GDK tick; keep duration comparable to
-        // Chromium's200ms small wheel glide, shorten accumulated larger moves.
         let pixel_distance=distance.abs()*124.0;
         self.duration=200.0-(pixel_distance-120.0).clamp(0.0,360.0)/360.0*100.0;
         if self.velocity*distance>0.0 {

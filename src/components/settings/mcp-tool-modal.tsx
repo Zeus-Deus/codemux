@@ -18,22 +18,11 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 
 interface Props {
-  /** Server whose tools we want to display. `null` closes the modal. */
   server: McpServerConfig | null;
-  /** Live runtime row for the server. Used to render an empty state
-   *  when the server isn't running yet. */
   runtime: McpServerRuntime | null;
   onClose: () => void;
 }
 
-/**
- * Stage 4 — settings tool-list modal. Click a server row → see every
- * tool it registered with descriptions.
- *
- * Mirrors `SkillViewModal` in shape: shadcn Dialog with a header
- * describing the server, an overflow-scrolled body listing each
- * tool, and a small empty state when nothing is available.
- */
 export function McpToolModal({ server, runtime, onClose }: Props) {
   const [tools, setTools] = useState<McpTool[]>([]);
   const [loading, setLoading] = useState(false);

@@ -107,7 +107,6 @@ describe("endpoint security", () => {
     expect(hint.secure).toBe(false);
     expect(hint.badge).toBe("Public");
     expect(hint.detail).toMatch(/internet/i);
-    // Still an insecure origin, so the browser-API caveat stays.
     expect(hint.detail).toMatch(/clipboard/i);
   });
 });
@@ -186,14 +185,12 @@ describe("groupEndpoints", () => {
       ep({ kind: "lan", group: "other", host: "fd00::5", url: "http://[fd00::5]:4377" }),
     ];
     const groups = groupEndpoints(eps);
-    // Ordered this_device → local_network → tailscale → other; no empty groups.
     expect(groups.map((g) => g.id)).toEqual([
       "this_device",
       "local_network",
       "tailscale",
       "other",
     ]);
-    // Only the catch-all group is collapsible.
     expect(groups.find((g) => g.id === "other")?.collapsible).toBe(true);
     expect(groups.find((g) => g.id === "this_device")?.collapsible).toBe(false);
   });
@@ -217,7 +214,6 @@ describe("groupEndpoints", () => {
       "public_internet",
       "other",
     ]);
-    // Never buried behind a disclosure — it may be the only way in.
     expect(groups.find((g) => g.id === "public_internet")?.collapsible).toBe(false);
   });
 
@@ -360,7 +356,6 @@ describe("bind scope", () => {
       "tailscale",
       "loopback",
     ]);
-    // Every option carries a label and a one-line explanation.
     for (const o of BIND_SCOPE_OPTIONS) {
       expect(o.label.length).toBeGreaterThan(0);
       expect(o.detail.length).toBeGreaterThan(0);
@@ -393,7 +388,6 @@ describe("classifyOriginHost", () => {
   it("treats LAN IPs and anything unrecognised as lan (conservative)", () => {
     expect(classifyOriginHost("192.168.1.42")).toBe("lan");
     expect(classifyOriginHost("10.0.0.9")).toBe("lan");
-    // 100.x outside the CGNAT /10 is public space, not tailnet.
     expect(classifyOriginHost("100.63.255.255")).toBe("lan");
     expect(classifyOriginHost("100.128.0.0")).toBe("lan");
     expect(classifyOriginHost("box.example.com")).toBe("lan");
@@ -421,13 +415,10 @@ describe("originSurvivesScope — rebind cutoff prediction", () => {
   });
 
   it("composes host + scope end to end", () => {
-    // A loopback browser (the e2e/pairing case) survives every scope — no cutoff.
     expect(originHostSurvivesScope("127.0.0.1", "loopback")).toBe(true);
     expect(originHostSurvivesScope("127.0.0.1", "tailscale")).toBe(true);
-    // A LAN browser is cut off by both narrower scopes.
     expect(originHostSurvivesScope("192.168.1.42", "tailscale")).toBe(false);
     expect(originHostSurvivesScope("192.168.1.42", "loopback")).toBe(false);
-    // A tailnet browser survives tailscale but not loopback-only.
     expect(originHostSurvivesScope("box.tail1234.ts.net", "tailscale")).toBe(true);
     expect(originHostSurvivesScope("box.tail1234.ts.net", "loopback")).toBe(false);
   });
@@ -435,8 +426,6 @@ describe("originSurvivesScope — rebind cutoff prediction", () => {
 
 describe("isRebindDisconnectError — expected, not a failure", () => {
   it("classifies the transport's disconnect signals as expected", () => {
-    // What the shim's reconnecting transport rejects an in-flight invoke with
-    // when a rebind (port/scope change) drops the socket before it can answer.
     expect(isRebindDisconnectError(new Error("web-remote: connection lost"))).toBe(
       true,
     );
@@ -445,13 +434,10 @@ describe("isRebindDisconnectError — expected, not a failure", () => {
         new Error('web-remote: not connected (cannot invoke "web_remote_set_config")'),
       ),
     ).toBe(true);
-    // A bare string reason (some transports reject with the raw message).
     expect(isRebindDisconnectError("web-remote: connection lost")).toBe(true);
   });
 
   it("does NOT swallow a genuine backend error", () => {
-    // e.g. Tailscale scope with no tailnet address — the server rejects and
-    // keeps the old scope; that must still surface as an error.
     expect(
       isRebindDisconnectError(
         new Error("No Tailscale address found — connect Tailscale or choose a different access scope"),
@@ -553,14 +539,12 @@ describe("describeExposure", () => {
       expect(text).not.toMatch(/reach it from anywhere/);
       expect(text).toMatch(/nothing can reach this machine/);
     }
-    // With the listener up, only the local reach is claimed.
     const lanUp = describeExposure(
       base({ lan_enabled: true, relay_mode_enabled: true, relay_running: false }),
     );
     expect(lanUp).toMatch(/listens on this device only/);
     expect(lanUp).toMatch(/From-anywhere access isn't working right now/);
     expect(lanUp).not.toMatch(/reach it from anywhere/);
-    // Both down.
     expect(
       describeExposure(
         base({
@@ -583,8 +567,6 @@ describe("describeExposure", () => {
         base({ enabled: false, lan_enabled: true, bind_scope: "tailscale" }),
       ),
     ).toMatch(/Turning this on starts a server that listens on your Tailscale address/);
-    // A legacy status without `lan_enabled` still had its listener, now
-    // defaulting to loopback when the scope is missing.
     expect(describeExposure(base({ enabled: false }))).toMatch(
       /this device only/,
     );

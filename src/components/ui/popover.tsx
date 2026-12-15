@@ -26,7 +26,6 @@ function PopoverContent({
   className,
   align = "center",
   sideOffset = 4,
-  // Popups never sit flush with the window edge; callers may still override.
   collisionPadding = 8,
   portal = true,
   ...props

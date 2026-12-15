@@ -93,16 +93,10 @@ describe("SideChatPane", () => {
     const row = screen.getByTestId("side-chat-model");
     expect(row).toHaveTextContent("Answered by Opus 5.5·High effort");
     expect(row.querySelector("img")).toHaveAttribute("data-provider", "claude");
-    // No picker: the row is plain text.
     expect(row.querySelector("button")).toBeNull();
-    // It sits under the reply box, where the main composer has its scope
-    // strip, so the two boxes line up across the panes.
     const box = screen.getByRole("textbox", { name: "Reply in this side chat" });
     expect(box.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(box.closest("[data-slot=input-group]")).toHaveClass("rounded-lg");
-    // The send circle keeps the main composer's 5px inset: the primitive's
-    // outward pull on an end button is cancelled, and the line height is a
-    // whole pixel so the box stays exactly 44px.
     expect(screen.getByRole("button", { name: "Send reply" }).parentElement).toHaveClass(
       "has-[>button]:mr-0",
     );

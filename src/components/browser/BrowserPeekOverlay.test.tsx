@@ -205,13 +205,9 @@ describe("BrowserPeekOverlay", () => {
     renderOverlay();
     const notCancelled = fireEvent.keyDown(window, { key: "Escape" });
     expect(useBrowserPeekStore.getState().isOpen("ws-1")).toBe(false);
-    // Claimed, so the chat composer's Escape-to-stop leaves the run alone.
     expect(notCancelled).toBe(false);
   });
 
-  // Promote docks the session into the right-panel deck rather than
-  // splitting a pane: the deck is the browser's one persistent home, so the
-  // peek graduates into it instead of creating a second place to live.
   it("promotes into the right-panel deck and closes the peek", async () => {
     setAppState([makeSession()]);
     useBrowserPeekStore.getState().open("ws-1");
@@ -226,8 +222,6 @@ describe("BrowserPeekOverlay", () => {
     });
   });
 
-  // A session the user can already see in the deck is not a "background"
-  // session — offering to reveal it would be offering a second copy.
   it("does not render for a session docked in the right panel", () => {
     setAppState([makeSession({ right_panel_docked: true })]);
     useBrowserPeekStore.getState().open("ws-1");
@@ -241,14 +235,12 @@ describe("BrowserPeekOverlay", () => {
     renderOverlay();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
-    // Switch A → B: the overlay's effect must clear the stale open state.
     act(() => {
       setAppState([makeSession()], { workspace_id: "ws-2" });
     });
     expect(useBrowserPeekStore.getState().openWorkspaceId).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Back to A: the peek must stay closed until explicitly re-opened.
     act(() => {
       setAppState([makeSession()]);
     });
@@ -287,7 +279,6 @@ describe("BrowserPeekOverlay", () => {
       useBrowserPeekStore.getState().open("ws-1");
       const { container } = renderOverlay();
       const dialog = screen.getByRole("dialog");
-      // Clear of the Workspace details card pinned top-right.
       expect(dialog).toHaveClass("right-3.5");
       expect(dialog).not.toHaveClass("top-3.5");
       expect(dialog.style.bottom).toBe("14px");
@@ -316,7 +307,6 @@ describe("BrowserPeekOverlay", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.style.bottom).toBe("14px");
 
-    // A tab switch mounts the chat's composer under the peek's corner.
     const dock = document.createElement("div");
     dock.setAttribute("data-composer-dock", "");
     await act(async () => {

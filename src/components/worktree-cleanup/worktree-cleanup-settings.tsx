@@ -10,8 +10,6 @@ import { openWorktreeCleanup } from "./worktree-cleanup-store";
 
 const AUTO_KEY = "worktree_cleanup.auto";
 
-/** Settings → Archive: the automatic-cleanup switch and the manual review.
- *  Desktop only: a paired browser can't reach the cleanup commands. */
 export function WorktreeCleanupSettings() {
   return isRemoteClient() ? null : <WorktreeCleanupRows />;
 }
@@ -30,8 +28,6 @@ function WorktreeCleanupRows() {
         else settings[AUTO_KEY] = value;
         return { settings };
       });
-    // The backend command persists the value, so the store is only updated
-    // locally here, and rolled back if the write fails.
     apply(String(enabled));
     worktreeCleanupSetAuto(enabled).catch((err: unknown) => {
       apply(previous);

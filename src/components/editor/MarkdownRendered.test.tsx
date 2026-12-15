@@ -349,10 +349,6 @@ describe("MarkdownRendered", () => {
   });
 
   it("skips re-render when parent re-renders with reference-equal props", () => {
-    // Regression guard for the streaming-jank fix: WorkspaceMain re-renders
-    // on every backend tick and EditorPane with it. Without React.memo,
-    // react-markdown would re-parse the whole document each time. A memo
-    // bail-out keeps the rendered node identical across parent renders.
     function Harness({ tick }: { tick: number }) {
       void tick;
       return <MarkdownRendered content="![pic](./x.png)" filePath="/r/d.md" />;
@@ -404,7 +400,6 @@ describe("MarkdownRendered", () => {
       "mock-asset:/repo/assets/logo/logo.svg",
     );
     expect(imgs[1].getAttribute("src")).toBe("mock-asset:/repo/assets/home.png");
-    // Raw HTML renders as elements (rehypeRaw), not escaped text.
     expect(container.querySelector("div[align='center'] h1")?.textContent).toBe(
       "Codemux",
     );

@@ -1,13 +1,3 @@
-//! Launch-time model list for the Gemini CLI.
-//!
-//! Gemini isn't a chat provider in Codemux (no SDK adapter, no entry in
-//! [`ProviderKind`](crate::agent_provider::ProviderKind)), so the launch
-//! picker has its own thin path: a hand-maintained fallback, plus a
-//! live harvest against Google's `generativelanguage` API when
-//! `GEMINI_API_KEY` is in the environment. New Gemini text-generation
-//! models surface in the picker automatically for users with an API
-//! key; everyone else sees the maintained list.
-
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,8 +5,6 @@ use serde::{Deserialize, Serialize};
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const HARVEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Shape returned to the frontend launch picker. Matches the shape of
-/// `LaunchModel` on the TypeScript side (`src/lib/launch-models.ts`).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LaunchGeminiModel {
     pub id: String,
@@ -38,10 +26,6 @@ struct ApiModelsResponse {
     models: Vec<ApiModel>,
 }
 
-/// Maintained fallback served when no API key is set (or the harvest
-/// fails). Replaces the previous frontend `GEMINI_MODELS` constant —
-/// keeping the canonical list on the backend so the frontend never has
-/// to be touched when Google ships a new headline model.
 pub fn maintained_gemini_models() -> Vec<LaunchGeminiModel> {
     vec![
         LaunchGeminiModel {
@@ -55,9 +39,6 @@ pub fn maintained_gemini_models() -> Vec<LaunchGeminiModel> {
     ]
 }
 
-/// Live-harvest the Gemini model list from Google. Returns the
-/// filtered text-generation models on success. The caller is expected
-/// to fall back to [`maintained_gemini_models`] on error.
 async fn harvest_gemini_models() -> Result<Vec<LaunchGeminiModel>, String> {
     let api_key = std::env::var("GEMINI_API_KEY")
         .ok()
@@ -100,9 +81,6 @@ async fn harvest_gemini_models_from(
     Ok(filter_and_map(parsed.models))
 }
 
-/// Pure transformer — keep only Gemini text-generation models, strip
-/// the `models/` prefix the API tags onto every name, and fall back to
-/// the bare id as the label when `displayName` is missing.
 fn filter_and_map(raw: Vec<ApiModel>) -> Vec<LaunchGeminiModel> {
     raw.into_iter()
         .filter(|m| {
@@ -125,10 +103,6 @@ fn filter_and_map(raw: Vec<ApiModel>) -> Vec<LaunchGeminiModel> {
         .collect()
 }
 
-/// Tauri command — returns the live model list when `GEMINI_API_KEY`
-/// is in the environment, otherwise the maintained fallback. Any
-/// failure inside the live path logs and falls back so the picker is
-/// never blank.
 #[tauri::command]
 pub async fn list_launch_gemini_models() -> Result<Vec<LaunchGeminiModel>, String> {
     if std::env::var("GEMINI_API_KEY")
@@ -137,9 +111,6 @@ pub async fn list_launch_gemini_models() -> Result<Vec<LaunchGeminiModel>, Strin
     {
         match harvest_gemini_models().await {
             Ok(live) if !live.is_empty() => Ok(live),
-            // Empty live response (filtered to zero models for some
-            // reason) — surface the maintained list rather than an
-            // empty popover.
             Ok(_) => Ok(maintained_gemini_models()),
             Err(err) => {
                 eprintln!(
@@ -169,21 +140,15 @@ mod tests {
     fn filter_keeps_gemini_text_models_and_strips_models_prefix() {
         let raw = vec![
             api_model("models/gemini-2.5-pro", "Gemini 2.5 Pro", &["generateContent"]),
-            // Not a gemini- prefix — drop.
             api_model("models/embedding-001", "Embedding", &["generateContent"]),
-            // Gemma family — drop.
             api_model("models/gemma-1", "Gemma 1", &["generateContent"]),
-            // No `models/` prefix — drop.
             api_model("naked-gemini-3", "Naked", &["generateContent"]),
-            // Empty displayName — falls back to id.
             api_model("models/gemini-3.0-flash", "", &["generateContent"]),
-            // No generateContent support — drop.
             api_model("models/gemini-2.0-flash", "Old", &["countTokens"]),
         ];
         let result = filter_and_map(raw);
         let ids: Vec<&str> = result.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, vec!["gemini-2.5-pro", "gemini-3.0-flash"]);
-        // Empty display falls back to id.
         let flash = result
             .iter()
             .find(|x| x.id == "gemini-3.0-flash")

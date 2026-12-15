@@ -7,14 +7,6 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { COPY_FAILED_MESSAGE, copyToClipboard } from "@/lib/clipboard";
 import { manualUpdateCommand, releasePageUrl } from "@/lib/update-release";
 
-/**
- * Opaque card shell for the update toast.
- *
- * Custom sonner toasts (`toast.custom`) do NOT inherit the `--normal-bg`
- * styling the `<Toaster>` applies to standard toasts, so without an
- * explicit background the toast renders see-through and unreadable. This
- * shell pins the solid floating-panel surface (`bg-popover` + `shadow-float`).
- */
 function ToastShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="w-85 max-w-full rounded-lg bg-popover px-4 py-3.5 text-popover-foreground shadow-float">
@@ -23,12 +15,6 @@ function ToastShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-/**
- * Hint shown when a paired remote device is attached: restarting the desktop
- * to apply an update briefly disconnects those devices, so the restart is a
- * deliberate choice rather than an automatic one (the update-while-remote
- * defer policy). Desktop-only.
- */
 function RemoteConnectedHint() {
   return (
     <p className="mb-2.5 flex items-start gap-1.5 text-label text-muted-foreground">
@@ -38,10 +24,6 @@ function RemoteConnectedHint() {
   );
 }
 
-/**
- * The command a package-manager install runs to update, with a copy button.
- * Holds its own "copied" state so the confirmation survives toast re-renders.
- */
 function UpdateCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
@@ -111,8 +93,6 @@ export function UpdateToast() {
     const openRelease = () => openUrl(releasePageUrl(updateVersion));
 
     const render = () => {
-      // Remote (browser) client: no updater plugin. Offer to ask the desktop
-      // to update + restart itself; the desktop runs its own standard flow.
       if (isRemote) {
         return (
           <ToastShell>
@@ -185,7 +165,6 @@ export function UpdateToast() {
               >
                 Restart Now
               </Button>
-              {/* The app-menu footer keeps "Restart to update" reachable. */}
               <Button size="sm" variant="ghost" onClick={dismiss}>
                 Later
               </Button>

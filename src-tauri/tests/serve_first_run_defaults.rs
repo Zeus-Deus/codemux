@@ -1,22 +1,3 @@
-//! `codemux serve` on a machine with nothing configured: first-run defaults,
-//! and a settings row that afterwards describes what is actually running.
-//!
-//! Companion to `serve_persisted_config.rs` (which covers the
-//! already-configured box). Scope resolution is: an
-//! explicit `--scope` wins; no flag on an already-enabled config keeps its
-//! scope; no flag on first run defaults to `loopback`. An SSH tunnel or relay
-//! can carry traffic to the local listener. This asserts the third branch
-//! end-to-end, and that the enable writes back a row matching the live server
-//! (so the next boot restores the same thing).
-//!
-//! Isolation: as in the sibling tests, every state dir is repointed at a
-//! throwaway tempdir before the app boots. `--port` is an ephemeral free port
-//! and the server is disabled again at the end, so the loopback bind never
-//! reuses the real default port.
-//!
-//! Unix-only: `tauri::test` needs WebView2Loader.dll at process startup on
-//! Windows (same gate as the other headless-serve tests).
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -26,8 +7,6 @@ use std::time::Duration;
 use codemux_lib::web_remote::serve::{serve_startup, ServeOptions};
 use codemux_lib::web_remote;
 
-/// Point every state-dir resolver at `tmp` and defuse boot side effects a
-/// headless test should not perform. Must run BEFORE the app boots.
 fn isolate_env(tmp: &std::path::Path) {
     for (key, sub) in [
         ("HOME", ""),
@@ -87,7 +66,6 @@ fn serve_first_run_defaults_and_persists_what_it_bound() {
     let tmp = tempfile::tempdir().expect("tempdir");
     isolate_env(tmp.path());
 
-    // Nothing configured: the settings row does not exist yet.
     {
         let db = codemux_lib::database::init_database().expect("open isolated db");
         let cfg = web_remote::load_config_from_db(&db);
@@ -110,7 +88,6 @@ fn serve_first_run_defaults_and_persists_what_it_bound() {
     ))
     .expect("first-run serve startup should bind");
 
-    // First-run scope default is loopback; the explicit `--port` is honoured.
     assert_eq!(
         result.status.bind_scope,
         web_remote::BIND_SCOPE_LOOPBACK,
@@ -124,8 +101,6 @@ fn serve_first_run_defaults_and_persists_what_it_bound() {
     );
     wait_healthy(&format!("http://127.0.0.1:{port}"));
 
-    // The persisted row now describes what is actually running, so the next
-    // boot (`restore_on_boot`, or another `serve`) restores the same thing.
     let persisted = {
         let db = codemux_lib::database::init_database().expect("reopen isolated db");
         web_remote::load_config_from_db(&db)

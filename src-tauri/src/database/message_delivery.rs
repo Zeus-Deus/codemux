@@ -1,4 +1,3 @@
-//! Message metadata and the durable delivery/outbox journal.
 use super::DatabaseStore;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -89,7 +88,6 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
             .any(|name| name.is_ok_and(|name| name == column));
         if !present { conn.execute_batch(&format!("ALTER TABLE agent_message_deliveries ADD COLUMN {column} {definition}")).map_err(|e| e.to_string())?; }
     }
-    // Preserve Stop intent from journals written before hold reasons existed.
     conn.execute("UPDATE agent_message_deliveries SET hold_reason='stop' WHERE state='held' AND hold_reason IS NULL AND error LIKE 'Thread stopped%'",[]).map_err(|e|e.to_string())?;
     Ok(())
 }
@@ -145,7 +143,6 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeliveryRecord> {
 }
 const COLUMNS: &str = "id,thread_id,message_id,payload,epoch,generation,attempt_id,state,principal,operation_id,queued_id,turn_id,result,error,attempted,dispatch_payload,attempt_count,origin_notified,hold_reason";
 
-/// Called inside the session merge transaction, before deleting aliases.
 pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &str) -> Result<(), String> {
     for source in merged {
         conn.execute("INSERT INTO agent_thread_delivery_state(thread_id,generation,stopped)
@@ -162,13 +159,10 @@ pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &st
             WHERE thread_id=?1 AND delivery_id IS NOT NULL",params![source,survivor]).map_err(|e|e.to_string())?;
         conn.execute("DELETE FROM agent_thread_delivery_state WHERE thread_id=?1",[source]).map_err(|e|e.to_string())?;
     }
-    // Both aliases now share the survivor's Stop fence. Existing held and
-    // disposed states remain authoritative; merging never rearms them.
     conn.execute("UPDATE agent_message_deliveries SET generation=COALESCE((SELECT generation FROM agent_thread_delivery_state WHERE thread_id=?1),0) WHERE thread_id=?1 AND attempted=0",[survivor]).map_err(|e|e.to_string())?;
     Ok(())
 }
 
-/// Optional outside-controller receipt, admitted atomically with its effect.
 pub struct DeliveryOperation<'a> {
     pub principal: &'a str,
     pub key: &'a str,
@@ -191,8 +185,6 @@ impl DatabaseStore {
         let rows=stmt.query_map([thread],|r|r.get(0)).map_err(|e|e.to_string())?;
         rows.collect::<Result<_,_>>().map_err(|e|e.to_string())
     }
-    /// A legacy saved replay can be stopped before it gets a native queue ID.
-    /// Retain its new journal identity on the original saved row for retry.
     pub(crate) fn retain_saved_message_delivery(&self, thread: &str, queued: &str, message: &str) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e|e.to_string())?;
@@ -207,8 +199,6 @@ impl DatabaseStore {
         if n == 0 {
             return Err("Saved message identity no longer owns this queue row, or may already have reached the provider".into());
         }
-        // The saved row remains until acceptance, but its old in-process queue
-        // admission is retired before a replay can acquire a new queue ID.
         tx.execute("INSERT INTO agent_chat_messages(thread_id,payload) SELECT ?1,json_object('type','native_queue_control','thread_id',?1,'queued_id',?2,'disposition','cancelled','turn_id',NULL,'steered',json('false')) WHERE EXISTS (SELECT 1 FROM agent_chat_sessions WHERE thread_id=?1)",params![thread,queued]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())
     }
@@ -233,8 +223,6 @@ impl DatabaseStore {
             Ok(())
         }
     }
-    /// An explicit user release re-arms only provider-owned queued work.
-    /// Pending machine wakes disposed by Stop must never walk back in.
     pub fn resume_message_delivery_thread(&self, thread: &str) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare("UPDATE agent_message_deliveries SET state=CASE WHEN queued_id IS NOT NULL THEN 'queued' WHEN json_extract(payload,'$.origin')='controller' AND dispatch_owned=0 THEN 'pending' WHEN json_extract(payload,'$.origin')='user' AND dispatch_owned=0 THEN 'rejected' ELSE 'preparing' END,generation=COALESCE((SELECT generation FROM agent_thread_delivery_state WHERE thread_id=?1),0),error=NULL,hold_reason=NULL
@@ -242,8 +230,6 @@ impl DatabaseStore {
         let rows = stmt.query_map([thread], |r|r.get(0)).map_err(|e|e.to_string())?;
         rows.collect::<Result<_,_>>().map_err(|e|e.to_string())
     }
-    /// A failed human release restores only the work it resumed, without
-    /// overwriting acceptance or a later Stop.
     pub fn rehold_message_deliveries(&self, ids: &[String]) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         for id in ids {
@@ -251,8 +237,6 @@ impl DatabaseStore {
         }
         Ok(())
     }
-    /// A human promotion retries just this definite-no-send queue item.
-    /// Its retained checkpoint still verifies live authority before dispatch.
     pub fn rearm_promoted_message_delivery(&self, thread: &str, queued: &str) -> Result<(), String> {
         self.conn.lock().unwrap().execute("UPDATE agent_message_deliveries SET state='queued',hold_reason=NULL,error=NULL,generation=COALESCE((SELECT generation FROM agent_thread_delivery_state WHERE thread_id=?1),0) WHERE thread_id=?1 AND queued_id=?2 AND state='held' AND attempted=0 AND hold_reason IN ('refused','recovery')",params![thread,queued]).map(drop).map_err(|e|e.to_string())
     }
@@ -267,7 +251,6 @@ impl DatabaseStore {
     pub fn acknowledge_message_delivery(&self, thread: &str, id: &str) -> Result<(), String> {
         self.conn.lock().unwrap().execute("UPDATE agent_message_deliveries SET attention_acknowledged=1 WHERE thread_id=?1 AND id=?2 AND state IN ('held','held_unknown','rejected')", params![thread,id]).map(drop).map_err(|e|e.to_string())
     }
-    /// Explicit retry is safe only when no provider submission was attempted.
     pub fn retry_message_delivery(&self, thread: &str, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute("UPDATE agent_message_deliveries SET state='pending',attempt_count=0,retry_at=NULL,error=NULL,attention_acknowledged=0,
@@ -276,8 +259,6 @@ impl DatabaseStore {
         if n==0 { return Err("Delivery may already have reached the provider; automatic replay is held".into()); }
         Ok(())
     }
-    /// Only the explicit remote-result action calls this, after checking the
-    /// delegation ledger and live authority. Stop never automatically rearms it.
     pub(crate) fn rearm_remote_result_delivery(&self, thread: &str, task: &str) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -316,8 +297,6 @@ impl DatabaseStore {
         tx.commit().map_err(|e| e.to_string())
     }
 
-    /// New human instructions supersede only definite-no-send resume intent.
-    /// Completed task reports retain their independent delivery ownership.
     pub fn dispose_superseded_resume_deliveries(&self, thread: &str) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e|e.to_string())?;
@@ -402,8 +381,6 @@ impl DatabaseStore {
     pub fn claim_message_delivery(&self, id: &str) -> Result<bool, String> {
         self.conn.lock().unwrap().execute("UPDATE agent_message_deliveries SET state='preparing',dispatch_owned=1,attempt_count=attempt_count+1,updated_at=datetime('now') WHERE id=?1 AND state='pending'",[id]).map(|n|n==1).map_err(|e|e.to_string())
     }
-    /// Called at the adapter's actual dispatch boundary, after all fallible
-    /// authority checks. A crash from this point is possible acceptance.
     pub fn message_delivery_submitting(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute("UPDATE agent_message_deliveries SET state=CASE WHEN state='accepted' THEN state ELSE 'submitting' END,attempted=1,updated_at=datetime('now') WHERE id=?1 AND state IN ('preparing','queued','submitting','accepted') AND generation=COALESCE((SELECT generation FROM agent_thread_delivery_state WHERE thread_id=agent_message_deliveries.thread_id),0)",[id]).map_err(|e|e.to_string())?;
@@ -413,8 +390,6 @@ impl DatabaseStore {
         super::delegation_tasks::activate_message_causation(&conn, id)?;
         Ok(())
     }
-    /// Adapter-owned exact-byte evidence can narrow the generic pre-send
-    /// claim. Never infer this from an error string or missing acknowledgement.
     pub(crate) fn confirm_message_delivery_before_send(&self, id: &str) -> Result<(), String> {
         let n = self.conn.lock().unwrap().execute("UPDATE agent_message_deliveries SET attempted=0,state='held',error='Native writer confirmed no bytes were sent' WHERE id=?1 AND state IN ('preparing','submitting','held','held_unknown','pending')",[id]).map_err(|e|e.to_string())?;
         if n > 0 { self.finish_message_delivery(id,"held",None,Some("Native writer confirmed no bytes were sent"))?; }
@@ -429,7 +404,6 @@ impl DatabaseStore {
     ) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        // A queued dispatch can beat the admission ACK; accepted evidence wins.
         if state == "queued" {
             tx.execute("UPDATE agent_message_deliveries SET queued_id=COALESCE(json_extract(?2,'$.queued_id'),queued_id) WHERE id=?1 AND state='cancelled'", params![id,result.map(Value::to_string)]).map_err(|e|e.to_string())?;
         }
@@ -477,8 +451,6 @@ impl DatabaseStore {
         Ok(())
     }
     pub fn fail_message_delivery(&self, id: &str, error: &str) -> Result<String, String> {
-        // Give-up clears dispatch ownership even when Stop already held the
-        // row. A later human release can hand definite-no-send work to the outbox.
         self.conn.lock().unwrap().execute("UPDATE agent_message_deliveries SET dispatch_owned=0 WHERE id=?1",[id]).map_err(|e|e.to_string())?;
         let record = self.message_delivery(id)?.ok_or("delivery_not_found")?;
         if !matches!(record.state.as_str(), "preparing" | "submitting" | "queued") { return Ok(record.state); }
@@ -491,14 +463,10 @@ impl DatabaseStore {
         self.finish_message_delivery(id, state, None, Some(error))?;
         Ok(state.into())
     }
-    /// Interrupted preparation is definitely before send. Ordinary user queues
-    /// remain manual; the machine completion outbox resumes independently.
     pub fn recover_message_deliveries(&self, epoch: &str) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e|e.to_string())?;
         let conn = &tx;
-        // The envelope and native_user_control correlation commit atomically,
-        // before the delivery ACK. Recover that identity even if turn_id is NULL.
         conn.execute("UPDATE agent_message_deliveries SET turn_id=COALESCE(NULLIF(turn_id,''),(
             SELECT json_extract(c.payload,'$.turn_id') FROM agent_chat_messages m JOIN agent_chat_messages c
             ON c.thread_id=m.thread_id AND json_extract(c.payload,'$.type')='native_user_control'
@@ -510,8 +478,6 @@ impl DatabaseStore {
             AND json_extract(m.payload,'$.turn_id')=agent_message_deliveries.turn_id
             AND ((json_extract(m.payload,'$.type')='native_prompt_accepted' AND json_extract(m.payload,'$.delivery_id')=agent_message_deliveries.id)
                 OR (json_extract(agent_message_deliveries.payload,'$.provider') IN ('claude','codex','opencode') AND json_extract(m.payload,'$.type')='turn_completed')))",[]).map_err(|e|e.to_string())?;
-        // For native ACK adapters the correlated envelope is written after
-        // actual acceptance. ACP worker ACKs alone remain ambiguous.
         conn.execute("UPDATE agent_message_deliveries SET state='accepted',error=NULL WHERE state IN ('submitting','held_unknown')
             AND json_extract(payload,'$.provider') IN ('claude','codex','opencode') AND EXISTS (
                 SELECT 1 FROM agent_chat_messages m JOIN agent_chat_messages c ON c.thread_id=m.thread_id
@@ -526,8 +492,6 @@ impl DatabaseStore {
             error=json_object('code','delivery_held','message',(SELECT error FROM agent_message_deliveries WHERE id=delivery_id))
             WHERE delivery_id IN (SELECT id FROM agent_message_deliveries WHERE state IN ('held','held_unknown'))",[]).map_err(|e|e.to_string())?;
         retire_automatic_queues(conn, None)?;
-        // The worker owns recovered wakes; old queue IDs must never identify
-        // their next attempt, nor authorize a saved-row replay.
         conn.execute("UPDATE agent_message_deliveries SET queued_id=NULL,result=NULL WHERE state='pending' AND json_extract(payload,'$.origin') NOT IN ('user','controller')", []).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())
     }
@@ -548,7 +512,6 @@ impl DeliveryRecord {
     }
 }
 
-/// The sole Stop writer, shared by recursive task cancellation.
 pub(super) fn stop_in_transaction(conn: &Connection, thread: &str) -> Result<(), String> {
         conn.execute("INSERT INTO agent_thread_delivery_state (thread_id,generation,stopped) VALUES (?1,1,0) ON CONFLICT(thread_id) DO UPDATE SET generation=generation+1,stopped=0",[thread]).map_err(|e|e.to_string())?;
         conn.execute("UPDATE agent_message_deliveries SET state=CASE WHEN attempted=1 THEN CASE WHEN json_extract(payload,'$.origin')='user' THEN 'rejected' ELSE 'held_unknown' END WHEN json_extract(payload,'$.origin') IN ('user','controller') THEN 'held' ELSE 'cancelled' END,hold_reason='stop',error='Thread stopped; explicit messages held and automatic wakes disposed' WHERE thread_id=?1 AND state IN ('pending','preparing','queued','submitting')",[thread]).map_err(|e|e.to_string())?;
@@ -557,8 +520,6 @@ pub(super) fn stop_in_transaction(conn: &Connection, thread: &str) -> Result<(),
         Ok(())
 }
 
-/// Retire only automatic wake queue ownership, atomically with its journal
-/// transition. Explicit messages retain their saved row and original identity.
 fn retire_automatic_queues(conn: &Connection, thread: Option<&str>) -> Result<(), String> {
     conn.execute("INSERT INTO agent_chat_messages(thread_id,payload)
         SELECT d.thread_id,json_object('type','native_queue_control','thread_id',d.thread_id,'queued_id',d.queued_id,'disposition','cancelled','turn_id',NULL,'steered',json('false'))
@@ -623,8 +584,6 @@ pub(super) fn admit_in_transaction(
                 .as_str()
                 .is_some_and(|kind| matches!(kind, "delegated_task" | "remote_task" | "subagent"))
         {
-            // Existing terminal task reports have one immutable version. PR2's
-            // task publisher can supply later canonical result versions here.
             let version = payload["provenance"]["notification"]["result_version"]
                 .as_u64()
                 .unwrap_or(1);
@@ -702,7 +661,6 @@ mod tests {
             db.append_agent_chat_message("receiver",&json!({"type":"turn_completed","turn_id":"turn","status":{"kind":"error","subtype":"acp_error"}}).to_string()).unwrap();
             if accepted {
                 db.accept_message_delivery_prompt("message","turn").unwrap();
-                // Recover the durable response marker after an interrupted ACK update.
                 db.conn.lock().unwrap().execute("UPDATE agent_message_deliveries SET state='submitting' WHERE id='message'",[]).unwrap();
             }
             db.recover_message_deliveries("new").unwrap();
@@ -881,7 +839,6 @@ mod tests {
         admit(&db, "message");
         assert!(db.claim_message_delivery("message").unwrap());
         db.message_delivery_submitting("message").unwrap();
-        // The adapter sent bytes, then lost its ACK/process. Reopen real rows.
         let root = tempfile::tempdir().unwrap();
         let reopened = db.control_fixture_snapshot(&root.path().join("unknown.sqlite"));
         reopened.recover_message_deliveries("epoch-b").unwrap();

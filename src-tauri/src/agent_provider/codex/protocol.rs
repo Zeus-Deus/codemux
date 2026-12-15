@@ -1,36 +1,3 @@
-//! Wire-level JSON-RPC types spoken between Codemux and the `codex
-//! app-server` subprocess.
-//!
-//! # Convention
-//!
-//! The Codex app-server uses `camelCase` on the wire (matching the
-//! JavaScript/TypeScript host that originally drives it). These Rust
-//! structs mirror that convention via `#[serde(rename_all = "camelCase")]`
-//! unless a struct is purely internal-to-this-module. Every public
-//! request/response/notification type carries a doc comment linking it to
-//! the method it describes.
-//!
-//! # Shape
-//!
-//! * [`InitializeParams`], [`ThreadStartParams`], [`ThreadResumeParams`],
-//!   [`TurnStartParams`], [`TurnInterruptParams`],
-//!   [`ThreadRollbackParams`] — client → server requests.
-//! * [`ThreadStartResponse`], [`TurnStartResponse`],
-//!   [`AccountReadResponse`] — response payloads we care about.
-//! * [`NotificationMessage`] — server → client notifications,
-//!   discriminated on the JSON-RPC `method` field.
-//! * [`ServerRequestMessage`] — server → client requests requiring a
-//!   response, discriminated on method.
-//! * [`ServerRequestMessage::response`] — the payload we send back to
-//!   resolve one, shaped per method as the app-server v2 protocol expects.
-//!
-//! # Fallback variants
-//!
-//! Both [`NotificationMessage`] and [`ServerRequestMessage`] include an
-//! `Unknown` variant so the adapter never drops an upstream message — the
-//! translator promotes unknowns to
-//! [`ProviderRuntimeEvent::RuntimeWarning`](crate::agent_provider::ProviderRuntimeEvent::RuntimeWarning).
-
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -52,9 +19,6 @@ use crate::agent_provider::ApprovalDecision;
 /// nothing misbehaves silently.
 ///
 pub const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS: &[&str] = &[
-    // Current app-server wording when the persisted rollout is absent. This
-    // is the real-world desktop-restart case that originally exposed the
-    // incomplete inferred list below.
     "no rollout found",
     "thread not found",
     "missing thread",
@@ -63,93 +27,51 @@ pub const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS: &[&str] = &[
     "thread does not exist",
 ];
 
-// ---------------------------------------------------------------------------
-// initialize
-// ---------------------------------------------------------------------------
-
-/// Parameters for the `initialize` JSON-RPC method.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
-    /// Client identification, shown in Codex server-side logs / tracing.
     pub client_info: ClientInfo,
-    /// Feature toggles the client is asserting support for.
     pub capabilities: Capabilities,
 }
 
-/// Human-meaningful client identification block sent during `initialize`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientInfo {
-    /// Machine-parsable identifier.
     pub name: String,
-    /// Human-readable product name.
     pub title: String,
-    /// Client semver.
     pub version: String,
 }
 
-/// Capability flags sent during `initialize`.
-///
-/// Codex currently only cares about the `experimentalApi` flag; we mirror
-/// the `camelCase` wire shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
-    /// Opts into the experimental API surface Codex exposes to upstream
-    /// clients. Mirrors the upstream default.
     pub experimental_api: bool,
 }
 
-// ---------------------------------------------------------------------------
-// thread/start and thread/resume
-// ---------------------------------------------------------------------------
-
-/// Parameters for the `thread/start` JSON-RPC method.
-///
-/// All fields except `experimental_raw_events` are optional and reflect
-/// user-chosen session overrides.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStartParams {
-    /// Model identifier to bind to this session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Service-tier override. The outer option controls omission; the inner
-    /// option lets callers send an explicit JSON null to clear a global tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<Option<String>>,
-    /// Working directory for the new thread.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
-    /// Collaboration-mode string (maps roughly to runtime modes like
-    /// `"auto-accept"` / `"interactive"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collaboration_mode: Option<String>,
     /// Approval policy — one of `"untrusted" | "on-request" | "never"`.
     /// Paired with `sandbox` via the Codex runtime-mode table.
     #[serde(skip_serializing_if = "Option::is_none", rename = "approvalPolicy")]
     pub approval_policy: Option<String>,
-    /// Sandbox mode — one of `"read-only" | "workspace-write" |
-    /// "danger-full-access"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// Provider-neutral tools supplied by Codemux for this thread. Codex
-    /// persists these definitions with the thread, so resumed threads keep
-    /// the same tool surface while calls are routed through the live registry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_tools: Option<Vec<DynamicToolSpec>>,
-    /// Whether to subscribe to raw experimental events. We always send
-    /// `false` — the canonical event schema is synthesised from the
-    /// documented notifications.
     pub experimental_raw_events: bool,
 }
 
-/// A function-style dynamic tool accepted by `thread/start`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum DynamicToolSpec {
-    /// A top-level callable function. Codemux uses the registry's stable,
-    /// server-prefixed tool name to avoid collisions across MCP servers.
     Function {
         name: String,
         description: String,
@@ -160,7 +82,6 @@ pub enum DynamicToolSpec {
     },
 }
 
-/// Parameters Codex sends with an `item/tool/call` server request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicToolCallParams {
@@ -172,12 +93,9 @@ pub struct DynamicToolCallParams {
     pub arguments: Value,
 }
 
-/// Parameters for the `thread/resume` JSON-RPC method. Shares most fields
-/// with [`ThreadStartParams`] but adds the `thread_id` to resume.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResumeParams {
-    /// Codex's opaque thread identifier, retrieved from the resume cursor.
     pub thread_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -194,20 +112,11 @@ pub struct ThreadResumeParams {
     pub experimental_raw_events: bool,
 }
 
-/// Response to `thread/start` / `thread/resume`.
-///
-/// Codex has historically returned either `{ "thread": { "id": "..." } }`
-/// OR `{ "threadId": "..." }`. We accept both and expose a single
-/// [`ThreadStartResponse::thread_id`] accessor.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum ThreadStartResponse {
-    /// Newer shape: nested `thread` object.
     Nested {
-        /// Nested thread info.
         thread: ThreadInfo,
-        /// The model the thread runs on, which the server resolves from its
-        /// own config when the request names none.
         #[serde(default)]
         model: Option<String>,
         /// The thread's effective collaboration mode: on `thread/resume`, the
@@ -219,17 +128,13 @@ pub enum ThreadStartResponse {
         #[serde(default)]
         sandbox: Option<Value>,
     },
-    /// Legacy shape: flat `threadId` string.
     Flat {
-        /// Thread identifier.
         #[serde(rename = "threadId")]
         thread_id: String,
     },
 }
 
 impl ThreadStartResponse {
-    /// Extract the Codex-side thread identifier regardless of response
-    /// shape.
     pub fn thread_id(&self) -> &str {
         match self {
             Self::Nested { thread, .. } => &thread.id,
@@ -237,7 +142,6 @@ impl ThreadStartResponse {
         }
     }
 
-    /// The model the thread runs on, when the server reports it.
     pub fn model(&self) -> Option<&str> {
         match self {
             Self::Nested { model, .. } => model.as_deref(),
@@ -267,99 +171,64 @@ impl ThreadStartResponse {
     }
 }
 
-/// The part of a reported collaboration mode Codemux reads.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReportedCollaborationMode {
     pub mode: String,
 }
 
-/// Nested thread info inside [`ThreadStartResponse::Nested`].
 #[derive(Debug, Clone, Deserialize)]
 pub struct ThreadInfo {
-    /// Codex thread identifier.
     pub id: String,
 }
 
-// ---------------------------------------------------------------------------
-// turn/start and turn/interrupt
-// ---------------------------------------------------------------------------
-
-/// Parameters for the `turn/start` JSON-RPC method.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStartParams {
-    /// Codex thread identifier returned by `thread/start`.
     pub thread_id: String,
-    /// Ordered list of input items (text and optional images).
     pub input: Vec<TurnInputItem>,
-    /// Per-turn model override. Falls through to the session default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Per-turn service-tier override. Codex applies it to the turn this
-    /// request starts and leaves the thread's own tier untouched, so a user's
-    /// configured `service_tier` survives the composer's Fast/Standard toggle.
-    /// Never send `serviceTier` here: that one rewrites the thread's tier for
-    /// every later turn as well.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier_for_turn: Option<String>,
-    /// Reasoning-effort hint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Per-turn collaboration-mode override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collaboration_mode: Option<CollaborationMode>,
 }
 
-/// Codex collaboration mode with the resolved per-turn settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollaborationMode {
     pub mode: String,
     pub settings: CollaborationModeSettings,
 }
 
-/// Settings nested under [`CollaborationMode`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollaborationModeSettings {
     pub model: String,
     pub reasoning_effort: Option<String>,
-    /// Serialized even when `None`: `null` selects Codex's built-in
-    /// instructions for the mode.
     pub developer_instructions: Option<String>,
 }
 
-/// A single item in [`TurnStartParams::input`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TurnInputItem {
-    /// Plain-text user turn fragment.
     Text {
-        /// Rendered text content.
         text: String,
-        /// Reserved for future rich-text elements; always emitted as an
-        /// empty array for now to mirror upstream behaviour.
         text_elements: Vec<Value>,
     },
-    /// An image attachment. The URL scheme is provider-specific (Codex
-    /// typically accepts `data:` URIs for local bytes).
     Image {
-        /// Fully-resolved URL pointing at the image.
         url: String,
     },
-    /// Exact skill selection supported by Codex app-server.
     Skill { name: String, path: String },
 }
 
-/// Response to `turn/start`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TurnStartResponse {
-    /// Information about the newly started turn.
     pub turn: TurnInfo,
 }
 
-/// Minimal turn info payload.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TurnInfo {
-    /// Turn identifier assigned by Codex.
     #[serde(deserialize_with = "nonempty_turn_id")]
     pub id: String,
 }
@@ -371,49 +240,26 @@ fn nonempty_turn_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
             "native turn acknowledgement has an empty identifier",
         ));
     }
-    // Provider identifiers are opaque: validate, never trim or repair.
     Ok(id)
 }
 
-/// Parameters for `turn/interrupt`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnInterruptParams {
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier to interrupt.
     pub turn_id: String,
 }
 
-// ---------------------------------------------------------------------------
-// thread/read and thread/rollback
-// ---------------------------------------------------------------------------
-
-/// Parameters for `thread/rollback`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadRollbackParams {
-    /// Codex thread identifier to roll back.
     pub thread_id: String,
-    /// How many turns to strip off the tail.
     pub num_turns: u32,
 }
 
-// ---------------------------------------------------------------------------
-// account/read
-// ---------------------------------------------------------------------------
-
-/// Response to `account/read`.
-///
-/// Mirrors the canonical SDK shape (`V2GetAccountResponse`). `account` is
-/// optional, while `requires_openai_auth` describes the active model
-/// provider rather than the current login state. A normal ChatGPT login, for
-/// example, returns both `account: Some(...)` and
-/// `requires_openai_auth: true`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountReadResponse {
-    /// Account info — `None` when no user is logged in.
     #[serde(default)]
     pub account: Option<AccountInfo>,
     /// Whether the active model provider needs OpenAI credentials. This is
@@ -436,25 +282,15 @@ impl AccountReadResponse {
     }
 }
 
-/// Subset of the account info we care about. The SDK exposes much more
-/// (rate limits, plan types, etc.); we only need the auth-mode tag.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInfo {
-    /// Tag string — typically `"chatgpt"`, `"apiKey"`, or
-    /// `"chatgptDeviceCode"`. Drives picker hints later.
     #[serde(default, rename = "type")]
     pub account_type: Option<String>,
-    /// Subscription plan label when known (e.g. `"plus"`, `"pro"`).
     #[serde(default)]
     pub plan_type: Option<String>,
 }
 
-/// One rate-limit window from `account/rateLimits/*`.
-///
-/// `usedPercent` is already a percent (0–100) — unlike Claude's 0..1
-/// `utilization`. The window's *kind* is not stated; it is inferred from
-/// `windowDurationMins` (see `plan_window_kind`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitWindow {
@@ -462,17 +298,10 @@ pub struct RateLimitWindow {
     pub used_percent: f64,
     #[serde(default)]
     pub window_duration_mins: Option<f64>,
-    /// Epoch **seconds** when the window rolls over, when stated.
     #[serde(default)]
     pub resets_at: Option<f64>,
 }
 
-/// The full rate-limit picture for the signed-in account.
-///
-/// `primary` is the short rolling window (5h on current plans) and
-/// `secondary` the weekly one. Every field is optional: older
-/// app-servers omit most of it, and a metered API-key account has no
-/// windows at all.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitSnapshot {
@@ -484,7 +313,6 @@ pub struct RateLimitSnapshot {
     pub secondary: Option<RateLimitWindow>,
 }
 
-/// Push payload for `account/rateLimits/updated`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountRateLimitsUpdatedParams {
@@ -492,7 +320,6 @@ pub struct AccountRateLimitsUpdatedParams {
     pub rate_limits: RateLimitSnapshot,
 }
 
-/// Response shape of the `account/rateLimits/read` request.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAccountRateLimitsResponse {
@@ -500,78 +327,45 @@ pub struct GetAccountRateLimitsResponse {
     pub rate_limits: RateLimitSnapshot,
 }
 
-// ---------------------------------------------------------------------------
-// model/list
-// ---------------------------------------------------------------------------
-
-/// Params for `model/list`. All fields optional — calling with `{}` is the
-/// canonical "give me everything" form.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelListParams {
-    /// Pagination cursor returned by a previous call. `None` for the
-    /// first page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// Whether to include hidden / preview models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_hidden: Option<bool>,
-    /// Page size cap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
 
-/// Response to `model/list`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelListResponse {
-    /// One entry per model the account has access to.
     pub data: Vec<ModelEntry>,
-    /// Opaque continuation token. `None` when the response is complete.
     #[serde(default)]
     pub next_cursor: Option<String>,
 }
 
-/// One model the SDK reports.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelEntry {
-    /// Stable identifier — e.g. `"gpt-5.4"`, `"gpt-5.4-mini"`. This is
-    /// what gets passed back as the `model` field on `thread/start` /
-    /// `turn/start`.
     pub id: String,
-    /// Underlying model string (often duplicates `id` but kept distinct
-    /// in the SDK so we mirror the field).
     #[serde(default)]
     pub model: String,
-    /// Human-readable label rendered by the picker.
     #[serde(default)]
     pub display_name: String,
-    /// One-line description — surfaced as the picker subtitle.
     #[serde(default)]
     pub description: String,
-    /// True when the model is hidden from default UIs (still selectable
-    /// when explicitly requested, but the picker leaves it out).
     #[serde(default)]
     pub hidden: bool,
-    /// True for the SDK's recommended default model. Used to seed the
-    /// picker selection on first open.
     #[serde(default)]
     pub is_default: bool,
-    /// Default reasoning effort for this model — `"none"`, `"minimal"`,
-    /// `"low"`, `"medium"`, `"high"`, `"xhigh"`.
     #[serde(default)]
     pub default_reasoning_effort: String,
-    /// Reasoning effort options the model honours, with the per-effort
-    /// description the SDK ships.
     #[serde(default)]
     pub supported_reasoning_efforts: Vec<ReasoningEffortOption>,
-    /// Input modalities — `["text"]`, `["text", "image"]`, etc.
-    /// Determines the picker's image-attachment chip.
     #[serde(default)]
     pub input_modalities: Vec<String>,
-    /// Extra speed tiers (`"fast"`, `"flex"`, ...) the model supports.
-    /// Maps to the picker's fast-mode toggle when `"fast"` is present.
     #[serde(default)]
     pub additional_speed_tiers: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_service_tiers")]
@@ -587,7 +381,6 @@ pub struct ModelServiceTier {
     pub description: String,
 }
 
-// A malformed optional tier must not hide the model or its valid tiers.
 fn deserialize_service_tiers<'de, D>(deserializer: D) -> Result<Vec<ModelServiceTier>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -602,7 +395,6 @@ where
         .collect())
 }
 
-/// One element of [`ModelEntry::supported_reasoning_efforts`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReasoningEffortOption {
@@ -611,17 +403,9 @@ pub struct ReasoningEffortOption {
     /// string so a level added upstream still round-trips instead of
     /// failing the whole `model/list` decode.
     pub reasoning_effort: String,
-    /// Human-readable description of the level, authored by the model
-    /// catalog. Surfaced in the picker as each effort row's second line
-    /// (see [`ChatModelInfo::effort_descriptions`](crate::agent_provider::ChatModelInfo::effort_descriptions)).
-    /// Empty when the catalog omits one.
     #[serde(default)]
     pub description: String,
 }
-
-// ---------------------------------------------------------------------------
-// Notifications (server → client, no id)
-// ---------------------------------------------------------------------------
 
 /// A server-pushed notification. Dispatched on the JSON-RPC `method`
 /// string.
@@ -632,72 +416,33 @@ pub struct ReasoningEffortOption {
 /// [`ProviderRuntimeEvent::RuntimeWarning`](crate::agent_provider::ProviderRuntimeEvent::RuntimeWarning).
 #[derive(Debug, Clone)]
 pub enum NotificationMessage {
-    /// `thread/started` — Codex acknowledges the thread exists and emits
-    /// its server-side identifier.
     ThreadStarted(ThreadStartedParams),
-    /// `turn/started` — a new turn has begun.
     TurnStarted(TurnStartedParams),
-    /// `turn/completed` — a turn finished, successfully or otherwise.
     TurnCompleted(TurnCompletedParams),
-    /// `thread/tokenUsage/updated` — the app-server's running token
-    /// accounting for a thread (live window occupancy, lifetime total,
-    /// and the model's context-window size).
     ThreadTokenUsageUpdated(ThreadTokenUsageUpdatedParams),
-    /// `error` — transient / persistent error with optional retry hint.
     Error(ErrorParams),
-    /// `item/agentMessage/delta` — streaming assistant text fragment.
     AgentMessageDelta(DeltaParams),
-    /// `item/reasoning/textDelta` — streaming reasoning text.
     ReasoningTextDelta(ReasoningTextDeltaParams),
-    /// `item/reasoning/summaryTextDelta` — streaming reasoning summary.
     ReasoningSummaryTextDelta(ReasoningSummaryTextDeltaParams),
-    /// `item/reasoning/summaryPartAdded` — new summary segment marker.
     ReasoningSummaryPartAdded(ReasoningSummaryPartAddedParams),
-    /// `item/commandExecution/outputDelta` — bash stdout/stderr chunk.
     CommandExecutionOutputDelta(DeltaParams),
-    /// `item/commandExecution/terminalInteraction` — terminal IO event
-    /// (typically stdin echo for an interactive command). Surfaced as a
-    /// runtime warning since the chat UI doesn't render an interactive
-    /// terminal yet.
     TerminalInteraction(TerminalInteractionParams),
-    /// `item/fileChange/outputDelta` — file edit text chunk.
     FileChangeOutputDelta(DeltaParams),
-    /// `item/fileChange/patchUpdated` — full updated patch payload.
     FileChangePatchUpdated(FileChangePatchUpdatedParams),
-    /// `item/mcpToolCall/progress` — MCP tool call status text.
     McpToolCallProgress(McpToolCallProgressParams),
-    /// `item/plan/delta` — plan content streaming chunk.
     PlanDelta(DeltaParams),
-    /// `turn/plan/updated` — complete structured plan replacement.
     TurnPlanUpdated(TurnPlanUpdatedParams),
-    /// `account/rateLimits/updated` — the signed-in account's plan quota
-    /// moved. Account-scoped, not thread-scoped, despite arriving on a
-    /// session's notification stream.
     AccountRateLimitsUpdated(AccountRateLimitsUpdatedParams),
-    /// `item/started` — an item has just been created. The `item.type`
-    /// tag indicates whether it's a tool call, reasoning block, etc.
     ItemStarted(ItemEnvelope),
-    /// `item/completed` — an item has finalised; payload carries the
-    /// full final-form data (text, tool result, file change, etc.).
     ItemCompleted(ItemEnvelope),
-    /// Any other method is surfaced as an unknown fallback so the adapter
-    /// can emit a runtime warning.
     Unknown {
-        /// Original method string.
         method: String,
-        /// Raw payload.
         params: Value,
     },
 }
 
 impl NotificationMessage {
-    /// Build a typed notification from the raw method + params pair.
-    /// Never returns an error — unrecognised methods OR malformed payloads
-    /// fall through to [`NotificationMessage::Unknown`].
     pub fn from_raw(method: &str, params: Value) -> Self {
-        // Helper to keep the match arms tight: try to decode `params` into
-        // the variant's params struct; if the decode fails, fall through
-        // to `Unknown` so a payload-shape drift never panics the adapter.
         macro_rules! decode {
             ($variant:ident) => {{
                 match serde_json::from_value(params.clone()) {
@@ -738,7 +483,6 @@ impl NotificationMessage {
     }
 }
 
-/// Complete structured plan pushed by current Codex app-server builds.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnPlanUpdatedParams {
@@ -759,41 +503,14 @@ pub struct TurnPlanStep {
     pub status: String,
 }
 
-/// Params for `thread/started`.
-///
-/// # Wire-drift tolerance
-///
-/// Two shapes are observed in the wild and both must decode:
-///
-/// * **Legacy flat** — `{ "threadId": "..." }`.
-/// * **v2 nested** — `{ "thread": { "id": "...", "parentThreadId": "...",
-///   "agentNickname": "...", "agentRole": "..." } }`.
-///
-/// The nested shape additionally carries subagent identity: when Codex
-/// spawns a sub-agent thread, `parentThreadId` points at the spawning
-/// thread and `agentNickname` / `agentRole` name the sub-agent. Those
-/// fields let the adapter demux child-thread notifications into the
-/// canonical subagent view. Both shapes are decoded via an untagged
-/// helper enum; a malformed payload (neither `threadId` nor `thread.id`)
-/// fails to deserialize and falls through to
-/// [`NotificationMessage::Unknown`].
 #[derive(Debug, Clone)]
 pub struct ThreadStartedParams {
-    /// Codex thread identifier of the thread that started.
     pub thread_id: String,
-    /// Parent thread id — set only when this thread is a spawned
-    /// sub-agent (v2 nested shape).
     pub parent_thread_id: Option<String>,
-    /// Random unique nickname assigned to an AgentControl-spawned
-    /// sub-agent (v2 nested shape).
     pub agent_nickname: Option<String>,
-    /// Role (`agent_role`) assigned to an AgentControl-spawned sub-agent
-    /// (v2 nested shape).
     pub agent_role: Option<String>,
 }
 
-/// Untagged decode helper for [`ThreadStartedParams`]. Tries the v2
-/// nested shape first, then the legacy flat shape.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ThreadStartedWire {
@@ -804,7 +521,6 @@ enum ThreadStartedWire {
     },
 }
 
-/// Subset of the v2 `Thread` object we care about for demux/identity.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadStartedThread {
@@ -839,7 +555,6 @@ impl<'de> Deserialize<'de> for ThreadStartedParams {
     }
 }
 
-/// Shared subset of the v2 `Turn` object used by both turn notifications.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TurnObj {
@@ -852,10 +567,6 @@ struct TurnObj {
     duration_ms: Option<u64>,
 }
 
-/// The v2 `TurnError` object. `codexErrorInfo` is kept raw: it is either a
-/// bare variant string (`"usageLimitExceeded"`) or a single-key object
-/// carrying details (`{"responseTooManyFailedAttempts": {"httpStatusCode":
-/// 429}}`), and only the usage-limit classification reads it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TurnErrorObj {
@@ -864,37 +575,15 @@ struct TurnErrorObj {
     codex_error_info: Option<serde_json::Value>,
 }
 
-/// Params for `thread/tokenUsage/updated`.
-///
-/// Shape verified against the app-server's own generated protocol
-/// bindings (`codex app-server generate-ts`, `ThreadTokenUsageUpdated
-/// Notification`): `{ threadId, turnId, tokenUsage }`.
-///
-/// `turn_id` is decoded but unused — the snapshot is thread-scoped, and
-/// the runtime already owns the active turn id. It is kept `Option` +
-/// `default` so a build that stops stamping it still decodes.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadTokenUsageUpdatedParams {
-    /// The app-server's own thread identifier. Sub-agent child threads
-    /// report their usage under their own id, which is how the adapter
-    /// keeps child token burn out of the parent's meter.
     pub thread_id: String,
     #[serde(default)]
     pub turn_id: Option<String>,
     pub token_usage: ThreadTokenUsage,
 }
 
-/// The app-server's `ThreadTokenUsage`: a live/lifetime pair plus the
-/// model's window.
-///
-/// * `last` — the most recent request's usage, i.e. what currently
-///   occupies the context window.
-/// * `total` — the thread's provider-maintained lifetime total. Codex
-///   keeps this itself, so the adapter adopts it rather than running
-///   its own accumulator.
-/// * `model_context_window` — window size in tokens, `null` when the
-///   app-server does not know it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadTokenUsage {
@@ -906,13 +595,6 @@ pub struct ThreadTokenUsage {
     pub model_context_window: Option<u64>,
 }
 
-/// One side of a [`ThreadTokenUsage`].
-///
-/// `total_tokens` is the app-server's own sum of the breakdown, so it
-/// is what the adapter reads; the components are decoded too so a
-/// future consumer (or a drifted build that omits the total) has them.
-/// Every field defaults so a partial payload still decodes rather than
-/// falling through to `Unknown`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsageBreakdown {
@@ -931,14 +613,6 @@ pub struct TokenUsageBreakdown {
 }
 
 impl TokenUsageBreakdown {
-    /// The breakdown's total.
-    ///
-    /// The app-server computes `total_tokens` itself, so it is
-    /// authoritative and preferred. The fallback (for a drifted build
-    /// that omits it) sums only `input_tokens + output_tokens`:
-    /// `cached_input_tokens` is a *subset* of the input figure and
-    /// `reasoning_output_tokens` a subset of the output figure, so
-    /// adding them in would double-count.
     pub fn tokens(&self) -> u64 {
         if self.total_tokens > 0 {
             return self.total_tokens;
@@ -947,20 +621,12 @@ impl TokenUsageBreakdown {
     }
 }
 
-/// Params for `turn/started`.
-///
-/// Decodes BOTH the legacy flat `{ threadId, turnId }` shape AND the v2
-/// nested `{ threadId, turn: { id, status, ... } }` shape.
 #[derive(Debug, Clone)]
 pub struct TurnStartedParams {
-    /// Codex thread identifier (may be the parent thread or a sub-agent
-    /// child thread — the adapter demuxes on it).
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Untagged decode helper for [`TurnStartedParams`].
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum TurnStartedWire {
@@ -995,36 +661,16 @@ impl<'de> Deserialize<'de> for TurnStartedParams {
     }
 }
 
-/// Params for `turn/completed`.
-///
-/// Decodes BOTH the legacy flat `{ threadId, turnId, status, error }`
-/// shape AND the v2 nested `{ threadId, turn: { id, status, error,
-/// durationMs } }` shape. `status` is preserved verbatim; the v2 nested
-/// shape reports `completed` / `interrupted` / `failed` / `inProgress`
-/// where the legacy shape reports `succeeded` / `failed`, and the
-/// translator accepts both vocabularies.
 #[derive(Debug, Clone)]
 pub struct TurnCompletedParams {
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
-    /// Outcome status. Legacy: `"succeeded"` / `"failed"`. v2:
-    /// `"completed"` / `"interrupted"` / `"failed"` / `"inProgress"`.
     pub status: String,
-    /// Error message when the turn failed (flattened from the v2
-    /// `TurnError` object or taken from the legacy flat string).
     pub error: Option<String>,
-    /// Elapsed wall-clock time in milliseconds, when the v2 shape
-    /// reports it. Feeds a sub-agent's `duration_ms` for child turns.
     pub duration_ms: Option<u64>,
-    /// The v2 `TurnError.codexErrorInfo` classification, verbatim. `None`
-    /// for the legacy flat shape and for errors the server did not
-    /// classify.
     pub error_info: Option<serde_json::Value>,
 }
 
-/// Untagged decode helper for [`TurnCompletedParams`].
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum TurnCompletedWire {
@@ -1081,255 +727,140 @@ impl<'de> Deserialize<'de> for TurnCompletedParams {
     }
 }
 
-/// Decoded `collabAgentToolCall` thread item (the multi-agent launch /
-/// lifecycle tool call). Emitted on the parent thread when it spawns,
-/// waits on, or closes a sub-agent. The adapter maps it to
-/// [`SubagentUpdated`](crate::agent_provider::ProviderRuntimeEvent::SubagentUpdated)
-/// and suppresses its generic tool rendering.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollabAgentToolCallItem {
-    /// Unique identifier for this collab tool call (the spawning
-    /// `parent_item_id`).
     pub id: String,
-    /// Which collab tool ran: `spawnAgent` | `sendInput` | `resumeAgent`
-    /// | `wait` | `closeAgent`.
     pub tool: String,
-    /// Current status of the collab tool call: `inProgress` |
-    /// `completed` | `failed`.
     pub status: String,
-    /// Thread id of the agent issuing the collab request.
     #[serde(default)]
     pub sender_thread_id: Option<String>,
-    /// Thread ids of the receiving agents. For `spawnAgent` this is the
-    /// newly spawned child thread id(s).
     #[serde(default)]
     pub receiver_thread_ids: Vec<String>,
-    /// Last known status of the target agents, keyed by thread id.
-    /// `BTreeMap` for deterministic iteration in tests.
     #[serde(default)]
     pub agents_states: std::collections::BTreeMap<String, CollabAgentStateObj>,
-    /// Model requested for the spawned agent, when applicable.
     #[serde(default)]
     pub model: Option<String>,
-    /// Prompt text sent as part of the collab tool call, when available.
     #[serde(default)]
     pub prompt: Option<String>,
 }
 
-/// Per-agent state block inside [`CollabAgentToolCallItem::agents_states`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollabAgentStateObj {
-    /// One of `pendingInit` | `running` | `interrupted` | `completed` |
-    /// `errored` | `shutdown` | `notFound`.
     pub status: String,
-    /// Optional live status message — feeds the subagent activity line.
     #[serde(default)]
     pub message: Option<String>,
 }
 
-/// Decoded `subAgentActivity` thread item — a cheap status tick emitted
-/// when a sub-agent starts, is interacted with, or is interrupted.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubAgentActivityItem {
-    /// Unique identifier for this activity item.
     pub id: String,
-    /// Thread id of the sub-agent this activity refers to.
     pub agent_thread_id: String,
-    /// Path to the sub-agent, when reported.
     #[serde(default)]
     pub agent_path: Option<String>,
-    /// One of `started` | `interacted` | `interrupted`.
     pub kind: String,
 }
 
-/// Params for a server-emitted `error` notification.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorParams {
-    /// Human-readable error message.
     pub message: String,
-    /// Whether Codex intends to retry. Defaults to `false` when missing.
     #[serde(default)]
     pub will_retry: bool,
-    /// Optional thread identifier scope. Some errors are global.
     pub thread_id: Option<String>,
 }
 
-/// Shared shape for every "delta" notification in the SDK
-/// (`agentMessage`, `commandExecution`, `fileChange`, `plan`). All four
-/// carry exactly `{ delta, itemId, threadId, turnId }`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeltaParams {
-    /// Text fragment that was just emitted.
     pub delta: String,
-    /// Identifier of the item the delta belongs to (a single message,
-    /// command execution, file change, or plan item). Used by the UI to
-    /// thread deltas onto the right card.
     pub item_id: String,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Params for `item/reasoning/textDelta`. Same as [`DeltaParams`] but
-/// with an extra `content_index` for ordering inside multi-segment
-/// reasoning streams.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReasoningTextDeltaParams {
-    /// Text fragment.
     pub delta: String,
-    /// Stable index of this content segment within the reasoning item.
     pub content_index: i64,
-    /// Identifier of the reasoning item.
     pub item_id: String,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Params for `item/reasoning/summaryTextDelta` — like
-/// [`ReasoningTextDeltaParams`] but indexes summary parts instead of
-/// content parts.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReasoningSummaryTextDeltaParams {
-    /// Text fragment.
     pub delta: String,
-    /// Stable index of this summary segment.
     pub summary_index: i64,
-    /// Identifier of the reasoning item.
     pub item_id: String,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Params for `item/reasoning/summaryPartAdded` — emitted when the model
-/// starts a new reasoning-summary segment. No text payload; the
-/// segment's content streams in via subsequent
-/// `summaryTextDelta` events.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReasoningSummaryPartAddedParams {
-    /// Identifier of the reasoning item.
     pub item_id: String,
-    /// Stable index of the new summary segment.
     pub summary_index: i64,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Params for `item/commandExecution/terminalInteraction`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalInteractionParams {
-    /// Item identifier.
     pub item_id: String,
-    /// PTY process identifier.
     pub process_id: String,
-    /// Stdin chunk that was just delivered to the process.
     pub stdin: String,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Params for `item/fileChange/patchUpdated`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChangePatchUpdatedParams {
-    /// File-change list. Surfaced verbatim into the runtime event so the
-    /// UI can render the patch preview without re-parsing.
     pub changes: Value,
-    /// Item identifier.
     pub item_id: String,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Params for `item/mcpToolCall/progress`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpToolCallProgressParams {
-    /// Item identifier.
     pub item_id: String,
-    /// Status text (typically a short human-readable progress note like
-    /// `"connecting"` / `"running"`).
     pub message: String,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-/// Shared envelope for `item/started` and `item/completed`. The `item`
-/// payload is left as raw JSON — the union has 14 variants and the chat
-/// UI only needs the type tag plus a few common fields, so we let the
-/// translate layer cherry-pick what it cares about per-type.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemEnvelope {
-    /// Full item payload — `{ type, id, ...type-specific fields }`.
     pub item: Value,
-    /// Codex thread identifier.
     pub thread_id: String,
-    /// Turn identifier.
     pub turn_id: String,
 }
 
-// ---------------------------------------------------------------------------
-// Server-initiated requests (have id, require response)
-// ---------------------------------------------------------------------------
-
-/// A server-initiated request that expects a response. Callers resolve it
-/// via `JsonRpcChild::respond` with the original id and the payload from
-/// [`ServerRequestMessage::response`].
 #[derive(Debug, Clone)]
 pub enum ServerRequestMessage {
-    /// `item/commandExecution/requestApproval`.
     CommandExecutionApproval(Value),
-    /// `item/fileChange/requestApproval`.
     FileChangeApproval(Value),
-    /// `item/fileRead/requestApproval`.
     FileReadApproval(Value),
-    /// `item/tool/requestUserInput`.
     UserInputRequest(Value),
-    /// `item/permissions/requestApproval` — newer SDK permission flow
-    /// that carries a structured permission profile (file system, network,
-    /// etc.) instead of a single command. Forwarded verbatim to the UI.
     PermissionsApproval(Value),
-    /// `item/tool/call` — server-initiated dynamic tool invocation. The
-    /// caller is expected to execute the tool and reply with the result.
-    /// We don't synthesize tool execution today; surface as a request and
-    /// let the user/UI decide.
     ToolCall(Value),
-    /// Unknown method — treated as an approval-shaped request so the
-    /// runtime can still resolve it with a `cancel` decision if needed.
-    /// `mcpServer/elicitation/request` also lands here; only its reply
-    /// differs.
     Unknown {
-        /// Original method string.
         method: String,
-        /// Raw payload.
         params: Value,
     },
 }
 
 impl ServerRequestMessage {
-    /// Classify an incoming server request by method name.
     pub fn from_raw(method: &str, params: Value) -> Self {
         match method {
             "item/commandExecution/requestApproval" => Self::CommandExecutionApproval(params),
@@ -1345,8 +876,6 @@ impl ServerRequestMessage {
         }
     }
 
-    /// `request_kind` string fed into
-    /// [`ProviderRuntimeEvent::RequestOpened`](crate::agent_provider::ProviderRuntimeEvent::RequestOpened).
     pub fn request_kind(&self) -> &str {
         match self {
             Self::CommandExecutionApproval(_) => "command",
@@ -1359,7 +888,6 @@ impl ServerRequestMessage {
         }
     }
 
-    /// Raw payload the adapter forwards verbatim to the UI.
     pub fn payload(&self) -> &Value {
         match self {
             Self::CommandExecutionApproval(v)
@@ -1373,20 +901,12 @@ impl ServerRequestMessage {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Approval response (client → server, in reply to a server-initiated req)
-// ---------------------------------------------------------------------------
-
 impl ServerRequestMessage {
-    /// The reply Codex expects for this request. Each method has its own
-    /// shape, and Codex reads a reply it cannot parse as a denial.
     pub fn response(&self, decision: ApprovalDecision) -> Value {
         use ApprovalDecision::{Allow, AllowForSession, Cancel, Deny, ProviderOption};
         match self {
             Self::UserInputRequest(params) => user_input_response(params, decision),
             Self::PermissionsApproval(params) => {
-                // Granting the requested profile grants all of it; an empty
-                // profile grants nothing.
                 let requested = || params.get("permissions").cloned().unwrap_or_else(|| json!({}));
                 let (permissions, scope) = match decision {
                     Allow { .. } => (requested(), "turn"),
@@ -1400,16 +920,12 @@ impl ServerRequestMessage {
                     Allow { updated_input, .. } => {
                         ("accept", updated_input.unwrap_or(Value::Null), Value::Null)
                     }
-                    // Codex's own MCP tool approvals read this as "allow for
-                    // the session"; other servers ignore it.
                     AllowForSession => ("accept", Value::Null, json!({ "persist": "session" })),
                     Deny { .. } => ("decline", Value::Null, Value::Null),
                     Cancel | ProviderOption { .. } => ("cancel", Value::Null, Value::Null),
                 };
                 json!({ "action": action, "content": content, "_meta": meta })
             }
-            // Command and file-change approvals share these decisions. Codex
-            // takes no edited input or denial message for either.
             _ => json!({
                 "decision": match decision {
                     Allow { .. } => "accept",
@@ -1422,10 +938,6 @@ impl ServerRequestMessage {
     }
 }
 
-/// Codex keys answers by question id and takes a list per question. The UI
-/// answers with one string per question, keyed by the question's text.
-/// A skipped or cancelled question set is sent as no answers, as Codex
-/// itself does when the client fails to answer.
 fn user_input_response(params: &Value, decision: ApprovalDecision) -> Value {
     let ApprovalDecision::Allow {
         updated_input: Some(input),
@@ -1455,10 +967,6 @@ fn user_input_response(params: &Value, decision: ApprovalDecision) -> Value {
     }
     json!({ "answers": answers })
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1503,7 +1011,6 @@ mod tests {
 
     #[test]
     fn thread_start_tier_override_serializes_fast_or_explicit_null() {
-        // `Some(None)` (standard tier) must still send the key, as `null`.
         for (tier, expected) in [(Some("fast".to_string()), json!("fast")), (None, json!(null))] {
             let params = ThreadStartParams {
                 service_tier: Some(tier),
@@ -1526,8 +1033,6 @@ mod tests {
         };
         let value = serde_json::to_value(&params).unwrap();
         assert_eq!(value["serviceTierForTurn"], "default");
-        // `serviceTier` would persist onto the thread and override whatever
-        // tier the user configured for every later turn.
         assert!(value.get("serviceTier").is_none());
     }
 
@@ -1555,10 +1060,6 @@ mod tests {
         }
     }
 
-    // Stage 6 — full TurnStartParams round-trip with images. Lives
-    // alongside the per-item tests above so we lock in the exact
-    // outer wire shape (image-before-text, data: URI form) the
-    // Codex app-server expects in production.
     #[test]
     fn turn_start_input_array_places_images_before_text() {
         let params = TurnStartParams {
@@ -1583,7 +1084,6 @@ mod tests {
         let v = serde_json::to_value(&params).unwrap();
         let arr = v["input"].as_array().expect("input must be array");
         assert_eq!(arr.len(), 3);
-        // Strict order: image, image, then text.
         assert_eq!(arr[0]["type"], "image");
         assert_eq!(arr[1]["type"], "image");
         assert_eq!(arr[2]["type"], "text");
@@ -1593,10 +1093,6 @@ mod tests {
 
     #[test]
     fn turn_start_input_text_only_path_keeps_legacy_shape() {
-        // Text-only regression check: when no images are passed the
-        // input array carries a single Text item — same shape as the
-        // pre-Stage-6 contract so we don't accidentally regress
-        // Codex chats that never touch images.
         let params = TurnStartParams {
             thread_id: "t-codex".into(),
             input: vec![TurnInputItem::Text {
@@ -1656,8 +1152,6 @@ mod tests {
         }
     }
 
-    /// Exact replies the app-server v2 protocol accepts
-    /// (`CommandExecutionApprovalDecision`, `FileChangeApprovalDecision`).
     #[test]
     fn command_and_file_change_replies_use_v2_decisions() {
         for method in [
@@ -1688,7 +1182,6 @@ mod tests {
         }
     }
 
-    /// `PermissionsRequestApprovalResponse`: a granted profile plus scope.
     #[test]
     fn permissions_reply_grants_the_requested_profile() {
         let permissions = json!({
@@ -1715,7 +1208,6 @@ mod tests {
         }
     }
 
-    /// `ToolRequestUserInputResponse`: answers keyed by question id.
     #[test]
     fn user_input_reply_keys_answers_by_question_id() {
         let questions = json!([
@@ -1728,8 +1220,6 @@ mod tests {
             "item/tool/requestUserInput",
             json!({"threadId": "t", "turnId": "u", "itemId": "i", "questions": questions}),
         );
-        // The shape the composer submits: the original questions plus one
-        // answer per question text.
         let answered = ApprovalDecision::Allow {
             updated_input: Some(json!({
                 "questions": questions,
@@ -1749,7 +1239,6 @@ mod tests {
         }
     }
 
-    /// `McpServerElicitationRequestResponse`: action, content, and `_meta`.
     #[test]
     fn mcp_elicitation_reply_uses_actions() {
         let request = ServerRequestMessage::from_raw(
@@ -1786,11 +1275,6 @@ mod tests {
 
     #[test]
     fn notification_from_raw_legacy_tool_call_falls_through_to_unknown() {
-        // The pre-Stage-9 adapter pattern-matched on `item/toolCall/*`,
-        // a method namespace that does not exist in the SDK manifest.
-        // Real Codex emits `item/started` + `item/completed` plus the
-        // typed delta methods. Anything still using the legacy name is
-        // surfaced as Unknown so it stays diagnosable.
         for method in ["item/toolCall/started", "foo/bar"] {
             match NotificationMessage::from_raw(method, json!({"k": "v"})) {
                 NotificationMessage::Unknown { method: m, params } => {
@@ -1843,8 +1327,6 @@ mod tests {
 
     #[test]
     fn notification_from_raw_malformed_params_falls_through_to_unknown() {
-        // Missing `threadId` field on thread/started should land us in Unknown
-        // rather than panic.
         let m = NotificationMessage::from_raw("thread/started", json!({"wrong": 1}));
         match m {
             NotificationMessage::Unknown { method, .. } => {
@@ -1881,8 +1363,6 @@ mod tests {
         assert_eq!(r.request_kind(), "unknown");
     }
 
-    // ── Wire-drift tolerance: thread/started ──
-
     #[test]
     fn thread_started_decodes_legacy_flat_shape() {
         let m = NotificationMessage::from_raw("thread/started", json!({"threadId": "flat-1"}));
@@ -1907,7 +1387,6 @@ mod tests {
                     "parentThreadId": "parent-1",
                     "agentNickname": "Explore",
                     "agentRole": "explore",
-                    // extra fields the real server sends are ignored:
                     "cwd": "/tmp",
                     "status": "running",
                     "turns": []
@@ -1925,8 +1404,6 @@ mod tests {
         }
     }
 
-    // ── Wire-drift tolerance: turn/started ──
-
     #[test]
     fn turn_started_decodes_legacy_flat_and_v2_nested_shapes() {
         for params in [
@@ -1941,8 +1418,6 @@ mod tests {
             }
         }
     }
-
-    // ── Wire-drift tolerance: turn/completed ──
 
     #[test]
     fn turn_completed_decodes_legacy_flat_and_v2_nested_shapes() {
@@ -1962,8 +1437,6 @@ mod tests {
                 }}),
                 ("failed", Some("kaboom"), Some(4321)),
             ),
-            // v2 vocabulary reports "completed" (not "succeeded"); the raw
-            // string is preserved for the translator to normalize.
             (
                 json!({"threadId": "c1", "turn": {"id": "t1", "status": "completed", "items": []}}),
                 ("completed", None, None),
@@ -1981,8 +1454,6 @@ mod tests {
             }
         }
     }
-
-    // ── collabAgentToolCall / subAgentActivity item decode ──
 
     #[test]
     fn collab_agent_tool_call_item_decodes_spawn_fields() {
@@ -2026,11 +1497,6 @@ mod tests {
         assert_eq!(act.agent_path.as_deref(), Some("root/child"));
         assert_eq!(act.kind, "interacted");
     }
-
-    // ── thread/tokenUsage/updated ──
-    //
-    // Shape pinned against the app-server's own generated protocol
-    // bindings (`codex app-server generate-ts`).
 
     fn token_usage_params() -> serde_json::Value {
         json!({
@@ -2098,9 +1564,6 @@ mod tests {
 
     #[test]
     fn token_breakdown_falls_back_to_input_plus_output_without_a_stated_total() {
-        // Cached input is a subset of `inputTokens` and reasoning a
-        // subset of `outputTokens`, so neither is added in — counting
-        // them would double the figure.
         let breakdown: TokenUsageBreakdown = serde_json::from_value(json!({
             "inputTokens": 1_000,
             "cachedInputTokens": 800,
@@ -2166,7 +1629,6 @@ mod tests {
     }
 }
 
-/// Native non-interrupting input. The turn precondition prevents a stale send.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSteerParams {

@@ -31,7 +31,6 @@ const term = (id: string): PaneNodeSnapshot => ({
 });
 
 function workspace(activePaneId: string): WorkspaceSnapshot {
-  // left | (top-right / bottom-right)
   const root: PaneNodeSnapshot = {
     kind: "split",
     pane_id: "outer",

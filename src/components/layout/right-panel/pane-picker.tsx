@@ -1,21 +1,9 @@
-/**
- * What an open, empty right panel shows: a titled list of the surfaces this
- * panel can open, each with one line on what it is for.
- *
- * The rows are not a second menu. They render the exact `SurfaceAction`
- * array the `+` menu renders (built in `right-panel.tsx`), so availability
- * rules and handlers can't diverge — a Browser row opens the docked
- * browser pane, a Terminal row opens a real terminal in the main area,
- * same as the menu items.
- */
 import type { SurfaceAction } from "./surface-actions";
 
 export function PanePicker({ surfaces }: { surfaces: SurfaceAction[] }) {
   return (
     <div
       data-testid="right-panel-picker"
-      // The bottom padding matches the tab row above, so the list sits at
-      // the optical centre of the whole panel rather than of its body.
       className="flex h-full min-h-0 justify-center overflow-y-auto px-6 pb-12"
     >
       <div className="my-auto flex w-full max-w-[312px] flex-col gap-0.5 py-6">

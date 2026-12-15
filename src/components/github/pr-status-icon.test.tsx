@@ -31,8 +31,6 @@ describe("PrStatusIcon", () => {
     expect(cls).not.toMatch(/(^|\s)text-status-open\b/);
   });
 
-  // Same palette as the resting maps, only later — the settled shelf and a
-  // receded card grey out at rest and repaint under the pointer.
   it.each([
     ["the settled row", prStatusSettledHoverClass, "settled"],
     ["a receded card", prStatusRecededCardHoverClass, "card"],

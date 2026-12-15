@@ -51,13 +51,11 @@ describe("SyncStateIcon", () => {
 
 describe("SyncStatusDisplay", () => {
   it("renders a skeleton while initial fetch is pending", () => {
-    vi.mocked(skillsSyncStatus).mockReturnValue(new Promise(() => {})); // never resolves
+    vi.mocked(skillsSyncStatus).mockReturnValue(new Promise(() => {}));
     const { container } = render(<SyncStatusDisplay />);
     expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
   });
 
-  // Older backends emitted snake_case variant fields, so the camelCase
-  // key could arrive missing rather than null.
   it.each([
     ["null", { state: "idle", lastSyncAtMillis: null }],
     ["missing", { state: "idle" }],
@@ -195,11 +193,6 @@ describe("SyncStatusDisplay", () => {
 
     expect(skillsSyncNow).toHaveBeenCalled();
 
-    // The hook's `optimisticSyncing` flag is cleared by any
-    // non-syncing event payload — that's the contract with the
-    // Tauri command wrapper which emits one before and one after
-    // the engine's pull/push cycle. Simulate the post-cycle
-    // "idle" event here.
     expect(capturedEventCallback).not.toBeNull();
     act(() => {
       capturedEventCallback!({ state: "idle", lastSyncAtMillis: Date.now() });

@@ -1,5 +1,3 @@
-//! Official Hermes ACP integration. Profile ownership and native history stay in Hermes.
-//! No Cursor/Grok authentication, fallback, full-access policy, or idle process reaping.
 pub mod binding;
 pub(crate) mod managed;
 pub mod profile;
@@ -18,11 +16,8 @@ use std::{
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex, Notify};
 use uuid::Uuid;
 
-/// Serializes committing a cleanup hold with every Codemux worktree deletion surface.
-/// Released before launching/waiting on a runtime; foreground queues remain independent.
 pub(crate) static WORKTREE_LIFECYCLE: Mutex<()> = Mutex::const_new(());
 
-/// Apply a gateway mode change, or defer it until an Ask turn ends.
 async fn set_gateway_mode(
     state: &Mutex<ChatState>,
     session: &crate::mcp::thread_gateway::GatewaySession,
@@ -53,9 +48,6 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 const LIMITS: &str = "Reasoning control unavailable in this Hermes adapter. Background learning has no completion acknowledgment; worktree cleanup remains pending. Desktop can read history, but execution handoff is unsupported.";
 pub(crate) const USAGE_LIMIT_RECOVERY_WARNING: &str = "hermes-usage-limit-recovery: Automatic resume after usage limits is unavailable with this Hermes version. Continue manually once your provider limit resets.";
 
-/// Deliberately conservative: the catalog has no unambiguous provider metadata in 0.21.3.
-/// A custom ID containing further colons may be named-provider routing OR an opaque model;
-/// both stay unavailable until a regression test can distinguish them safely.
 pub fn durable_model(id: &str) -> Result<(), ProviderError> {
     if id.strip_prefix("custom:").is_some_and(|s| s.contains(':')) {
         return Err(invalid("unsupported: this custom model route cannot be certified for native restart/resume. Configure a supported route in Hermes; no credentials or history will be rewritten."));
@@ -68,10 +60,6 @@ pub fn durable_model(id: &str) -> Result<(), ProviderError> {
     Ok(())
 }
 
-/// Hermes 0.21.3 ACP keeps api_mode when switching within a provider. Its
-/// currentModelId still changes, so ID confirmation cannot detect a wrong wire
-/// protocol (observed DeepSeek -> Muse sending Muse to chat/completions).
-/// Keep native history untouched and reject this known incompatible transition.
 fn durable_model_change(current: Option<&str>, next: &str) -> Result<(), ProviderError> {
     fn free_api(id: &str) -> Option<&'static str> {
         let model = id.strip_prefix("opencode-free:")?;
@@ -154,7 +142,6 @@ struct Pending {
 struct Chat {
     binding: Mutex<Binding>,
     runtime: Arc<Runtime>,
-    /// ACP `mcpServers` sent on every `session/new` and `session/load`.
     mcp_servers: Value,
     mcp: Option<crate::agent_provider::acp::mcp::ChatMcp>,
     state: Mutex<ChatState>,
@@ -164,8 +151,6 @@ struct Chat {
 struct ChatState {
     active: Option<TurnId>,
     ask_turn: bool,
-    /// Gateway mode to restore once an Ask turn ends. While set, the gateway
-    /// runs Codemux tools under `plan` and mode changes land here instead.
     ask_restore_mode: Option<Option<String>>,
     active_checkpoint: Option<Arc<dyn crate::agent_provider::TurnDispatchCheckpoint>>,
     cancelled: bool,
@@ -210,18 +195,13 @@ struct Runtime {
     ownership: std::sync::Mutex<Option<std::fs::File>>,
     installation_stamp: String,
     profile: Profile,
-    /// Shared foreground gate also protects new/load and model changes.
     operation: Mutex<()>,
     routes: Mutex<HashMap<String, std::sync::Weak<Chat>>>,
     commands: Mutex<HashMap<String, Vec<super::claude::slash_commands::ProviderSlashCommand>>>,
     queue: Mutex<Queue>,
     barrier: mpsc::UnboundedSender<oneshot::Sender<()>>,
-    /// Gateway credentials this process holds, revoked when it goes away.
     credentials: Credentials,
 }
-/// Hermes keeps each ACP MCP connection for its process lifetime, keyed by
-/// server name. Each chat keeps one name and token per process; a reopened
-/// chat's token follows its new session instead of adding another toolset.
 struct Credentials {
     registry: Option<crate::mcp::registry::McpRegistry>,
     prefix: String,
@@ -247,13 +227,8 @@ struct Inner {
     store: Arc<dyn BindingStore>,
     events: broadcast::Sender<ProviderRuntimeEvent>,
     mcp_registry: Option<crate::mcp::registry::McpRegistry>,
-    /// Profile catalogs by runtime key, each with the [`catalog_freshness`]
-    /// it was read under.
     catalogs: Mutex<HashMap<String, (String, Value)>>,
 }
-/// A chat's new/load response as a profile catalog: the chat's own mode is not
-/// the profile's default. The effective model stays: launch validation needs
-/// it to prove the profile's routing is durable.
 fn profile_catalog(response: &Value) -> Value {
     let mut catalog = response.clone();
     if let Some(modes) = catalog.get_mut("modes").and_then(Value::as_object_mut) {
@@ -261,9 +236,6 @@ fn profile_catalog(response: &Value) -> Value {
     }
     catalog
 }
-/// Gateway server name for one chat. A Hermes process serves every chat on
-/// its profile and keeps ACP MCP servers by name, reusing a connected one, so a
-/// shared name would send every chat's calls with the first chat's token.
 fn mcp_server_name(thread_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(thread_id.as_bytes());
@@ -338,13 +310,9 @@ impl HermesProvider {
     async fn managed_chat(&self, id: &ThreadId) -> Option<Arc<super::managed_bridge::ManagedBridgeSession>> {
         self.inner.managed_chats.lock().await.get(id).cloned()
     }
-    /// Discovery creates an unprompted native session through the same owned runtime.
-    /// Hermes has no standalone model-catalog RPC. It is not imported as a Codemux chat.
     pub async fn catalog(&self, profile: Profile) -> Result<Value, ProviderError> {
         self.read_catalog(profile, true).await
     }
-    /// [`Self::catalog`]; without `wait`, a profile busy with a turn is refused
-    /// instead of waited for: the caller may be a tool inside that very turn.
     async fn read_catalog(&self, profile: Profile, wait: bool) -> Result<Value, ProviderError> {
         profile.validate().map_err(invalid)?;
         durable_profile(&profile)?;
@@ -367,12 +335,6 @@ impl HermesProvider {
         self.inner.remember_catalog(&runtime.profile, catalog.clone()).await;
         Ok(catalog)
     }
-    /// The profile catalog for orchestration. A native tool runs while its
-    /// chat owns runtime.operation, so reuse the acknowledged catalog while
-    /// the profile, installation and configuration are unchanged. Without a
-    /// fresh one, `probe` reads it again, never waiting on a busy profile;
-    /// listing passes `false` and never starts a runtime or creates a Hermes
-    /// session.
     #[cfg(test)]
     pub(crate) async fn remember_catalog_for_test(&self, profile: &Profile, catalog: Value) {
         self.inner.remember_catalog(profile, catalog).await;
@@ -422,7 +384,6 @@ impl HermesProvider {
                 ));
             }
             let _operation = runtime.operation.lock().await;
-            // Explicit disconnect releases ownership; it does not assert a background flush.
             runtime.child.shutdown().await.map_err(rpc)?;
             runtime.ownership.lock().unwrap().take();
             self.inner.runtimes.lock().await.remove(&key);
@@ -431,10 +392,6 @@ impl HermesProvider {
         Ok(())
     }
 }
-/// What a profile catalog depends on: the profile directory's identity, the
-/// installation's size and mtime, and the size and mtime of the profile's
-/// configuration files. Contents (which hold secrets) are never read, and
-/// auth.json is left out: token refreshes rewrite it constantly.
 fn catalog_freshness(profile: &Profile) -> Result<String, ProviderError> {
     let config: Vec<String> = ["config.yaml", ".env"]
         .iter()
@@ -611,8 +568,6 @@ impl Inner {
         let Some(sid) = text(&n.params, "sessionId") else {
             return;
         };
-        // Command catalogues are session metadata, including while idle and
-        // during session/new before the chat route has been registered.
         if let Some(commands) = super::acp::slash_commands::available_commands_from_value(&n.params)
         {
             runtime
@@ -630,7 +585,7 @@ impl Inner {
             .and_then(std::sync::Weak::upgrade);
         let Some(chat) = chat else {
             return;
-        }; // Native load replay is intentionally not imported.
+        };
         let Some(update) = n.params.get("update") else {
             return;
         };
@@ -905,7 +860,6 @@ impl Inner {
                     }
                 }
                 if let Some(checkpoint) = job.input.turn_checkpoint.as_ref() { checkpoint.commit().await; }
-                // Commit may await: authority must still hold at transport dispatch.
                 if let Some(checkpoint) = job.input.turn_checkpoint.as_ref() {
                     if let Err(error) = checkpoint.authorize_dispatch() {
                         checkpoint.abort().await; checkpoint_aborted = true;
@@ -936,8 +890,6 @@ impl Inner {
                 let response = response.map_err(rpc)?;
                 let (tx,rx) = oneshot::channel(); let _=runtime.barrier.send(tx); let _=rx.await;
                 if text(&response,"stopReason") == Some("cancelled") { chat.state.lock().await.cancelled=true; }
-                // Empty new sessions are ephemeral upstream. Ask the official load endpoint
-                // for provenance once history exists, suppressing its native replay.
                 if chat.binding.lock().await.current_native_id.is_none() && text(&response,"stopReason") != Some("cancelled") {
                     chat.state.lock().await.replaying=true;
                     let metadata=runtime.child.request("session/load",json!({"sessionId":binding.acp_session_id,"cwd":binding.cwd,"mcpServers":chat.mcp_servers})).await.map_err(rpc)?;
@@ -967,8 +919,6 @@ impl Inner {
             let mut state = chat.state.lock().await;
             state.active_checkpoint = None;
             if rejected {
-                // No prompt was written. Reject only this input, leaving real
-                // runtime errors intact and the profile pump free to continue.
                 state.active = None;
                 if job.input.queued_delivery_state() == crate::agent_provider::types::QueuedDeliveryState::Held {
                     let epoch = state.cancel_epoch;
@@ -1175,9 +1125,6 @@ impl AgentProvider for HermesProvider {
             if input.cwd.canonicalize().ok().as_ref() != Some(&binding.cwd) {
                 return Err(invalid("repair_required: Hermes conversation cwd changed"));
             }
-            // Generic session config is the durable UI intent, including offline edits.
-            // Omitted fields preserve bindings from older callers; explicit profile_default
-            // cannot reset an existing native conversation to an unrelated model.
             if let Some(model) = input.model.as_ref() {
                 if model == "profile_default" {
                     if binding.model_override.is_some() {
@@ -1234,8 +1181,6 @@ impl AgentProvider for HermesProvider {
         let runtime = self.inner.runtime(binding.profile.clone()).await?;
         #[cfg(test)]
         runtime.fixture_start_wait.notify_one();
-        // No new/load RPC or worktree hold exists yet. Abandon only this
-        // cancellable profile-gate wait; never drop a dispatched startup RPC.
         let _operation = match cancellation.as_ref() {
             Some(cancellation) => {
                 cancellation.check().map_err(invalid)?;
@@ -1282,14 +1227,10 @@ impl AgentProvider for HermesProvider {
             )
             .for_project(Some(&input.cwd))
         });
-        // Hermes 0.21.5 advertises no `mcpCapabilities` but takes HTTP servers.
         let mcp_servers = match &mcp {
             Some(mcp) => mcp.servers(crate::agent_provider::acp::mcp::Transport::Http).await,
             None => json!([]),
         };
-        // Initialization has no worktree access. Commit the hold only immediately
-        // before new/load can access it. Recheck after waiting on the profile gate:
-        // deletion may have completed while initialization/another chat was busy.
         {
             let _lifecycle = WORKTREE_LIFECYCLE.lock().await;
             binding.validate_cwd().map_err(invalid)?;
@@ -1314,7 +1255,6 @@ impl AgentProvider for HermesProvider {
         if binding.acp_session_id.is_none() {
             binding.acp_session_id = text(&res, "sessionId").map(String::from);
         }
-        // Empty success is the known named-custom restore failure, not a usable session.
         let resolved=res.pointer("/models/currentModelId").and_then(Value::as_str).ok_or_else(||invalid("repair_required: Hermes did not restore a usable native session; no replacement conversation was created"))?.to_string();
         if expected_default
             .as_ref()
@@ -1522,8 +1462,6 @@ impl AgentProvider for HermesProvider {
         if release { hold.release_with(&id); }
         let waiting_on_hold = hold.is_held() && !release;
         let idle = chat.state.lock().await.active.is_none();
-        // Hermes always uses this profile-wide scheduler, even for the
-        // first idle send. Only an occupied slot gives the message queued intent.
         let provenance = if queue.running || !idle || waiting_on_hold {
             crate::agent_provider::message::MessageProvenance::queued_turn()
         } else {
@@ -1542,8 +1480,6 @@ impl AgentProvider for HermesProvider {
         let job = Job { id: id.clone(), cancel_epoch, chat, input };
         if release { queue.jobs.push_front(job); }
         else { queue.jobs.push_back(job); }
-        // A profile-wide queue can hold a chat with no active turn of its own.
-        // Clear the composer's optimistic streaming state until actual dispatch.
         if idle {
             self.inner.emit(ProviderRuntimeEvent::SessionStateChanged {
                 thread_id: if release { queue.jobs.front().unwrap().input.thread_id.clone() } else { queue.jobs.back().unwrap().input.thread_id.clone() },
@@ -1601,7 +1537,6 @@ impl AgentProvider for HermesProvider {
         if let Some(active) = active { self.interrupt_turn(thread_id, Some(active)).await?; }
         Ok(())
     }
-    /// The queue is profile-wide; edits and moves stay within this chat.
     async fn edit_queued_turn(
         &self,
         thread_id: ThreadId,
@@ -1804,7 +1739,6 @@ impl AgentProvider for HermesProvider {
                 json!({"sessionId":b.acp_session_id,"cwd":b.cwd,"mcpServers":chat.mcp_servers}),
             )
             .await;
-        // Release binding before the router barrier (provenance updates take that lock).
         let (tx, rx) = oneshot::channel();
         let _ = chat.runtime.barrier.send(tx);
         let _ = rx.await;
@@ -1846,8 +1780,6 @@ impl AgentProvider for HermesProvider {
                 "unsupported: edit policy is not advertised by Hermes",
             ));
         }
-        // Callbacks never span the provider RPC; a failed change keeps the
-        // old policy for later calls.
         let _transition = chat
             .mcp
             .as_ref()

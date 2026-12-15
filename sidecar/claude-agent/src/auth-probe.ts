@@ -1,27 +1,11 @@
-// Subprocess probes for the user's local `claude` binary.
-//
-// This file is deliberately isolated — it is the only place in the
-// sidecar allowed to spawn `claude` directly (for `--version`,
-// `auth status` and `auth status --text`). All Claude *inference* goes
-// through the SDK's `query()`. `scripts/check-tos-boundary.sh` allow-lists this file
-// for the `spawn/exec claude` pattern and nothing else should be.
-
 import { spawn } from "node:child_process";
 
 const PROBE_TIMEOUT_MS = 5_000;
 
-/** Substrings that indicate the CLI is installed but the user has
- *  not logged in. Case-insensitive match against combined
- *  stdout+stderr output. */
 const UNAUTHENTICATED_PATTERNS = [
   "not logged in",
   "run claude login",
   "not authenticated",
-  // Must be listed (and therefore matched) BEFORE the positive
-  // heuristic below, which looks for the substring "authenticated" —
-  // that substring also sits inside "unauthenticated", so a CLI that
-  // reports `Status: unauthenticated` would otherwise be read as
-  // logged in and no banner would ever appear.
   "unauthenticated",
   "please log in",
   "login required",
@@ -30,26 +14,15 @@ const UNAUTHENTICATED_PATTERNS = [
 const NOT_AUTHENTICATED_MESSAGE =
   "Claude CLI is not authenticated. Run `claude login` and retry.";
 
-/** Outcome of `probeInstalled`. */
 export interface ProbeInstalledResult {
   installed: boolean;
-  /** CLI-reported version string, when available. */
   version?: string;
-  /** The binary exists but `--version` timed out, exited non-zero or
-   *  could not be executed. A cold machine or a slow update check can do
-   *  this to a working install, so callers treat it as an advisory
-   *  rather than as "not installed". */
   unresponsive?: boolean;
 }
 
-/** Outcome of `probeAuthenticated`. */
 export interface ProbeAuthenticatedResult {
   status: "authenticated" | "unauthenticated" | "unknown";
-  /** User-visible hint or raw output snippet. */
   message?: string;
-  /** How the CLI reaches a model, e.g. "Claude Max" or
-   *  "Custom endpoint · gateway.example.com". Never carries secrets;
-   *  endpoints are reduced to host[:port]. Absent when unknown. */
   authLabel?: string;
 }
 
@@ -61,7 +34,6 @@ interface SpawnOutcome {
   timedOut: boolean;
 }
 
-/** Spawn a process, capture stdio, enforce a wall-clock timeout. */
 function runBinary(binary: string, args: string[]): Promise<SpawnOutcome> {
   return new Promise<SpawnOutcome>((resolve) => {
     const child = spawn(binary, args, {
@@ -92,15 +64,12 @@ function runBinary(binary: string, args: string[]): Promise<SpawnOutcome> {
   });
 }
 
-/** Run `<binary> --version` and parse. */
 export async function probeInstalled(
   binary: string,
 ): Promise<ProbeInstalledResult> {
   return classifyInstallOutcome(await runBinary(binary, ["--version"]));
 }
 
-/** Only a missing binary means "not installed"; every other failure
- *  proves something is there. Split out so it is pure and testable. */
 export function classifyInstallOutcome(
   result: Pick<SpawnOutcome, "stdout" | "exitCode" | "error" | "timedOut">,
 ): ProbeInstalledResult {
@@ -118,19 +87,11 @@ export function classifyInstallOutcome(
   return { installed: true, version: parseCliVersion(trimmed) };
 }
 
-/** Both "Claude Code 2.1.114" and "2.1.114 (Claude Code)" are used. */
 export function parseCliVersion(output: string): string {
   const firstLine = output.trim().split("\n")[0] ?? "";
   return firstLine.match(/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b/)?.[0] ?? "unknown";
 }
 
-/** Newer CLIs print `auth status` as a JSON object with a `loggedIn`
- *  boolean. The legacy substring matcher below never sees the phrase
- *  "logged in" in that form (the key is `loggedIn`), so without this
- *  step a fully logged-in user is reported as `unknown` forever and
- *  the chat surface shows a "could not verify" banner that no amount
- *  of re-login clears. Returns `null` when the output is not JSON or
- *  lacks the field, so the text heuristics still apply. */
 function classifyJsonAuthOutput(
   output: string,
 ): ProbeAuthenticatedResult | null {
@@ -144,16 +105,6 @@ function classifyJsonAuthOutput(
       };
 }
 
-/** Every balanced top-level `{...}` region in `output`, in order.
- *
- *  Scanning for balanced regions rather than slicing first-`{` to
- *  last-`}` matters because the classified text is stdout AND stderr
- *  concatenated: one brace-bearing extra line (an update notice, a
- *  second JSON object, a runtime warning) would make the single wide
- *  slice unparseable and silently drop the whole probe back to
- *  `unknown` — reinstating the very "could not verify" banner this
- *  parsing exists to prevent. Quoted strings are tracked so braces
- *  inside values (an org name, say) do not unbalance the scan. */
 function* jsonObjectCandidates(output: string): Generator<string> {
   let depth = 0;
   let start = -1;
@@ -173,7 +124,6 @@ function* jsonObjectCandidates(output: string): Generator<string> {
       if (depth === 0) start = i;
       depth += 1;
     } else if (ch === "}") {
-      // A stray closer outside any object is noise, not an underflow.
       if (depth === 0) continue;
       depth -= 1;
       if (depth === 0 && start !== -1) {
@@ -184,8 +134,6 @@ function* jsonObjectCandidates(output: string): Generator<string> {
   }
 }
 
-/** Classify combined stdout+stderr into an auth status. Split out
- *  so it is pure and unit-testable. */
 export function classifyAuthOutput(output: string): ProbeAuthenticatedResult {
   const structured = classifyJsonAuthOutput(output);
   if (structured) return structured;
@@ -207,7 +155,6 @@ export function classifyAuthOutput(output: string): ProbeAuthenticatedResult {
   };
 }
 
-/** Labels the CLI itself uses for non-first-party API providers. */
 const API_PROVIDER_LABELS: Record<string, string> = {
   bedrock: "Amazon Bedrock",
   vertex: "Google Vertex AI",
@@ -218,7 +165,6 @@ const API_PROVIDER_LABELS: Record<string, string> = {
   gateway: "Cloud gateway",
 };
 
-/** Plan names as the CLI's `subscriptionType` spells them. */
 const PLAN_LABELS: Record<string, string> = {
   free: "Free",
   pro: "Pro",
@@ -227,7 +173,6 @@ const PLAN_LABELS: Record<string, string> = {
   enterprise: "Enterprise",
 };
 
-/** The fields of `claude auth status` (JSON) that decide readiness. */
 interface AuthStatusJson {
   loggedIn: boolean;
   authMethod?: string | undefined;
@@ -235,14 +180,9 @@ interface AuthStatusJson {
   subscriptionType?: string | undefined;
 }
 
-/** Facts read from `claude auth status --text`, one `Label: value`
- *  line each. Only present when the CLI prints them. */
 interface AuthStatusText {
-  /** `Anthropic base URL: …` (userinfo already masked by the CLI). */
   baseUrl?: string | undefined;
-  /** `Login method: Claude Max account` for a claude.ai login. */
   loginMethod?: string | undefined;
-  /** `API provider: Amazon Bedrock` for cloud providers. */
   apiProvider?: string | undefined;
 }
 
@@ -282,10 +222,6 @@ function parseAuthStatusText(output: string): AuthStatusText {
   return facts;
 }
 
-/** `host[:port]` of a base URL that sends Claude somewhere other than
- *  Anthropic's own API, or `null` when the URL is unset, unparseable,
- *  not http(s), or first-party. Userinfo, path and query are dropped
- *  so the result is safe to show. */
 export function customEndpointHost(baseUrl: string | undefined): string | null {
   if (!baseUrl) return null;
   let url: URL;
@@ -305,8 +241,6 @@ export function customEndpointHost(baseUrl: string | undefined): string | null {
   return url.host;
 }
 
-/** "Claude Max" from `subscriptionType: "max"` (or the text form
- *  "Claude Max account"); `null` when no plan is known. */
 function claudePlanLabel(
   subscriptionType: string | undefined,
   loginMethod: string | undefined,
@@ -333,9 +267,6 @@ function claudePlanLabel(
   return /^claude\b/i.test(method) ? method : `Claude ${method}`;
 }
 
-/** A custom base URL whose credentials could not be confirmed. Not a
- *  sign-in failure: some endpoints need no token, so sending stays
- *  allowed and the user sees what was found. */
 function unverifiedEndpoint(host: string): ProbeAuthenticatedResult {
   return {
     status: "unknown",
@@ -346,27 +277,11 @@ function unverifiedEndpoint(host: string): ProbeAuthenticatedResult {
   };
 }
 
-/** Combine both `auth status` outputs into readiness plus a label.
- *
- *  A proxy (LiteLLM, a personal gateway, …) is set up through
- *  ANTHROPIC_BASE_URL, usually with an ANTHROPIC_AUTH_TOKEN or an
- *  apiKeyHelper. The CLI's JSON reports a proxy token as
- *  `authMethod: "oauth_token"`, exactly like a real login; only the
- *  text form names the base URL, so a configured custom endpoint wins
- *  the label. A base URL alone is not enough: with no credential the
- *  CLI refuses to send ("Not logged in") without contacting the
- *  endpoint, so that case is reported unverified rather than ready.
- *  Cloud providers (Bedrock, Vertex, …) authenticate with their own
- *  credentials, so a non-first-party provider counts as ready; the
- *  Cloud gateway is the exception because it needs a sign-in the JSON
- *  does report. Pure so every case is unit-testable. */
 export function classifyAuthStatus(
   jsonOutput: string,
   textOutput: string,
 ): ProbeAuthenticatedResult {
   const facts = parseAuthStatusText(textOutput);
-  // Older CLIs print plain `auth status` as text too, so its lines
-  // count as well.
   const plainFacts = parseAuthStatusText(jsonOutput);
   const json = parseAuthStatusJson(jsonOutput);
   const endpoint =
@@ -381,8 +296,6 @@ export function classifyAuthStatus(
   }
 
   if (!json) {
-    // Legacy CLI: keep the text heuristics and add a plan label when a
-    // login method line is there.
     const legacy = classifyAuthOutput(jsonOutput);
     const label = claudePlanLabel(
       undefined,
@@ -418,8 +331,6 @@ function labelFor(json: AuthStatusJson, facts: AuthStatusText): string | null {
     case "claude.ai":
       return claudePlanLabel(json.subscriptionType, facts.loginMethod) ?? "Claude account";
     case "oauth_token":
-      // A long-lived `claude setup-token` token; a proxy token would
-      // have come with a base URL and been labelled above.
       return "Claude account";
     case "api_key":
       return "Anthropic API key";
@@ -430,9 +341,6 @@ function labelFor(json: AuthStatusJson, facts: AuthStatusText): string | null {
   }
 }
 
-/** Run `<binary> auth status` (JSON on current CLIs) and
- *  `<binary> auth status --text` side by side and classify both. The
- *  text form is the only place the CLI names a custom base URL. */
 export async function probeAuthenticated(
   binary: string,
 ): Promise<ProbeAuthenticatedResult> {
@@ -440,12 +348,8 @@ export async function probeAuthenticated(
     runBinary(binary, ["auth", "status"]),
     runBinary(binary, ["auth", "status", "--text"]),
   ]);
-  // A CLI that predates `--text` rejects the flag; its output then just
-  // carries no facts, which is the legacy behaviour.
   const textOutput = text.timedOut || text.error ? "" : `${text.stdout}\n${text.stderr}`;
   if (result.timedOut || result.error) {
-    // The text form alone names a custom endpoint but cannot say
-    // whether it has credentials.
     const endpoint = customEndpointHost(parseAuthStatusText(textOutput).baseUrl);
     if (endpoint) return unverifiedEndpoint(endpoint);
     return {

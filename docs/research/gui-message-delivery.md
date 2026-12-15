@@ -1,13 +1,19 @@
 # GUI message delivery
 
-Investigated and implemented on 2026-09-18. These controls apply to ordinary
-agent chat as well as goal runs; they do not require a goal.
+Ordinary follow-ups use Auto. The composer previews the expected action, and
+the backend checks the live turn when the message arrives. Delivery choices
+apply to one draft. Auto never interrupts the agent.
 
 | Command | While working | When idle |
 | --- | --- | --- |
-| `/queue text` (default) | FIFO follow-up after the current turn | Start a turn |
+| Plain text or `/auto text` (default) | Steer when available, otherwise queue | Start a turn |
+| `/queue text` | FIFO follow-up after the current turn | Start a turn |
 | `/steer text` | Native guidance in the existing turn, where supported | Start a turn |
 | `/interrupt text` | Explicitly interrupt, then dispatch this follow-up first | Start a turn |
+
+Ask, Plan, Debug and leading slash commands use the queue under Auto so
+their instructions take effect in a new turn. OpenCode reports its sessions as
+ready even during a turn, so Auto queues there. Explicit Steer remains available.
 
 The busy composer exposes these choices beside the send and Stop buttons.
 Queued bubbles expose Steer (where supported), Interrupt, and Cancel. Commands
@@ -16,7 +22,10 @@ provider submission. Quoted commands, paths, and commands inside a message
 remain literal text. Failed submissions restore the command and retain the
 attachments. Failed promotion retains the queued message.
 
-## Provider findings
+## Original provider findings (2026-09-18)
+
+These findings describe the initial implementation. Claude has since added
+non-interrupting guidance through the live SDK prompt stream.
 
 | Provider | Safe steering | Evidence |
 | --- | --- | --- |

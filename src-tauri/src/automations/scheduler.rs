@@ -1,20 +1,8 @@
-//! Scheduler decision logic for automations.
-//!
-//! This module is the pure core of the host-side scheduler: given an
-//! automation and the current time it answers "should this fire now?"
-//! and "what is the dedup key for this fire?". The I/O loop that polls
-//! the registry, creates a workspace and spawns the agent lives in the
-//! `codemux-remote` binary and calls into here — keeping the decision
-//! logic pure makes it unit-testable without a host or a clock.
-
 use crate::automations::recurrence;
 use crate::database::automation_triggers::AutomationTrigger;
 use crate::database::{AutomationRecord, AutomationRunRecord, DatabaseStore};
 use chrono::{DateTime, SecondsFormat, Timelike, Utc};
 
-/// How often the host-side loop evaluates the schedule. A minute-grained
-/// recurrence never needs finer resolution, and `fire_key` collapses any
-/// jitter within a minute to a single idempotent run.
 pub const TICK_INTERVAL_SECS: u64 = 60;
 
 /// Floor an instant to the start of its minute and format it as the
@@ -29,11 +17,6 @@ pub fn fire_key(at: DateTime<Utc>) -> String {
         .to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// Whether an automation is due to fire at `now`: it must be a scheduled,
-/// enabled automation carrying a `next_run_at` that has arrived. A paused
-/// automation, one whose recurrence is exhausted (no `next_run_at`), or a
-/// webhook automation (fired by `webhook::accept_delivery` instead) is
-/// never due.
 pub fn is_due(automation: &AutomationRecord, now: DateTime<Utc>) -> bool {
     if !automation.enabled || automation.trigger_type != AutomationTrigger::Schedule {
         return false;
@@ -52,35 +35,12 @@ fn parse_utc(value: &str) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-/// Whether an automation already has a run that has not reached a
-/// terminal state — used for the one-run-at-a-time overlap guard.
 fn has_active_run(db: &DatabaseStore, automation_id: i64) -> bool {
     db.list_automation_runs(automation_id, 20)
         .iter()
         .any(|run| run.status == "scheduled" || run.status == "running")
 }
 
-/// Evaluate the whole schedule once.
-///
-/// For every due automation this:
-/// 1. records a run for the current minute — `scheduled` normally, or
-///    `skipped_busy` when a previous run is still in flight (overlap is
-///    serialised per automation, not stacked);
-/// 2. advances `next_run_at` to the following occurrence, or clears it
-///    when a bounded recurrence is exhausted.
-///
-/// The per-minute `fire_key` plus the `UNIQUE(automation_id,
-/// scheduled_for)` constraint make a tick idempotent, so a missed or
-/// double tick never produces duplicate runs.
-///
-/// Returns the freshly-created `scheduled` runs — the caller (the
-/// executor) turns each into a workspace + agent. `skipped_busy` runs
-/// are recorded but not returned, as there is nothing to execute.
-///
-/// `local_only` is the host-routing switch: the desktop scheduler
-/// passes `true` and runs only automations targeting this machine
-/// (`host_id IS NULL`) — a host-assigned automation is the job of that
-/// host's `codemux-remote scheduler`, which passes `false`.
 pub fn tick(
     db: &DatabaseStore,
     now: DateTime<Utc>,
@@ -111,7 +71,6 @@ pub fn tick(
                     fired.push(run);
                 }
             }
-            // `None` means this minute was already recorded — idempotent.
             Ok(None) => {}
             Err(error) => {
                 eprintln!(
@@ -121,9 +80,6 @@ pub fn tick(
             }
         }
 
-        // Advance the schedule regardless of the run outcome, so the
-        // automation moves on to its next slot instead of re-firing
-        // this one.
         match recurrence::next_occurrence(&automation.schedule, now) {
             Ok(next) => {
                 let next_str = next.map(|dt| dt.to_rfc3339());
@@ -137,10 +93,6 @@ pub fn tick(
                 }
             }
             Err(error) => {
-                // A schedule we can't parse must not leave `next_run_at`
-                // in the past — that would re-fire the automation on
-                // every tick. Clear it so the automation goes dormant
-                // instead of spamming runs once a minute.
                 eprintln!(
                     "[codemux::scheduler] invalid schedule on automation {}: {error} \
                      — clearing next run so it stops re-firing",
@@ -166,8 +118,6 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    /// Build an `AutomationRecord` with the given enabled flag and
-    /// `next_run_at`; other fields are irrelevant to scheduling.
     fn automation(enabled: bool, next_run_at: Option<&str>) -> AutomationRecord {
         AutomationRecord {
             id: 1,
@@ -242,8 +192,6 @@ mod tests {
 
     #[test]
     fn webhook_automation_is_never_due() {
-        // Even with a stale `next_run_at` left over, the scheduler must not
-        // fire an automation that only webhooks start.
         let now = Utc.with_ymd_and_hms(2026, 1, 2, 9, 0, 0).unwrap();
         let mut a = automation(true, Some("2026-01-02T09:00:00+00:00"));
         a.trigger_type = AutomationTrigger::Webhook;
@@ -252,17 +200,11 @@ mod tests {
 
     #[test]
     fn not_due_when_next_run_is_malformed() {
-        // A garbage timestamp must not panic the loop — it is simply
-        // never due until the value is corrected.
         let now = Utc::now();
         let a = automation(true, Some("not-a-timestamp"));
         assert!(!is_due(&a, now));
     }
 
-    // ── tick ──
-
-    /// Insert a daily automation and set its `next_run_at`, returning the
-    /// stored record.
     fn insert_due(db: &DatabaseStore, next_run: Option<&str>) -> AutomationRecord {
         let a = db
             .insert_automation(&crate::database::AutomationInput {
@@ -293,7 +235,6 @@ mod tests {
         assert_eq!(fired[0].automation_id, a.id);
         assert_eq!(fired[0].status, "scheduled");
 
-        // The schedule moved on, so the same slot will not fire again.
         let advanced = db.get_automation(a.id).unwrap();
         assert!(advanced.next_run_at.is_some());
         assert_ne!(
@@ -318,8 +259,6 @@ mod tests {
         let a = insert_due(&db, Some("2026-01-02T09:00:00+00:00"));
 
         assert_eq!(tick(&db, now, false).len(), 1);
-        // A second tick at the same instant: the schedule has advanced,
-        // so nothing fires and no duplicate run is recorded.
         assert!(tick(&db, now, false).is_empty());
         assert_eq!(db.list_automation_runs(a.id, 10).len(), 1);
     }
@@ -350,12 +289,9 @@ mod tests {
         db.set_automation_next_run(a.id, Some("2026-01-02T09:00:00+00:00"))
             .unwrap();
 
-        // First tick fires the due slot, then fails to compute the next.
         assert_eq!(tick(&db, now, false).len(), 1);
-        // `next_run_at` is cleared — the automation is now dormant.
         assert!(db.get_automation(a.id).unwrap().next_run_at.is_none());
 
-        // A later tick must not fire it again — no runaway runs.
         let later = Utc.with_ymd_and_hms(2026, 1, 2, 9, 1, 0).unwrap();
         assert!(tick(&db, later, false).is_empty());
         assert_eq!(db.list_automation_runs(a.id, 10).len(), 1);
@@ -367,14 +303,11 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 1, 2, 9, 0, 0).unwrap();
         let a = insert_due(&db, Some("2026-01-02T09:00:00+00:00"));
 
-        // A still-running run from an earlier fire.
         db.record_automation_run(a.id, "running", "2026-01-01T09:00:00Z", None, None)
             .unwrap();
 
         let fired = tick(&db, now, false);
-        // Overlap: nothing is handed to the executor...
         assert!(fired.is_empty());
-        // ...but the skip is recorded for this minute.
         let runs = db.list_automation_runs(a.id, 10);
         assert!(runs.iter().any(|r| r.status == "skipped_busy"));
     }
@@ -394,7 +327,6 @@ mod tests {
     fn tick_local_only_skips_host_assigned_automations() {
         let db = crate::database::init_test_database();
         let now = Utc.with_ymd_and_hms(2026, 1, 2, 9, 0, 0).unwrap();
-        // An automation targeting a remote host (host_id = Some).
         let a = db
             .insert_automation(&crate::database::AutomationInput {
                 name: "Remote".to_string(),
@@ -412,10 +344,7 @@ mod tests {
         db.set_automation_next_run(a.id, Some("2026-01-02T09:00:00+00:00"))
             .unwrap();
 
-        // Desktop scheduler (`local_only = true`): host-assigned
-        // automation is skipped.
         assert!(tick(&db, now, true).is_empty());
-        // Remote scheduler (`local_only = false`): it fires.
         assert_eq!(tick(&db, now, false).len(), 1);
     }
 }

@@ -147,7 +147,6 @@ fn turn_input(thread: &str, text: &str) -> SendTurnInput {
     }
 }
 
-/// Whether an event matching `pred` arrives within `secs`.
 async fn saw_event(
     stream: &mut (impl futures_util::Stream<Item = ProviderRuntimeEvent> + Unpin),
     secs: u64,
@@ -165,9 +164,6 @@ async fn saw_event(
     .unwrap_or(false)
 }
 
-/// A (dir, path) pair to keep a scripted JSON file alive for the
-/// test's duration. Using a dedicated tempdir per test dodges the
-/// ETXTBSY race the Codex adapter tests hit on heavy parallel load.
 struct ScriptFile {
     _dir: TempDir,
     path: PathBuf,
@@ -180,9 +176,6 @@ fn write_script(value: serde_json::Value) -> ScriptFile {
     ScriptFile { _dir: dir, path }
 }
 
-/// Small bash wrapper that `exec`s the fake sidecar with extra env
-/// vars set. Returns a tempdir-backed path that stays alive for the
-/// caller's lifetime.
 fn wrapper_with_env(env: &[(&str, &str)]) -> ScriptFile {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("wrap.sh");
@@ -226,17 +219,12 @@ mod shell_escape {
     }
 }
 
-// ===========================================================================
-// Tests
-// ===========================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn starts_session_and_reports_ready() {
     let provider = provider_with_fake().await;
     let mut stream = provider.event_stream();
     let session = provider.start_session(start_input("t-1")).await.unwrap();
     assert!(matches!(session.status, SessionStatus::Ready));
-    // SessionConfigured should fire on the stream.
     let saw_configured = saw_event(&mut stream, 2, |ev| matches!(ev, ProviderRuntimeEvent::SessionConfigured { .. })).await;
     assert!(saw_configured);
     provider.stop_session(ThreadId("t-1".into())).await.ok();
@@ -244,13 +232,6 @@ async fn starts_session_and_reports_ready() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn consecutive_turns_stamp_distinct_turn_ids_on_content_deltas() {
-    // Regression: Claude's SDK messages carry session_id but no
-    // per-turn id. The translator defaults to turn_id="" which
-    // confuses frontend consumers that merge assistant deltas by
-    // turn_id — the 2nd turn's deltas end up coalesced into the 1st
-    // turn's assistant message. The adapter must stamp its own
-    // turn_id (from `send_turn`) on outbound events so consecutive
-    // turns stay distinguishable.
     let script = write_script(json!([
         {
             "after": "send-turn", "delay_ms": 5, "emit": "notification",
@@ -316,7 +297,6 @@ async fn consecutive_turns_stamp_distinct_turn_ids_on_content_deltas() {
         .unwrap();
     let mut stream = provider.event_stream();
 
-    // Turn 1
     let turn1 = provider
         .send_turn(turn_input("t-stamp", "first"))
         .await
@@ -332,7 +312,6 @@ async fn consecutive_turns_stamp_distinct_turn_ids_on_content_deltas() {
         }
     })
     .await;
-    // Drain the TurnCompleted so turn 2 can start cleanly.
     let _ = timeout(Duration::from_secs(3), async {
         while let Some(ev) = stream.next().await {
             if matches!(ev, ProviderRuntimeEvent::TurnCompleted { .. }) {
@@ -342,7 +321,6 @@ async fn consecutive_turns_stamp_distinct_turn_ids_on_content_deltas() {
     })
     .await;
 
-    // Turn 2
     let turn2 = provider
         .send_turn(turn_input("t-stamp", "second"))
         .await
@@ -379,10 +357,6 @@ async fn consecutive_turns_stamp_distinct_turn_ids_on_content_deltas() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_turn_emits_session_state_changed_running_with_matching_turn_id() {
-    // Claude's SDK never emits a text delta for a pure-tool turn, so
-    // the frontend's streaming flag relies on SessionStateChanged
-    // firing right after send_turn succeeds. This test locks down
-    // that behaviour at the adapter boundary.
     let wrapper = wrapper_with_env(&[]);
     let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
     provider
@@ -461,10 +435,6 @@ async fn sdk_session_id_notification_is_translated_into_resume_cursor_updated() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_fallback_notification_clears_cursor_and_warns() {
-    // The sidecar couldn't resume a stale session and rebuilt a fresh
-    // query. The adapter must surface a null resume cursor (clear the
-    // persisted id) followed by a `resume-fallback:`-prefixed warning that
-    // the frontend promotes to an inline notice.
     let script = write_script(json!([
         {
             "after": "start-session",
@@ -541,12 +511,6 @@ async fn interrupt_emits_session_state_changed_ready() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_turn_three_times_in_a_row_succeeds_without_validation_error() {
-    // Regression: Claude's SDK streaming-queue mode keeps the session
-    // alive across turns, so `session-ended` never fires between
-    // turns. Without per-turn clearing of `state.active_turn`, the
-    // second `send_turn` rejects with "session has an active turn".
-    // Each scripted "result" is what the SDK emits at a turn
-    // boundary; the adapter must treat it as the clear signal.
     let script = write_script(json!([
         {
             "after": "send-turn", "delay_ms": 5, "emit": "notification",
@@ -604,8 +568,6 @@ async fn send_turn_three_times_in_a_row_succeeds_without_validation_error() {
             .unwrap_or_else(|e| {
                 panic!("send_turn {i} failed: {e:?}");
             });
-        // Wait for the scripted result to flow back and clear
-        // active_turn before the next send_turn.
         let _ = timeout(Duration::from_secs(3), async {
             while let Some(ev) = stream.next().await {
                 if let ProviderRuntimeEvent::TurnCompleted { .. } = ev {
@@ -778,8 +740,6 @@ async fn request_opened_for_command_tool_routes_to_request_opened_event() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_rpcs_roundtrip_through_the_sidecar() {
-    // The fake sidecar replies OK to any requestId that isn't
-    // "unknown-request"; these just prove each RPC roundtrips.
     let provider = provider_with_fake().await;
     let thread = || ThreadId("t-rpc".into());
     provider.start_session(start_input("t-rpc")).await.unwrap();
@@ -810,7 +770,6 @@ async fn control_rpcs_roundtrip_through_the_sidecar() {
             .await
             .unwrap_or_else(|e| panic!("{mode}: {e:?}"));
     }
-    // Interrupt with no turn id targets whatever turn is active.
     provider.send_turn(turn_input("t-rpc", "go")).await.unwrap();
     provider.interrupt_turn(thread(), None).await.unwrap();
     provider.stop_session(thread()).await.ok();
@@ -851,9 +810,6 @@ async fn session_lifecycle_errors_for_duplicate_missing_and_stopped_threads() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_send_turn_queues_instead_of_erroring() {
-    // Follow-up queueing: a second send while the first turn is active is
-    // now QUEUED, not rejected. The fake sidecar never scripts a
-    // `result`, so the first turn stays active and the second parks.
     let provider = provider_with_fake().await;
     provider.start_session(start_input("t-busy")).await.unwrap();
     let mut stream = provider.event_stream();
@@ -904,10 +860,6 @@ async fn concurrent_send_turn_queues_instead_of_erroring() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_turns_dispatch_fifo_on_completion() {
-    // Two follow-ups queued behind an active turn dispatch in FIFO order
-    // as each prior turn completes. The fake sidecar emits one scripted
-    // `result` per send-turn RPC — the turn-boundary clear signal that
-    // triggers the drain.
     let script = write_script(json!([
         { "after": "send-turn", "delay_ms": 5, "emit": "notification",
           "method": "sdk-message",
@@ -941,7 +893,6 @@ async fn queued_turns_dispatch_fifo_on_completion() {
             .unwrap();
     }
 
-    // The two follow-ups (B, C) dispatch in FIFO order.
     let dispatched = timeout(Duration::from_secs(5), async {
         let mut texts = Vec::new();
         while let Some(ev) = stream.next().await {
@@ -966,9 +917,6 @@ async fn queued_turns_dispatch_fifo_on_completion() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_holds_queued_turns_until_sent_now() {
-    // Pressing Stop must not immediately send the next queued message: the
-    // user may have stopped because the run was going wrong. The queue stays
-    // put until the user sends it explicitly.
     let provider = provider_with_fake().await;
     let thread = ThreadId("t-stop-queue".into());
     provider.start_session(start_input(&thread.0)).await.unwrap();
@@ -1050,7 +998,6 @@ async fn cancel_queued_turn_removes_it() {
     .flatten();
     assert_eq!(cancelled.as_deref(), Some(queued.as_str()));
 
-    // Cancelling again is a silent no-op (idempotent).
     let removed_again = provider
         .cancel_queued_turn(ThreadId("t-cancel".into()), queued)
         .await
@@ -1180,8 +1127,6 @@ async fn local_helper_shares_only_after_ack_and_recovers_after_exit() {
             .set_permission_mode(third.clone(), "plan".into())
             .await
             .unwrap();
-        // Only a helper that opted in should take both remaining queries
-        // down when it exits. Old helpers must stay dedicated.
         provider
             .set_model(second.clone(), "claude-opus-4-7".into())
             .await
@@ -1287,20 +1232,10 @@ async fn sidecar_exit_mid_session_emits_error_state() {
         .await
         .unwrap();
     let mut stream = provider.event_stream();
-    // send-turn is answered, then the fixture exits. The Ok is guaranteed
-    // by JsonRpcChild's exit-drain: the fixture writes the response BEFORE
-    // exiting, so it must be routed (not failed as "child process exited")
-    // even when the watchdog observes the exit first — which is also what
-    // deterministically arms `active_turn` for the synthetic completion
-    // asserted below.
     provider
         .send_turn(turn_input("t-crash", "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
-    // Issue #154: a mid-turn child death must settle the in-flight turn with
-    // a synthetic `TurnCompleted { child_exited }` BEFORE the terminal
-    // `SessionStateChanged::Error`, so the turn settles through the whole
-    // pipeline and persists a durable record for hydrate.
     let mut saw_child_exit_turn = false;
     let mut saw_error = false;
     let _ = timeout(Duration::from_secs(4), async {
@@ -1334,11 +1269,6 @@ async fn sidecar_exit_mid_session_emits_error_state() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dead_sidecar_is_evicted_and_start_session_rebuilds() {
-    // Issue #154 live-recovery path: after the child-exit watchdog marks a
-    // session dead, `has_session` must report it absent AND a fresh
-    // `start_session` for the SAME thread must evict the corpse and rebuild
-    // instead of failing with "claude session already exists" — otherwise
-    // every send after a mid-run death fails permanently.
     let wrapper = wrapper_with_env(&[("FAKE_CLAUDE_SIDECAR_EXIT_AFTER", "send-turn")]);
     let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
     let thread = ThreadId("t-evict".into());
@@ -1350,14 +1280,10 @@ async fn dead_sidecar_is_evicted_and_start_session_rebuilds() {
         provider.has_session(&thread).await,
         "session live after start"
     );
-    // Deterministically Ok — the fixture answers send-turn before exiting
-    // and JsonRpcChild's exit-drain routes that response (see
-    // `sidecar_exit_mid_session_emits_error_state`).
     provider
         .send_turn(turn_input(&thread.0, "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
-    // Wait for the last sidecar messages and exit event.
     let went_absent = timeout(Duration::from_secs(4), async {
         loop {
             if !provider.has_session(&thread).await {
@@ -1368,7 +1294,6 @@ async fn dead_sidecar_is_evicted_and_start_session_rebuilds() {
     })
     .await;
     assert!(went_absent.is_ok(), "dead session must be reported absent");
-    // The rebuild must succeed (evict-and-replace), not error on "already exists".
     provider
         .start_session(start_input("t-evict"))
         .await
@@ -1379,7 +1304,6 @@ async fn dead_sidecar_is_evicted_and_start_session_rebuilds() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_active_false_for_unknown_thread() {
-    // The frontend hydrate path treats an unbound thread as "not in flight".
     let provider = provider_with_fake().await;
     assert!(
         !provider.turn_active(&ThreadId("t-unknown".into())).await,
@@ -1389,9 +1313,6 @@ async fn turn_active_false_for_unknown_thread() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_active_true_in_flight_then_false_after_settle() {
-    // A `result` at the turn boundary clears `active_turn` while the
-    // streaming-queue session stays alive, so turn_active flips true->false
-    // without the session disappearing.
     let script = write_script(json!([
         {
             "after": "send-turn", "delay_ms": 300, "emit": "notification",
@@ -1417,12 +1338,10 @@ async fn turn_active_true_in_flight_then_false_after_settle() {
         .send_turn(turn_input("t-ta", "hi"))
         .await
         .unwrap();
-    // `active_turn` is armed synchronously before send_turn returns.
     assert!(
         provider.turn_active(&ThreadId("t-ta".into())).await,
         "turn in flight => true"
     );
-    // The scripted result settles the turn ~300ms later.
     let settled = timeout(Duration::from_secs(3), async {
         loop {
             if !provider.turn_active(&ThreadId("t-ta".into())).await {
@@ -1445,12 +1364,6 @@ async fn turn_active_true_in_flight_then_false_after_settle() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sdk_initiated_question_keeps_turn_active_and_queues_follow_ups() {
-    // The SDK can start a turn on its own after a `result` (background
-    // subagents finishing wake the main agent) and park it on an
-    // AskUserQuestion callback. `active_turn` is `None` then, but the thread
-    // is not idle: hydrate must keep the question answerable, and a new
-    // message must queue behind it instead of being fed to an SDK that cannot
-    // read input until the callback resolves (the send would hang forever).
     let script = write_script(json!([
         {
             "after": "send-turn", "delay_ms": 50, "emit": "notification",
@@ -1548,10 +1461,6 @@ async fn sdk_initiated_question_keeps_turn_active_and_queues_follow_ups() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_active_false_when_session_dead() {
-    // Mid-turn child death: the watchdog flips `dead`, and turn_active's
-    // is_dead() short-circuit reports false for the corpse even though a turn
-    // was in flight when the child exited — so hydrate treats a died-mid-turn
-    // run as "not in flight" (it gets the interrupted marker via other means).
     let wrapper = wrapper_with_env(&[("FAKE_CLAUDE_SIDECAR_EXIT_AFTER", "send-turn")]);
     let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
     let thread = ThreadId("t-ta-dead".into());
@@ -1563,7 +1472,6 @@ async fn turn_active_false_when_session_dead() {
         .send_turn(turn_input(&thread.0, "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
-    // Wait for the last sidecar messages and exit event.
     let went_absent = timeout(Duration::from_secs(4), async {
         loop {
             if !provider.has_session(&thread).await {
@@ -1644,8 +1552,6 @@ async fn session_ended_with_interrupted_emits_turn_error_interrupted() {
     })
     .await;
     assert!(saw);
-    // An unsolicited abort ends the query and revokes its native tool
-    // authority. The next send must be able to acquire a fresh session.
     let id = ThreadId("t-end-int".into());
     assert!(!provider.has_session(&id).await);
     assert!(matches!(
@@ -1710,10 +1616,6 @@ async fn session_error_emits_session_state_changed_plus_warning() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn respond_to_unknown_request_id_returns_request_not_pending() {
-    // The fake sidecar rejects requestId=="unknown-request" with -32602
-    // ("not found or already resolved"); the adapter classifies that as
-    // RequestNotPending so the command layer can expire the control
-    // instead of surfacing a generic validation failure.
     let provider = provider_with_fake().await;
     provider.start_session(start_input("t-unkr")).await.unwrap();
     let err = provider
@@ -1735,8 +1637,6 @@ async fn respond_to_unknown_request_id_returns_request_not_pending() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn event_ordering_across_rapid_bursts() {
-    // 20 sdk-message notifications fired in quick succession; assert
-    // they land in order and all arrive.
     let mut entries = Vec::new();
     for i in 0..20u64 {
         entries.push(json!({
@@ -1796,10 +1696,6 @@ async fn event_ordering_across_rapid_bursts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subagent_lifecycle_launch_progress_completion_flows_through_adapter() {
-    // Full Claude subagent lifecycle driven through the real notification
-    // task (so the per-session SubagentDemux persists across messages):
-    // launch (Agent tool_use) → task_progress → foreground completion via
-    // tool_result + structured tool_use_result AgentOutput.
     let script = write_script(json!([
         {
             "after": "send-turn", "delay_ms": 5, "emit": "notification",
@@ -1918,8 +1814,6 @@ async fn subagent_lifecycle_launch_progress_completion_flows_through_adapter() {
                         other => panic!("unexpected subagent status {other:?}"),
                     }
                 }
-                // The Agent launch tool_use and its tool_result must be
-                // suppressed — never surfaced as generic items.
                 ProviderRuntimeEvent::ItemCompleted {
                     subagent_id: None, ..
                 } => {
@@ -1944,18 +1838,12 @@ async fn subagent_lifecycle_launch_progress_completion_flows_through_adapter() {
     provider.stop_session(ThreadId("t-sub".into())).await.ok();
 }
 
-// --------------------------------------------------------------------------
-// Auth probes against the REAL compiled sidecar. Skip cleanly if
-// the binary is missing.
-// --------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auth_probe_installed_via_real_sidecar() {
     let Some(real) = try_real_sidecar_binary() else {
         eprintln!("[claude_adapter] real sidecar binary not found; skipping");
         return;
     };
-    // Mock claude binary that prints a version string.
     let dir = tempfile::tempdir().unwrap();
     let claude = dir.path().join("claude");
     std::fs::write(
@@ -1994,11 +1882,6 @@ async fn auth_probe_unauthenticated_matches_common_patterns() {
     let status = probe_authenticated(&real, Some(&claude)).await.unwrap();
     assert!(matches!(status, AuthStatus::Unauthenticated { .. }));
 }
-
-// --------------------------------------------------------------------------
-// Manual dogfood smoke test — requires real `claude` binary + logged-in
-// Anthropic account. NEVER run in CI.
-// --------------------------------------------------------------------------
 
 /// Run manually with:
 /// `cargo test --manifest-path src-tauri/Cargo.toml --test integration \
@@ -2041,13 +1924,6 @@ async fn claude_real_session() {
         .ok();
 }
 
-// ===========================================================================
-// Plugin-requested compaction (`host.chat.requestCompaction`) and the
-// status query behind `host.chat.getStatus`
-// ===========================================================================
-
-/// A session whose Claude settings come only from tempdirs, so the
-/// developer's own `~/.claude` opt-outs never change the outcome.
 struct CompactionHome {
     _home: TempDir,
     project: TempDir,
@@ -2085,9 +1961,6 @@ fn compaction_sdk(thread: &str, delay: u64, after: &str, message: serde_json::Va
         "method": "sdk-message", "params": {"threadId": thread, "message": message}})
 }
 
-/// A user turn that completes, then a scripted `/compact` answering
-/// `compact-idle` (held open by `compact_ms`) that also emits an assistant
-/// message, which must stay out of the transcript.
 fn compaction_script(thread: &str, compact_ms: u64) -> ScriptFile {
     write_script(json!([
         compaction_sdk(thread, 5, "send-turn",
@@ -2157,7 +2030,6 @@ async fn requested_compaction_hides_its_output_adds_a_notice_and_runs_queued_sen
     provider.request_compaction(&id).await.expect("compaction starts");
     let running = provider.runtime_status(&id).await.unwrap();
     assert!(running.busy && running.compacting, "{running:?}");
-    // A second request while one runs is refused.
     assert_eq!(provider.request_compaction(&id).await, Err("busy"));
 
     let sent = provider
@@ -2191,8 +2063,6 @@ async fn requested_compaction_hides_its_output_adds_a_notice_and_runs_queued_sen
     .await
     .expect("queued follow-up dispatched");
     assert_eq!(order, ["notice", "dispatched"]);
-    // No Working state, no reply bubble, no turn end: only the queue
-    // event of the user's send and the compaction's own facts.
     for event in &before_notice {
         assert!(
             is_compaction_fact(event) || matches!(event, ProviderRuntimeEvent::TurnQueued { .. }),
@@ -2212,7 +2082,6 @@ async fn requested_compaction_hides_its_output_adds_a_notice_and_runs_queued_sen
 async fn requested_compaction_is_refused_while_a_turn_runs() {
     let thread = "t-compact-busy";
     let home = compaction_home(&[]);
-    // No `result`: the user's turn stays in flight.
     let script = write_script(json!([]));
     let capture_dir = tempfile::tempdir().unwrap();
     let capture = capture_dir.path().join("rpc.jsonl");
@@ -2239,7 +2108,6 @@ async fn requested_compaction_is_refused_while_a_turn_runs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requested_compaction_honours_claude_code_opt_outs() {
-    // `DISABLE_COMPACT` in the session's environment.
     let thread = "t-compact-env";
     let home = compaction_home(&[("DISABLE_COMPACT", "1")]);
     let script = compaction_script(thread, 5);
@@ -2252,7 +2120,6 @@ async fn requested_compaction_honours_claude_code_opt_outs() {
     assert!(!provider.runtime_status(&id).await.unwrap().compacting);
     provider.stop_session(id).await.ok();
 
-    // `"idleCompaction": false` in the project's Claude settings.
     let thread = "t-compact-settings";
     let home = compaction_home(&[]);
     std::fs::create_dir_all(home.project.path().join(".claude")).unwrap();
@@ -2270,7 +2137,6 @@ async fn requested_compaction_honours_claude_code_opt_outs() {
     assert_eq!(provider.request_compaction(&id).await, Err("idle_compaction_off"));
     provider.stop_session(id).await.ok();
 
-    // `"autoCompactEnabled": false` in the user's Claude settings.
     let thread = "t-compact-user";
     let home = compaction_home(&[]);
     let config = std::path::PathBuf::from(&home.env["CLAUDE_CONFIG_DIR"]);
@@ -2298,8 +2164,6 @@ async fn status_and_compaction_for_a_thread_with_no_session() {
 async fn a_failed_requested_compaction_stays_out_of_the_transcript() {
     let thread = "t-compact-fail";
     let home = compaction_home(&[]);
-    // As observed live: a `/compact` whose request failed comes back as an
-    // assistant message carrying the CLI's error text, then a result.
     let script = write_script(json!([
         compaction_sdk(thread, 5, "send-turn",
             json!({"type": "result", "subtype": "success", "num_turns": 1})),
@@ -2344,9 +2208,6 @@ async fn a_failed_requested_compaction_stays_out_of_the_transcript() {
 async fn a_timed_out_compaction_is_stopped_before_queued_sends_run() {
     let thread = "t-compact-timeout";
     let home = compaction_home(&[]);
-    // The compaction never ends on its own. When the app interrupts it, a
-    // late compaction `result` arrives before the confirmed interrupt; both
-    // must stay hidden and must not end the follow-up turn.
     let script = write_script(json!([
         compaction_sdk(thread, 5, "send-turn",
             json!({"type": "result", "subtype": "success", "num_turns": 1})),
@@ -2380,8 +2241,6 @@ async fn a_timed_out_compaction_is_stopped_before_queued_sends_run() {
     let mut before = Vec::new();
     timeout(Duration::from_secs(10), async {
         while let Some(event) = stream.next().await {
-            // The follow-up's own start (`Running`, then the dispatch
-            // event) ends what the compaction could have produced.
             if matches!(
                 event,
                 ProviderRuntimeEvent::QueuedTurnDispatched { .. }
@@ -2410,7 +2269,6 @@ async fn a_timed_out_compaction_is_stopped_before_queued_sends_run() {
     ));
     let rpcs = std::fs::read_to_string(&capture).unwrap();
     assert_eq!(rpcs.matches("\"interrupt\"").count(), 1);
-    // The follow-up runs as a normal turn and ends with its own result.
     wait_turn_completed(&mut stream).await;
     let status = provider.runtime_status(&id).await.unwrap();
     assert!(!status.busy && !status.compacting, "{status:?}");
@@ -2454,8 +2312,6 @@ async fn a_compaction_that_ends_before_its_ack_leaves_no_compacting_marker() {
     provider.stop_session(id).await.ok();
 }
 
-/// A compaction claimed while the user's `result` is being processed must
-/// not take that result as its own. Races a request against every result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_compaction_claimed_during_a_user_result_never_swallows_it() {
     const ROUNDS: usize = 20;
@@ -2470,8 +2326,6 @@ async fn a_compaction_claimed_during_a_user_result_never_swallows_it() {
     let mut stream = provider.event_stream();
     for round in 0..ROUNDS {
         provider.send_turn(turn_input(thread, "task")).await.unwrap();
-        // Ask as fast as possible, so the claim lands right as the
-        // session turns idle.
         let racer = {
             let provider = Arc::clone(&provider);
             let id = id.clone();
@@ -2509,7 +2363,6 @@ async fn a_compaction_claimed_during_a_user_result_never_swallows_it() {
         .unwrap_or_else(|_| panic!("round {round}: compaction notice"));
         racer.await.unwrap();
         assert_eq!(completed, 1, "round {round}: the user's turn must end exactly once");
-        // Let the notification task release the claim before the next send.
         timeout(Duration::from_secs(5), async {
             while provider.runtime_status(&id).await.unwrap().compacting {
                 tokio::time::sleep(Duration::from_millis(2)).await;
@@ -2521,9 +2374,6 @@ async fn a_compaction_claimed_during_a_user_result_never_swallows_it() {
     provider.stop_session(id).await.ok();
 }
 
-/// Drives a compaction into its timeout with `script_after_interrupt`
-/// answering the app's interrupt, sends a follow-up meanwhile, and returns
-/// every event seen until the session is torn down.
 async fn unconfirmed_stop_events(
     thread: &str,
     extra_env: &[(&str, &str)],
@@ -2560,7 +2410,6 @@ async fn unconfirmed_stop_events(
             );
             events.push(event);
             if gone {
-                // Let anything still draining arrive.
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 while let Some(Some(event)) =
                     tokio::time::timeout(Duration::from_millis(50), stream.next()).await.ok()
@@ -2572,7 +2421,6 @@ async fn unconfirmed_stop_events(
         }
     })
     .await;
-    // Keep the script alive until the run is over.
     drop(script);
     (events, provider, sent.queued_id)
 }
@@ -2600,8 +2448,6 @@ fn assert_no_turn_ran_after_compaction(events: &[ProviderRuntimeEvent]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compaction_result_does_not_release_an_interrupt_with_an_unknown_outcome() {
     let thread = "t-compact-unknown-stop";
-    // The interrupt RPC fails, the compaction's own result arrives, and the
-    // sidecar's late `turn-interrupted` follows.
     let (events, provider, queued) = unconfirmed_stop_events(
         thread,
         &[("FAKE_CLAUDE_INTERRUPT_ERROR", "1")],
@@ -2615,7 +2461,6 @@ async fn a_compaction_result_does_not_release_an_interrupt_with_an_unknown_outco
     .await;
     assert!(queued.is_some());
     assert_no_turn_ran_after_compaction(&events);
-    // The session is gone; the app's next send rebuilds it.
     assert!(!provider.has_session(&ThreadId(thread.into())).await);
 }
 
@@ -2710,9 +2555,6 @@ async fn a_compaction_torn_down_keeps_its_output_hidden_and_its_queue_closed() {
     let marker_dir = tempfile::tempdir().unwrap();
     let marker = marker_dir.path().join("emitted");
     let marker_env = marker.to_string_lossy().to_string();
-    // The interrupt is acknowledged but never confirmed, and the run keeps
-    // talking after the app has started tearing its sidecar down (the
-    // fixture stays alive past stdin EOF to write it).
     let (events, provider, queued) = unconfirmed_stop_events(
         thread,
         &[
@@ -2740,9 +2582,6 @@ async fn a_compaction_torn_down_keeps_its_output_hidden_and_its_queue_closed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_torn_down_compaction_reports_compacting_until_its_child_is_reaped() {
-    // A fork reads `compacting` to wait out a compaction. Teardown marks the
-    // session dead before its child exits; the run may still write history
-    // until then, so the status must not vanish early.
     let thread = "t-compact-draining";
     let home = compaction_home(&[]);
     let script = write_script(json!([
@@ -2786,12 +2625,7 @@ async fn a_torn_down_compaction_reports_compacting_until_its_child_is_reaped() {
     drop(script);
 }
 
-// ===========================================================================
-// Steering
-// ===========================================================================
 
-
-/// A scripted top-level `result` echoing `uuids` as the consumed prompts.
 fn result_after(after: &str, delay_ms: u64, thread: &str, uuids: serde_json::Value) -> serde_json::Value {
     json!({ "after": after, "delay_ms": delay_ms, "emit": "notification",
         "method": "sdk-message",
@@ -2800,8 +2634,6 @@ fn result_after(after: &str, delay_ms: u64, thread: &str, uuids: serde_json::Val
             "user_message_uuids": uuids } } })
 }
 
-/// The first turn's assistant message, echoing its prompt the way the CLI
-/// does. Steering waits until it has seen such an echo.
 fn echo_after_send(thread: &str) -> serde_json::Value {
     json!({ "after": "send-turn", "delay_ms": 0, "emit": "notification",
         "method": "sdk-message",
@@ -2818,7 +2650,6 @@ struct SteerFixture {
     _wrapper: ScriptFile,
 }
 
-/// A session with a first turn running whose prompt echo has arrived.
 async fn steer_fixture(
     thread: &str,
     entries: Vec<serde_json::Value>,
@@ -2853,7 +2684,6 @@ async fn steer_fixture(
     }
 }
 
-/// Lifecycle events in arrival order until `done` matches or `ms` elapse.
 async fn lifecycle_until(
     stream: &mut (impl futures_util::Stream<Item = ProviderRuntimeEvent> + Unpin),
     ms: u64,
@@ -2916,8 +2746,6 @@ async fn steer_lands_as_guidance_in_the_running_turn() {
     assert_eq!(steered.turn_id, f.first.turn_id);
     assert!(steered.queued_id.is_none());
 
-    // The one result consumed both prompts: the turn completes and nothing
-    // else starts.
     let events = lifecycle_until(&mut stream, 600, |_| false).await;
     assert!(events.iter().any(|ev| matches!(ev,
         ProviderRuntimeEvent::TurnCompleted { turn_id, .. } if *turn_id == f.first.turn_id)));
@@ -2937,9 +2765,6 @@ async fn steer_lands_as_guidance_in_the_running_turn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guidance_the_turn_missed_runs_as_a_continuation_before_the_queue() {
-    // The turn ends before the CLI reads the guidance, so the CLI runs it as
-    // a turn of its own. That turn must be tracked, and queued messages wait
-    // for it.
     let thread = "t-steer-missed";
     let f = steer_fixture(
         thread,
@@ -2972,8 +2797,6 @@ async fn guidance_the_turn_missed_runs_as_a_continuation_before_the_queue() {
         .next()
         .expect("continuation turn announced");
     assert_ne!(continuation, f.first.turn_id.0);
-    // The queued follow-up starts (its own `run:` then `dispatch`) only
-    // after the continuation completes.
     assert_eq!(
         order[..3],
         [
@@ -2989,8 +2812,6 @@ async fn guidance_the_turn_missed_runs_as_a_continuation_before_the_queue() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_wins_over_pending_guidance() {
-    // An aborting turn can still report a result. Guidance it never consumed
-    // died with the Stop and must not start a phantom continuation.
     let thread = "t-steer-stop";
     let f = steer_fixture(
         thread,
@@ -3010,8 +2831,6 @@ async fn stop_wins_over_pending_guidance() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stop_keeps_tracking_delivered_guidance() {
-    // The interrupt fails, so the turn runs on and ends without reading the
-    // guidance. The CLI runs it next, which must be a tracked turn.
     let thread = "t-steer-stop-failed";
     let f = steer_fixture(
         thread,
@@ -3034,8 +2853,6 @@ async fn a_failed_stop_keeps_tracking_delivered_guidance() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_that_fails_after_the_turn_ended_still_tracks_the_guidance() {
-    // The turn ends while the interrupt is in flight and the interrupt then
-    // fails: the guidance it never read runs next and must be tracked.
     let thread = "t-steer-stop-late-fail";
     let f = steer_fixture(
         thread,
@@ -3073,7 +2890,6 @@ async fn failed_steer_strands_nothing() {
         .steer_queued_turn(f.thread.clone(), queued.clone())
         .await
         .is_err());
-    // The turn keeps running and the queued message is still queued.
     assert!(f.provider.turn_active(&f.thread).await);
     assert!(f.provider.cancel_queued_turn(f.thread.clone(), queued).await.unwrap());
     f.provider.stop_session(f.thread).await.ok();
@@ -3081,9 +2897,6 @@ async fn failed_steer_strands_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_steer_rejected_after_the_turn_ended_still_sends_the_queued_message() {
-    // The turn's result lands while the queued message's steer is in flight;
-    // the steer is then rejected. The message goes back in the queue before
-    // it drains, so it still dispatches.
     let thread = "t-steer-late-reject";
     let f = steer_fixture(
         thread,
@@ -3153,8 +2966,6 @@ async fn steer_without_a_running_turn_sends_normally() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steer_waits_for_a_cli_that_reports_consumed_prompts() {
-    // Without the echo a missed steer cannot be told from an absorbed one, so
-    // the message queues instead.
     let thread = "t-steer-no-echo";
     let provider = provider_with_fake().await;
     provider.start_session(start_input(thread)).await.unwrap();
@@ -3209,8 +3020,6 @@ async fn orchestration_message_claude_machine_send_preserves_stop_queue_hold() {
     machine.turn_checkpoint=Some(Arc::new(MachineQueueCheckpoint));
     let started=provider.send_turn(machine).await.unwrap();
     assert!(started.queued_id.is_none());
-    // A selected-turn interrupt is not another Stop. Its completion would
-    // drain B if the machine send had taken the existing provider hold.
     provider.interrupt_turn(thread.clone(),Some(started.turn_id)).await.unwrap();
     let observed=timeout(Duration::from_millis(500),async {
         while let Some(event)=events.next().await {
@@ -3272,16 +3081,12 @@ async fn orchestration_message_claude_blocked_promotion_cannot_interrupt_for_ano
     provider.stop_session(thread).await.unwrap();
 }
 
-// ── ask_user_async ──────────────────────────────────────────────────────
-
-/// The sidecar reports the SDK session once the first SDK message arrives.
 fn session_id_after_send(thread: &str, session: &str) -> serde_json::Value {
     json!({ "after": "send-turn", "delay_ms": 0, "emit": "notification",
         "method": "sdk-session-id",
         "params": { "threadId": thread, "sessionId": session } })
 }
 
-/// Claude calling Codemux's `ask_user_async` host tool in the running turn.
 fn ask_after_send(thread: &str, session: &str) -> serde_json::Value {
     json!({ "after": "send-turn", "delay_ms": 10, "emit": "notification",
         "method": "sdk-message",
@@ -3294,7 +3099,6 @@ fn ask_after_send(thread: &str, session: &str) -> serde_json::Value {
             }] } } } })
 }
 
-/// The host's immediate "shown to the user" receipt for that call.
 fn ask_receipt_after_send(thread: &str, session: &str) -> serde_json::Value {
     json!({ "after": "send-turn", "delay_ms": 15, "emit": "notification",
         "method": "sdk-message",
@@ -3371,7 +3175,6 @@ async fn ask_user_async_answer_steers_into_the_running_turn_then_starts_a_turn_w
     assert_eq!(question.questions[0].title, "Which database?");
     assert_eq!(question.questions[0].options, vec!["SQLite", "Postgres"]);
 
-    // Answered while the turn runs: guidance in that same turn.
     let steered = answer_input(thread, &question, "SQLite");
     let submission = steered.submission_id.clone();
     let delivery = provider.answer_question(steered).await.unwrap();
@@ -3383,7 +3186,6 @@ async fn ask_user_async_answer_steers_into_the_running_turn_then_starts_a_turn_w
         .find(|record| record["method"] == "steer-turn")
         .expect("steer-turn RPC");
     assert_eq!(steer["params"]["text"], "Question: Which database?\nAnswer: SQLite");
-    // "Check delivery" finds it; the same submission is never sent twice.
     assert_eq!(
         provider
             .find_question_answer(ThreadId(thread.into()), "sess-1".into(), submission)
@@ -3392,13 +3194,11 @@ async fn ask_user_async_answer_steers_into_the_running_turn_then_starts_a_turn_w
         Some(delivery)
     );
 
-    // Answered after the turn ended: a turn of its own.
     let _ = lifecycle_until(&mut stream, 2000, |ev| matches!(ev,
         ProviderRuntimeEvent::TurnCompleted { turn_id, .. } if *turn_id == first.turn_id)).await;
     let late = provider.answer_question(answer_input(thread, &question, "Postgres")).await.unwrap();
     assert!(matches!(&late, QuestionDelivery::NewTurn { turn_id } if *turn_id != first.turn_id), "{late:?}");
 
-    // A question from another conversation is never answered into this one.
     let mut foreign = question.clone();
     foreign.target = "sess-other".into();
     let refused = provider.answer_question(answer_input(thread, &foreign, "SQLite")).await;
@@ -3409,8 +3209,6 @@ async fn ask_user_async_answer_steers_into_the_running_turn_then_starts_a_turn_w
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ask_user_async_answer_queues_behind_a_turn_that_cannot_be_steered() {
     use codemux_lib::agent_provider::QuestionDelivery;
-    // No prompt echo: steering is off, so the answer waits in the queue and
-    // reports the turn that actually carries it.
     let thread = "t-ask-async-queued";
     let script = write_script(json!([
         session_id_after_send(thread, "sess-q"),
@@ -3443,8 +3241,6 @@ async fn ask_user_async_answer_queues_behind_a_turn_that_cannot_be_steered() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ask_user_async_answers_the_resumed_conversation_until_a_resume_fallback() {
     use codemux_lib::agent_provider::{QuestionDelivery, QuestionDeliveryError, UserQuestion, UserQuestionSet};
-    // After an app restart the SDK session id is unknown until the first
-    // message, so the resumed id stands in. A resume fallback replaces it.
     let thread = "t-ask-async-resume";
     let script = write_script(json!([
         { "after": "send-turn", "delay_ms": 0, "emit": "notification", "method": "resume-fallback",

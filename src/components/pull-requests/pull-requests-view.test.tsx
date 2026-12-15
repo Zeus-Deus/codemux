@@ -5,14 +5,6 @@ import userEvent from "@testing-library/user-event";
 
 import type { PrRow } from "@/lib/pr-overview";
 
-// ── The page, with its two neighbours stubbed ──
-//
-// What is under test here is the page's own two jobs: deciding when
-// Escape means "leave", and keeping a tab's detail on screen after the
-// list stops carrying its row. The overview fetch and the detail column
-// are both exercised by their own suites, and mounting them here would
-// pull in half the review surface to answer neither question.
-
 const overview: {
   rows: PrRow[];
   viewerByRoot: Map<string, string | null>;
@@ -157,11 +149,6 @@ describe("Escape on the Pull Requests page", () => {
     const user = userEvent.setup();
     renderView([row({ number: 1 })]);
 
-    // Focused explicitly: the list container is what holds focus once you
-    // click or tab into the results, and jsdom does not move focus on a
-    // click. Escape has to keep working from there — the container is a
-    // `role="listbox"`, and treating that role as an overlay switched the
-    // page's own Escape off for the most ordinary position on the page.
     screen.getByTestId("pr-list-rows").focus();
     expect(document.activeElement).toBe(screen.getByTestId("pr-list-rows"));
 
@@ -185,9 +172,6 @@ describe("Escape on the Pull Requests page", () => {
   });
 
   it("leaves the page alone while something is being typed into", async () => {
-    // A reply box, the line composer, the submit sheet's body: Escape
-    // there means "stop editing", and closing the whole destination
-    // destroys the text it was asking about.
     const user = userEvent.setup();
     renderView([row({ number: 1 })]);
 
@@ -235,10 +219,6 @@ describe("Escape on the Pull Requests page", () => {
 
 describe("a pull request that leaves the list", () => {
   it("keeps the open tab's detail on screen after it is merged", async () => {
-    // Merging drops the row out of the default "open" filter on the very
-    // next refresh. Resolving the tab from the filtered list alone
-    // emptied the page at the exact moment the user was waiting to see
-    // that it had worked.
     const user = userEvent.setup();
     const open = row({ number: 1, state: "OPEN" });
     const { setRows } = renderView([open]);
@@ -246,7 +226,6 @@ describe("a pull request that leaves the list", () => {
     await user.click(screen.getByText("pull request 1"));
     expect(await screen.findByTestId("pr-detail")).toHaveTextContent("OPEN");
 
-    // The refresh after a merge: the row is simply gone from "open".
     setRows([]);
 
     await waitFor(() =>
@@ -260,7 +239,6 @@ describe("a link to a pull request the list doesn't hold", () => {
   const url = "https://github.com/example/codemux/pull/353";
 
   it("widens to the history when that is where it lives", async () => {
-    // Already merged: absent from the open list, present in the history.
     lookup.queryClient.fetchQuery
       .mockResolvedValueOnce({ items: [], viewer: "mock-dev" })
       .mockResolvedValueOnce([{ number: 353 }]);

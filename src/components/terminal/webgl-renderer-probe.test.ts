@@ -8,7 +8,6 @@ import {
   type ProbeGlContext,
 } from "./webgl-renderer-probe";
 
-// Real-world user-agent strings for each engine Codemux can meet.
 const UA_WEBKITGTK =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 const UA_CHROME_LINUX =
@@ -17,11 +16,9 @@ const UA_WEBVIEW2_WINDOWS =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0";
 const UA_WKWEBVIEW_MACOS =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
-// The Codemux agent-browser pane (Chromium with a trimmed version token).
 const UA_AGENT_BROWSER =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/Linux Safari/537.36";
 
-/** Build a fake WebGL2 context that reports the given unmasked renderer. */
 function fakeContext(
   renderer: string,
   options: {
@@ -46,7 +43,6 @@ function fakeContext(
     getParameter(pname: number) {
       if (pname === UNMASKED_RENDERER_WEBGL && debugExtension) return renderer;
       if (pname === RENDERER) {
-        // The masked string a browser reports without the debug extension.
         return debugExtension ? renderer : "WebKit WebGL";
       }
       return null;
@@ -64,7 +60,6 @@ describe("probeWebglRenderer", () => {
   });
 
   it.each([
-    // Real string observed in this machine's agent-browser pane.
     ["SwiftShader", "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)", UA_WEBVIEW2_WINDOWS],
     ["Mesa llvmpipe", "llvmpipe (LLVM 17.0.6, 256 bits)", UA_CHROME_LINUX],
     ["Windows Basic Render Driver", "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)", UA_WEBVIEW2_WINDOWS],
@@ -158,8 +153,6 @@ describe("probeWebglRenderer", () => {
       UA_CHROME_LINUX,
       null,
     );
-    // Unknown renderer → benefit of the doubt (hard failures are covered by
-    // the addon's own fallbacks).
     expect(result).toEqual({ use: true, renderer: null, reason: "hardware" });
   });
 });
@@ -213,7 +206,6 @@ describe("shouldLoadWebglAddon", () => {
   });
 
   it("probes once and caches the verdict for subsequent panes", () => {
-    // jsdom has no WebGL2: the default factory yields null → "unavailable".
     const first = shouldLoadWebglAddon();
     expect(first).toEqual({ use: false, reason: "unavailable", renderer: null });
     const again = shouldLoadWebglAddon();

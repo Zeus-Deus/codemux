@@ -48,20 +48,12 @@ use crate::github::{
     MAX_ISSUE_COMMENTS, MAX_PR_DIFF_BYTES,
 };
 
-/// Matches `github::ISSUE_FETCH_TIMEOUT` — the deadline on a single
-/// detail-shaped call, past which a wedged CLI must surface as an error
-/// rather than pin the blocking pool.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const CLI_AVAILABILITY_TTL: Duration = Duration::from_secs(60);
 const CLI_AVAILABILITY_TIMEOUT: Duration = Duration::from_secs(5);
 static GLAB_AVAILABILITY_CACHE: LazyLock<TtlCache<bool>> = LazyLock::new(TtlCache::new);
-/// Matches `github::INCOMING_PRS_TIMEOUT`. List queries against a busy
-/// project are legitimately slower than a single-object fetch.
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Page size for list queries, chosen to match the gh path's `--limit`
-/// values (50 for a UI list, 100 for the branch lookup where a reused
-/// branch name's older merge requests must not page out the newest).
 const LIST_PAGE_SIZE: u32 = 50;
 const BRANCH_LOOKUP_PAGE_SIZE: u32 = 100;
 
@@ -71,21 +63,11 @@ const BRANCH_LOOKUP_PAGE_SIZE: u32 = 100;
 /// list rather than firing 50 subprocesses at a background refresh.
 const STATS_PIPELINE_FALLBACK_ROWS: usize = 20;
 
-/// How many pages a timeline leg will follow before giving up. Ten pages
-/// of 100 is far past any merge request a human reads to the end of; the
-/// cap exists so a pathological thread cannot pin the blocking pool.
 const TIMELINE_MAX_PAGES: u32 = 10;
 const TIMELINE_PAGE_SIZE: usize = 100;
 
-// ── Provider ────────────────────────────────────────────────────
-
-/// Stateless handle; the detection fields are the only per-repository
-/// context it carries, and they exist so error copy and the auth probe
-/// can name the instance the checkout actually points at.
 pub struct GitLabProvider {
-    /// Bare hostname (no port, no userinfo) — see [`DetectedProvider`].
     host: Option<String>,
-    /// Web origin, carrying a port when an http(s) remote named one.
     base_url: Option<String>,
 }
 
@@ -97,14 +79,6 @@ impl GitLabProvider {
         }
     }
 
-    /// The host as `glab` spells it in its config: `host[:port]`.
-    ///
-    /// `DetectedProvider::host` drops the port, but a self-hosted
-    /// instance on a non-default port is a whole separate entry in
-    /// glab's hosts file (`localhost:8929`), so the port has to come
-    /// back from the web origin. An SSH-only remote never produced one,
-    /// in which case the bare host is returned and the auth probe falls
-    /// back to prefix matching.
     fn auth_host(&self) -> Option<String> {
         if let Some(base_url) = &self.base_url {
             let authority = base_url
@@ -118,19 +92,6 @@ impl GitLabProvider {
         self.host.clone()
     }
 
-    /// The gate every read applies before spending a network round trip,
-    /// mirroring the `gh_available()` + `check_gh_status()` preamble on
-    /// the GitHub path. `Err` here is a *failure to answer*, never an
-    /// authoritative "no data".
-    ///
-    /// Memoized per instance, success only: a ready verdict costs two
-    /// subprocesses (`which` + an auth round trip that may reach the
-    /// keyring), and the detail view alone runs four API calls that
-    /// would each pay for it. A signed-out user is never memoized, so
-    /// the actionable "glab auth login" message is always the first
-    /// thing they see; the cost of the reverse case is that a user who
-    /// signs out mid-session gets GitLab's own auth error for up to
-    /// [`READY_TTL`] instead of ours.
     fn require_ready(&self) -> Result<(), String> {
         if let Some(host) = self.untrusted_host() {
             return Err(untrusted_host_message(&host));
@@ -143,8 +104,6 @@ impl GitLabProvider {
         })
     }
 
-    /// The checkout's host when it is one no GitLab credential may be used
-    /// for. `None` for a trusted host, and for the unbound Settings probe.
     fn untrusted_host(&self) -> Option<String> {
         self.auth_host().filter(|host| !glab_host_is_trusted(host))
     }
@@ -154,8 +113,6 @@ impl GitLabProvider {
         run_glab_json(repo_path, &["api", endpoint], timeout)
     }
 
-    /// The open merge request list, newest first — the one request both
-    /// halves of the overview are served from.
     fn open_merge_requests(&self, repo_path: &Path) -> Result<Value, String> {
         self.api(
             repo_path,
@@ -178,14 +135,6 @@ fn untrusted_host_message(host: &str) -> String {
     )
 }
 
-// ── Host trust ──────────────────────────────────────────────────
-
-/// Whether a GitLab credential may be used for `host` (`host[:port]`). A
-/// remote URL is repository content, so a host qualifies only as gitlab.com
-/// (or one of GitLab's own service hosts), a host the user configured
-/// (`GITLAB_HOST` / `GL_HOST`, `glab auth login`), or a GitLab mapping in
-/// Settings → Source Control. glab can use a token from its environment for
-/// any host, so a hostname that merely contains "gitlab" never qualifies.
 pub(crate) fn glab_host_is_trusted(host: &str) -> bool {
     let env_hosts = ["GITLAB_HOST", "GL_HOST"].map(|name| std::env::var(name).ok());
     glab_host_trusted_in(
@@ -215,7 +164,6 @@ fn glab_host_trusted_in<'a>(
     if signed_in_hosts().iter().any(|known| normalize_glab_host(known) == host) {
         return true;
     }
-    // Settings keys are bare hostnames: the user's port is dropped there.
     let bare = match host.rsplit_once(':') {
         Some((name, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => name,
         _ => host.as_str(),
@@ -223,14 +171,12 @@ fn glab_host_trusted_in<'a>(
     custom_hosts().get(bare) == Some(&ProviderKind::GitLab)
 }
 
-/// `GITLAB_HOST` may be a URL; glab's hosts and remotes are `host[:port]`.
 fn normalize_glab_host(host: &str) -> String {
     let host = host.trim();
     let host = host.split_once("://").map_or(host, |(_, rest)| rest);
     host.trim_end_matches('/').to_ascii_lowercase()
 }
 
-/// glab's config directory, resolved as glab resolves it.
 fn glab_config_dir() -> Option<std::path::PathBuf> {
     let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     if let Some(dir) = non_empty("GLAB_CONFIG_DIR") {
@@ -242,8 +188,6 @@ fn glab_config_dir() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|home| home.join(".config").join("glab-cli"))
 }
 
-/// Hosts the user signed in to with `glab auth login` (keys of `hosts` in
-/// `config.yml`).
 fn glab_signed_in_hosts() -> Vec<String> {
     glab_config_dir()
         .and_then(|dir| std::fs::read_to_string(dir.join("config.yml")).ok())
@@ -263,8 +207,6 @@ fn parse_glab_config_hosts(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// ── Subprocess plumbing ─────────────────────────────────────────
-
 fn glab_available() -> bool {
     GLAB_AVAILABILITY_CACHE
         .get_or_fetch("glab", CLI_AVAILABILITY_TTL, || {
@@ -280,10 +222,6 @@ fn glab_available() -> bool {
         .unwrap_or(false)
 }
 
-/// A `glab` invocation, with the keyring-safe environment every call
-/// needs: glab pulls its token from the user's secret-service keyring, so
-/// a nulled `DBUS_SESSION_BUS_ADDRESS` makes a logged-in user read as
-/// logged out. See `auth_status`.
 fn glab_command(args: &[&str]) -> std::process::Command {
     let mut cmd = crate::git::source_control_cli_command("glab");
     cmd.args(args);
@@ -291,7 +229,6 @@ fn glab_command(args: &[&str]) -> std::process::Command {
     cmd
 }
 
-/// Map a runner failure onto the message shape glab's callers expect.
 fn glab_failure(failure: TimedFailure, timeout: Duration) -> String {
     match failure {
         TimedFailure::Spawn(e) => format!("Failed to run glab: {e}"),
@@ -305,10 +242,6 @@ fn glab_failure(failure: TimedFailure, timeout: Duration) -> String {
     }
 }
 
-/// Run `glab` with a deadline, mirroring `github::run_gh_timed`.
-///
-/// A non-zero exit is an `Err` even when stdout parsed — the pollers key
-/// their preserve-vs-clear decision on exactly that distinction.
 fn run_glab_timed(repo_path: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
     run_glab_timed_inner(repo_path, args, timeout, false)
 }
@@ -342,9 +275,6 @@ fn run_glab_timed_inner(
     Err(format!(
         "glab {} failed: {}",
         args.first().unwrap_or(&""),
-        // glab prints API errors as a JSON body on stdout and decoration
-        // on stderr; prefer whichever is non-empty so the message is not
-        // just "glab api failed: ".
         first_non_empty(&output.stderr, &output.stdout),
     ))
 }
@@ -381,8 +311,6 @@ fn run_glab_json(repo_path: &Path, args: &[&str], timeout: Duration) -> Result<V
     serde_json::from_str(&output).map_err(|e| format!("Failed to parse glab JSON: {e}"))
 }
 
-// ── Auth status parsing ─────────────────────────────────────────
-
 /// What `glab auth status` said about one instance.
 ///
 /// Tri-state on purpose. `glab auth status` prints human text, not
@@ -394,24 +322,9 @@ fn run_glab_json(repo_path: &Path, args: &[&str], timeout: Duration) -> Result<V
 pub(crate) enum AuthOutcome {
     Authenticated { username: String },
     NotAuthenticated,
-    /// Nothing host-block-shaped was found. Callers fall back to the
-    /// process exit status, which is the signal that does not depend on
-    /// wording.
     Unknown,
 }
 
-/// Parse `glab auth status` output, optionally scoped to one instance.
-///
-/// The output is a sequence of blocks, each introduced by an unindented
-/// hostname line and followed by indented detail lines, one of which
-/// reads `✓ Logged in to <host> as <user> (<source>)` when that
-/// instance has a working token. Anything else in a block — including
-/// glab's trailing error banner, which is indented and therefore lands
-/// inside the last block — is ignored.
-///
-/// `want_host` is matched case-insensitively, first exactly and then
-/// against the block host with its port removed, because an SSH-only
-/// remote cannot tell us which port the web UI listens on.
 pub(crate) fn parse_auth_status(text: &str, want_host: Option<&str>) -> AuthOutcome {
     let mut blocks: Vec<(String, Option<String>)> = Vec::new();
 
@@ -450,8 +363,6 @@ pub(crate) fn parse_auth_status(text: &str, want_host: Option<&str>) -> AuthOutc
                     })
                 })
         }
-        // Unscoped: any logged-in instance answers the question, since
-        // there is no particular one we were asked about.
         None => blocks
             .iter()
             .find(|(_, user)| user.is_some())
@@ -462,26 +373,10 @@ pub(crate) fn parse_auth_status(text: &str, want_host: Option<&str>) -> AuthOutc
         Some((_, Some(user))) => AuthOutcome::Authenticated {
             username: user.clone(),
         },
-        // A block we found and read, or a host glab has no block for at
-        // all: either way there is no usable token for it.
         Some((_, None)) | None => AuthOutcome::NotAuthenticated,
     }
 }
 
-/// Turn one `glab auth status` run into the tri-state the trait returns.
-///
-/// Which signal is authoritative depends on whether the probe was
-/// host-scoped:
-///
-/// - **Scoped** (`--hostname`): the exit status is about that one
-///   instance, so a non-zero exit is a real "not logged in here".
-/// - **Unscoped**: the exit status is an AND across every configured
-///   instance, so one stale entry makes glab exit non-zero even while
-///   another host is perfectly logged in. The printed report is the only
-///   thing that can tell them apart, so it is read first and the exit
-///   code is only the fallback.
-///
-/// Pure so the multi-host case is testable without a live `glab`.
 pub(crate) fn auth_verdict(text: &str, want_host: Option<&str>, exit_success: bool) -> GhStatus {
     let outcome = parse_auth_status(text, want_host);
 
@@ -497,56 +392,33 @@ pub(crate) fn auth_verdict(text: &str, want_host: Option<&str>, exit_success: bo
     match outcome {
         AuthOutcome::Authenticated { username } => GhStatus::Authenticated { username },
         AuthOutcome::NotAuthenticated => GhStatus::NotAuthenticated,
-        // A zero exit is the authoritative answer; unparseable wording
-        // only costs us the username, which the gh path also leaves
-        // empty when it cannot find one.
         AuthOutcome::Unknown => GhStatus::Authenticated {
             username: String::new(),
         },
     }
 }
 
-/// Username out of a `Logged in to <host> as <user> (<source>)` line.
 fn logged_in_username(line: &str) -> Option<String> {
     if !line.contains("Logged in to") {
         return None;
     }
     let after = line.split(" as ").nth(1)?;
     let user = after.split_whitespace().next()?;
-    // Defensive: an empty or parenthesised token means the wording
-    // moved and we did not actually capture a name.
     if user.is_empty() || user.starts_with('(') {
         return None;
     }
     Some(user.to_string())
 }
 
-// ── State / status vocabularies ─────────────────────────────────
-
-/// GitLab merge-request state → the string the UI already renders.
-///
-/// The UI's vocabulary is gh's: uppercase `OPEN` / `MERGED` / `CLOSED`,
-/// with draft carried separately on `is_draft` and folded in by
-/// `PullRequestInfo::display_state`. GitLab has no draft *state* either
-/// — it is a boolean on the merge request — so the two models line up
-/// exactly and nothing has to be invented here.
 pub(crate) fn normalize_mr_state(state: &str) -> String {
     match state.trim().to_ascii_lowercase().as_str() {
         "opened" | "open" | "reopened" => "OPEN".to_string(),
         "merged" => "MERGED".to_string(),
         "closed" | "locked" => "CLOSED".to_string(),
-        // Never silently claim OPEN for a state a future GitLab adds:
-        // an unrecognised value is passed through uppercased, which the
-        // UI renders literally and `is_historical_pr_state` treats as
-        // non-terminal (the safe side — nothing gets archived by
-        // accident).
         other => other.to_ascii_uppercase(),
     }
 }
 
-/// GitLab job / commit-status state → the bucket vocabulary the checks
-/// UI understands (`pass` / `fail` / `pending` / `skipping` / `cancel`,
-/// the same set gh's `bucket` field emits).
 pub(crate) fn check_bucket(status: &str) -> &'static str {
     match status.trim().to_ascii_lowercase().as_str() {
         "success" | "passed" => "pass",
@@ -557,13 +429,6 @@ pub(crate) fn check_bucket(status: &str) -> &'static str {
     }
 }
 
-// ── JSON mapping ────────────────────────────────────────────────
-
-/// Merge request JSON → `PullRequestInfo`.
-///
-/// `number` is the project-scoped `iid`, not the instance-wide `id`:
-/// the iid is what the web UI, the `refs/merge-requests/<n>/head` ref
-/// and every user-facing "!123" reference mean.
 pub(crate) fn parse_mr_json(v: &Value) -> PullRequestInfo {
     PullRequestInfo {
         number: v["iid"].as_u64().unwrap_or(0) as u32,
@@ -572,15 +437,11 @@ pub(crate) fn parse_mr_json(v: &Value) -> PullRequestInfo {
         title: v["title"].as_str().unwrap_or("").to_string(),
         head_branch: v["source_branch"].as_str().map(|s| s.to_string()),
         base_branch: v["target_branch"].as_str().map(|s| s.to_string()),
-        // `work_in_progress` is the pre-14.0 spelling, still emitted.
         is_draft: v["draft"]
             .as_bool()
             .or_else(|| v["work_in_progress"].as_bool())
             .unwrap_or(false),
         mergeable: mergeable_label(v),
-        // Diff stats are not on the REST merge-request payload at all;
-        // the detail path fills them in separately. List rows leave them
-        // empty rather than pay a round trip per row.
         additions: None,
         deletions: None,
         review_decision: None,
@@ -591,12 +452,6 @@ pub(crate) fn parse_mr_json(v: &Value) -> PullRequestInfo {
             .as_str()
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty()),
-        // Cross-project merge requests differ from the target project by
-        // `source_project_id`; the owning namespace is not on this
-        // payload, and the branch lookup does not need it (GitLab scopes
-        // `source_branch` to the target project's merge requests, so the
-        // fork ambiguity gh has to disambiguate client-side cannot
-        // arise here).
         head_repository_owner: None,
         body: None,
         comments: Vec::new(),
@@ -606,8 +461,6 @@ pub(crate) fn parse_mr_json(v: &Value) -> PullRequestInfo {
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty()),
         merge_state_status: merge_state_label(v),
-        // GitLab reports this as a string ("3"), and as "3+" once the
-        // diff exceeds the project's limit — take the leading digits.
         changed_files: v["changes_count"].as_str().and_then(|s| {
             s.trim_end_matches('+')
                 .parse::<u32>()
@@ -628,16 +481,10 @@ pub(crate) fn parse_mr_json(v: &Value) -> PullRequestInfo {
                     .collect()
             })
             .unwrap_or_default(),
-        // Approvals are a separate endpoint on GitLab; the aggregate
-        // already arrives via `review_decision` on the detail path, and
-        // paying a round trip per list row for per-reviewer verdicts is
-        // not worth it.
         latest_reviews: Vec::new(),
     }
 }
 
-/// `mergeStateStatus` in gh's vocabulary, so the action bar can name one
-/// blocking reason regardless of which product answered.
 fn merge_state_label(v: &Value) -> Option<String> {
     if v["has_conflicts"].as_bool() == Some(true) {
         return Some("DIRTY".to_string());
@@ -659,8 +506,6 @@ fn merge_state_label(v: &Value) -> Option<String> {
     }
 }
 
-/// `mergeable` in gh's vocabulary (`MERGEABLE` / `CONFLICTING` /
-/// `UNKNOWN`), which is what the attachment block prints.
 fn mergeable_label(v: &Value) -> Option<String> {
     if v["has_conflicts"].as_bool() == Some(true) {
         return Some("CONFLICTING".to_string());
@@ -690,10 +535,6 @@ fn parse_incoming_mr_json(v: &Value) -> IncomingPrItem {
         additions: None,
         deletions: None,
         review_decision: None,
-        // Same trade the gh path makes with `statusCheckRollup`: an
-        // aggregate CI state per row costs a request per row, so the
-        // overview ships without a dot and the detail view fetches
-        // checks when the user opens one.
         checks_status: None,
         updated_at: v["updated_at"].as_str().map(|s| s.to_string()),
         url: v["web_url"].as_str().unwrap_or("").to_string(),
@@ -711,24 +552,10 @@ fn pipeline_rollup_state(status: &str) -> String {
         "running" | "pending" | "created" | "waiting_for_resource" | "preparing" | "scheduled" => {
             "pending".to_string()
         }
-        // canceled / skipped / absent: there is nothing to report, and a
-        // grey dot that means "cancelled" and a grey dot that means "no
-        // pipeline" are the same dot.
         _ => "none".to_string(),
     }
 }
 
-/// The newest pipeline in a `merge_requests/:iid/pipelines` response,
-/// which answers newest first. `None` when this body did not answer the
-/// question at all.
-///
-/// The two cases the `Option` keeps apart are the whole point. An empty
-/// array is an answer — GitLab looked and this merge request has no
-/// pipelines — and becomes "none". A body that is not an array is not an
-/// answer: a `{"message": "403 Forbidden"}`, or any shape a future API
-/// returns that this code does not understand. Reporting "none" for that
-/// would state, on the row, that a project nobody could read has no CI.
-/// The row is omitted instead, and the page leaves the dot unmeasured.
 fn latest_pipeline_state(pipelines: &Value) -> Option<String> {
     let rows = pipelines.as_array()?;
     let status = rows
@@ -738,10 +565,6 @@ fn latest_pipeline_state(pipelines: &Value) -> Option<String> {
     Some(pipeline_rollup_state(status))
 }
 
-/// `glab mr merge` arguments, assembled away from the subprocess so the
-/// flag rules can be tested: glab spells the squash-commit subject
-/// `--squash-message` and the merge-commit subject `--message`, and
-/// neither applies to a rebase, which produces no commit of its own.
 fn glab_merge_args(
     number: u32,
     method: &str,
@@ -754,15 +577,9 @@ fn glab_merge_args(
         "merge".into(),
         number.to_string(),
         "--yes".into(),
-        // `glab mr merge` defaults `--auto-merge` to true, which queues
-        // the merge behind the pipeline instead of performing it. The
-        // GitHub path merges now, so this must be turned off explicitly
-        // or the button would appear to do nothing on any project with
-        // CI.
         "--auto-merge=false".into(),
     ];
     if delete_branch {
-        // Mirrors `gh pr merge --delete-branch`.
         args.push("--remove-source-branch".into());
     }
     match method {
@@ -773,9 +590,6 @@ fn glab_merge_args(
 
     let title = commit_title.map(str::trim).filter(|s| !s.is_empty());
     let body = commit_body.map(str::trim).filter(|s| !s.is_empty());
-    // GitLab takes one message where gh takes a subject and a body, so
-    // the two are joined the way git itself separates them. A body with
-    // no title has nothing to be the subject of, so it is dropped.
     let combined = match (title, body) {
         (Some(t), Some(b)) => Some(format!("{t}\n\n{b}")),
         (Some(t), None) => Some(t.to_string()),
@@ -815,12 +629,6 @@ fn overview_stats_query(full_path: &str, iids: &[String]) -> String {
     )
 }
 
-/// One request's worth of head-pipeline states, keyed by merge request.
-///
-/// `mergeRequests(iids:)` is the only way to ask GitLab about a whole
-/// page of merge requests' CI at once; the REST list endpoint does not
-/// carry `head_pipeline` at all, and the per-MR REST route is a request
-/// per row.
 fn parse_overview_stats_graphql(value: &Value) -> Vec<PrOverviewStats> {
     let Some(nodes) = value["data"]["project"]["mergeRequests"]["nodes"].as_array() else {
         return Vec::new();
@@ -829,17 +637,11 @@ fn parse_overview_stats_graphql(value: &Value) -> Vec<PrOverviewStats> {
         .iter()
         .filter_map(|node| {
             let iid = node["iid"].as_u64().or_else(|| {
-                // GraphQL types `iid` as a String.
                 node["iid"].as_str().and_then(|s| s.parse::<u64>().ok())
             })?;
             Some(PrOverviewStats {
                 number: iid as u32,
-                // A merge request with no head pipeline answers `null`
-                // here, and that *is* an answer: no pipeline ran.
                 checks: pipeline_rollup_state(node["headPipeline"]["status"].as_str().unwrap_or("")),
-                // Line counts are a diff-stat request per merge request;
-                // the row keeps whatever it already had rather than
-                // paying 50 round trips to fill two numbers.
                 additions: None,
                 deletions: None,
             })
@@ -847,15 +649,6 @@ fn parse_overview_stats_graphql(value: &Value) -> Vec<PrOverviewStats> {
         .collect()
 }
 
-/// Approval state in the vocabulary the row labels read.
-///
-/// GitLab has no request-changes verdict (see the capability table), so
-/// this is a two-state answer at most — and from a merge request payload
-/// it is a one-state answer: no merge request response carries an
-/// approval verdict, only the separate `/approvals` endpoint does (see
-/// [`GitLabProvider::review_decision`], which the detail view calls).
-/// `detailed_merge_status` is the one approval hint the payload has, and
-/// it only ever says "still waiting".
 fn mr_review_decision(v: &Value) -> Option<String> {
     match v["detailed_merge_status"].as_str() {
         Some("not_approved") => Some("REVIEW_REQUIRED".to_string()),
@@ -887,15 +680,9 @@ fn parse_overview_mr_json(v: &Value) -> PrOverviewItem {
             .as_bool()
             .or_else(|| v["work_in_progress"].as_bool())
             .unwrap_or(false),
-        // Line counts are a diff-stat call per merge request on GitLab;
-        // the row simply omits them rather than paying 50 round trips.
         additions: None,
         deletions: None,
         review_decision: mr_review_decision(v),
-        // Same as the gh path: the merge request *list* endpoint carries
-        // no pipeline at all — `head_pipeline` is a single-merge-request
-        // field — so this call cannot answer, and `None` is the only
-        // honest way to say so. The stats call fills it in.
         checks: None,
         review_requested_from: reviewers,
         updated_at: v["updated_at"].as_str().map(|s| s.to_string()),
@@ -939,8 +726,6 @@ fn parse_issue_json(v: &Value) -> GitHubIssue {
     }
 }
 
-/// Truncate a body at `MAX_ISSUE_BODY_BYTES` on a char boundary, with
-/// the same marker the gh path appends.
 fn truncate_body(body: &str) -> String {
     if body.len() <= MAX_ISSUE_BODY_BYTES {
         return body.to_string();
@@ -952,11 +737,6 @@ fn truncate_body(body: &str) -> String {
     format!("{}…\n\n[Body truncated at 50KB]", &body[..end])
 }
 
-/// `notes` payload → the capped comment list plus the true total.
-///
-/// System notes ("changed the description", "added 1 commit") and
-/// diff-anchored notes are dropped: the first are timeline noise the gh
-/// path never had, and the second belong to the inline-comment surface.
 pub(crate) fn parse_notes(v: &Value) -> (Vec<IssueComment>, u32) {
     let Some(arr) = v.as_array() else {
         return (Vec::new(), 0);
@@ -981,20 +761,6 @@ pub(crate) fn parse_notes(v: &Value) -> (Vec<IssueComment>, u32) {
     (comments, total)
 }
 
-/// Split a `discussions` payload into the two surfaces the review tab
-/// renders: conversation threads and diff-anchored comments.
-///
-/// GitLab models both as notes inside a discussion, distinguished by the
-/// presence of a `position`. GitHub models them as two separate API
-/// resources, which is why the trait has two methods; the split happens
-/// here so one request serves both.
-///
-/// Threading: GitHub gives every inline comment a `pull_request_review_id`
-/// (the review it was submitted with) and an `in_reply_to_id`. GitLab has
-/// no review object, but a discussion is the same grouping, so the first
-/// note's id stands in for the review id and every later note in the same
-/// discussion is marked as replying to it. That is exactly what the review
-/// tab groups on.
 pub(crate) fn split_discussions(v: &Value) -> (Vec<ReviewComment>, Vec<InlineReviewComment>) {
     let mut threads = Vec::new();
     let mut inline = Vec::new();
@@ -1027,15 +793,10 @@ pub(crate) fn split_discussions(v: &Value) -> (Vec<ReviewComment>, Vec<InlineRev
                     id,
                     author,
                     body,
-                    // GitLab CE has no per-review verdict on a note; an
-                    // approval is a separate object (see
-                    // `review_decision`), so every note is a comment.
                     state: "COMMENTED".to_string(),
                     created_at,
                 });
             } else {
-                // A note on a removed line has only an `old_line`, which
-                // counts in the old file.
                 let (line, side) = match position["new_line"].as_u64() {
                     Some(n) => (Some(n), "RIGHT"),
                     None => (position["old_line"].as_u64(), "LEFT"),
@@ -1044,7 +805,6 @@ pub(crate) fn split_discussions(v: &Value) -> (Vec<ReviewComment>, Vec<InlineRev
                     id,
                     author,
                     body,
-                    // A note on a deleted line has only `old_path`.
                     path: position["new_path"]
                         .as_str()
                         .or_else(|| position["old_path"].as_str())
@@ -1118,8 +878,6 @@ pub(crate) fn map_discussion_threads(v: &Value) -> Vec<PrReviewThread> {
                     .as_str()
                     .or_else(|| position["old_path"].as_str())
                     .map(|s| s.to_string());
-                // A note on a removed line has only an `old_line`, which
-                // counts in the old file.
                 let (n, s) = match position["new_line"].as_u64() {
                     Some(n) => (Some(n), "RIGHT"),
                     None => (position["old_line"].as_u64(), "LEFT"),
@@ -1158,11 +916,6 @@ pub(crate) fn map_discussion_threads(v: &Value) -> Vec<PrReviewThread> {
     threads
 }
 
-/// Merge three GitLab payloads into the timeline model.
-///
-/// Pulled out of the trait method so it can be tested against recorded
-/// payloads: the merging and the classification are the parts that break,
-/// not the three HTTP calls around them.
 pub(crate) fn map_gitlab_timeline(
     states: &Value,
     versions: &Value,
@@ -1170,7 +923,6 @@ pub(crate) fn map_gitlab_timeline(
 ) -> Vec<PrTimelineEvent> {
     let mut out: Vec<PrTimelineEvent> = Vec::new();
 
-    // ── State changes ──
     if let Some(arr) = states.as_array() {
         for (i, ev) in arr.iter().enumerate() {
             let state = ev["state"].as_str().unwrap_or("");
@@ -1191,11 +943,6 @@ pub(crate) fn map_gitlab_timeline(
         }
     }
 
-    // ── Versions ──
-    //
-    // A version is created per push, so each one is the counterpart of
-    // GitHub's `committed` row. GitLab does not say whether a push
-    // rewrote history, so nothing here ever claims a force-push.
     if let Some(arr) = versions.as_array() {
         for (i, version) in arr.iter().enumerate() {
             let sha = version["head_commit_sha"].as_str().unwrap_or("").to_string();
@@ -1214,7 +961,6 @@ pub(crate) fn map_gitlab_timeline(
         }
     }
 
-    // ── Notes ──
     if let Some(arr) = notes.as_array() {
         for (i, note) in arr.iter().enumerate() {
             let body = note["body"].as_str().unwrap_or("").trim().to_string();
@@ -1227,8 +973,6 @@ pub(crate) fn map_gitlab_timeline(
             let id = format!("note-{}:{i}", note["id"].as_u64().unwrap_or(i as u64));
 
             if !system {
-                // An inline note already renders in the Code tab and in
-                // the threads list; the timeline shows the conversation.
                 if !note["position"].is_null() {
                     continue;
                 }
@@ -1256,16 +1000,12 @@ pub(crate) fn map_gitlab_timeline(
                 }
             } else if lower.starts_with("requested review from") {
                 PrTimelineEventKind::ReviewRequested {
-                    // "requested review from @juliusm"
                     reviewer: body
                         .split('@')
                         .nth(1)
                         .map(|s| s.trim().trim_end_matches(['.', ',']).to_string()),
                 }
             } else {
-                // Title changes, label changes, milestones, "added 3
-                // commits" — real history this build has no specific row
-                // for. One line each, never dropped.
                 PrTimelineEventKind::Other {
                     label: body.lines().next().unwrap_or("").to_string(),
                 }
@@ -1279,14 +1019,10 @@ pub(crate) fn map_gitlab_timeline(
         }
     }
 
-    // Three sources means three orderings; the rail reads oldest first.
-    // Undated rows sort to the top rather than being discarded.
     out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
     out
 }
 
-/// Pipeline jobs (or, for an externally reported pipeline, the commit
-/// statuses that stand in for them) → the checks list.
 pub(crate) fn parse_checks(jobs: &Value) -> Vec<CheckInfo> {
     let Some(arr) = jobs.as_array() else {
         return Vec::new();
@@ -1298,9 +1034,6 @@ pub(crate) fn parse_checks(jobs: &Value) -> Vec<CheckInfo> {
                 name: job["name"].as_str().unwrap_or("").to_string(),
                 status: status.to_string(),
                 conclusion: Some(check_bucket(status).to_string()),
-                // Not derived from started/finished for the same reason
-                // the gh path leaves it empty: the UI formats its own
-                // elapsed time when it wants one.
                 elapsed_time: None,
                 detail_url: job["web_url"]
                     .as_str()
@@ -1314,12 +1047,6 @@ pub(crate) fn parse_checks(jobs: &Value) -> Vec<CheckInfo> {
         .collect()
 }
 
-/// Pick the merge request that represents a branch.
-///
-/// Open beats historical, then most recently updated wins — the same
-/// preference `github::select_branch_pr` applies, and for the same
-/// reason: a branch name gets reused, and the newest merge request on it
-/// is the one the user is looking at.
 pub(crate) fn select_branch_mr(rows: &[Value]) -> Option<PullRequestInfo> {
     let mut best: Option<PullRequestInfo> = None;
     for row in rows {
@@ -1343,19 +1070,8 @@ pub(crate) fn select_branch_mr(rows: &[Value]) -> Option<PullRequestInfo> {
     best
 }
 
-// ── Caches ──────────────────────────────────────────────────────
-//
-// Same TTLs as the GitHub path (see `super::cache`). Keys are
-// repository-path-first so one repository's entries can be dropped
-// without touching another's.
-
-/// How long a *successful* readiness verdict is reused. Short enough
-/// that a session-long staleness cannot build up, long enough that a
-/// burst of calls from one panel render pays for it once.
 const READY_TTL: Duration = Duration::from_secs(60);
 
-/// Keyed by instance (`host[:port]`), because two self-hosted GitLabs
-/// are two separate logins.
 static READY_CACHE: LazyLock<TtlCache<()>> = LazyLock::new(TtlCache::new);
 
 static MR_LIST_CACHE: LazyLock<TtlCache<Vec<PullRequestInfo>>> = LazyLock::new(TtlCache::new);
@@ -1368,9 +1084,6 @@ fn cache_key(repo_path: &Path, parts: &[&str]) -> String {
     format!("{}|{}", repo_path.display(), parts.join("|"))
 }
 
-/// Drop every cached GitLab read for one repository, or all of them when
-/// `None`. Called after a write (create / merge) so the next read cannot
-/// serve a value from before it.
 pub fn invalidate_cache(repo_path: Option<&Path>) {
     match repo_path {
         Some(path) => {
@@ -1391,8 +1104,6 @@ pub fn invalidate_cache(repo_path: Option<&Path>) {
     }
 }
 
-// ── Trait implementation ────────────────────────────────────────
-
 impl SourceControlProvider for GitLabProvider {
     fn kind(&self) -> ProviderKind {
         ProviderKind::GitLab
@@ -1405,36 +1116,12 @@ impl SourceControlProvider for GitLabProvider {
             has_issues: true,
             has_inline_comments: true,
             has_review_threads: true,
-            // GitLab's environments/deployments model does not answer
-            // "which deployments belong to this merge request" the way
-            // the panel asks it, so this is not served at all rather
-            // than served wrongly.
             has_deployments: false,
             has_reviews: true,
             has_fork_pr_fetch: true,
         }
     }
 
-    /// Everything except requesting changes and line comments.
-    ///
-    /// Two different reasons, and the difference matters:
-    ///
-    /// - **request_changes** — GitLab has no such verdict. An unresolved
-    ///   discussion expresses the same intent, but no API call means
-    ///   "changes requested", so the control is not drawn rather than
-    ///   drawn and quietly downgraded to a comment.
-    /// - **line_comments** — GitLab *does* have them; this build cannot
-    ///   post them. `add_inline_comment` and the comment-carrying arm of
-    ///   `submit_review_with_comments` both refuse, because GitLab wants
-    ///   a `{base,start,head}` version triple where GitHub takes a commit
-    ///   and a line, and that triple isn't built yet.
-    ///
-    /// The second is the whole point of this struct being separate from
-    /// [`Capabilities`]: that one records what the *host* has (and still
-    /// says `has_inline_comments: true`, correctly), this one records
-    /// what Codemux can actually perform. Declaring the host's ability
-    /// here would draw a control that fails at submit — the exact
-    /// wrong-declaration failure these declarations exist to prevent.
     fn operations(&self) -> OperationCapabilities {
         OperationCapabilities {
             request_changes: false,
@@ -1452,30 +1139,20 @@ impl SourceControlProvider for GitLabProvider {
             return GhStatus::NotInstalled;
         }
 
-        // Checked before spawning glab: its auth probe calls the host's API.
         if self.untrusted_host().is_some() {
             return GhStatus::NotAuthenticated;
         }
         let host = self.auth_host();
         let mut args: Vec<&str> = vec!["auth", "status"];
-        // Scope to this checkout's instance. Without it the exit status
-        // is an AND across every configured instance — one stale
-        // gitlab.com entry would report a working self-hosted login as
-        // failed.
         if let Some(host) = &host {
             args.push("--hostname");
             args.push(host);
         }
 
-        // Bounded like every other shell-out: an instance that accepts
-        // the connection and never answers would otherwise hang the
-        // caller, which for the workspace poller is the whole tick.
         let Ok(output) = run_timed(glab_command(&args), CALL_TIMEOUT) else {
             return GhStatus::NotAuthenticated;
         };
 
-        // glab writes the report to stderr; read both streams so a
-        // future move to stdout does not break this.
         let text = format!("{}{}", output.stderr, output.stdout);
         auth_verdict(&text, host.as_deref(), output.success)
     }
@@ -1497,9 +1174,6 @@ impl SourceControlProvider for GitLabProvider {
     }
 
     fn workspace_pull_request(&self, repo_path: &Path) -> Result<Option<PullRequestInfo>, String> {
-        // No side-branch fallback: the gh path's reflog scan exists to
-        // work around `gh pr list --head` not matching fork branches,
-        // and the branch query here is already project-scoped and exact.
         self.branch_pull_request(repo_path)
     }
 
@@ -1600,10 +1274,6 @@ impl SourceControlProvider for GitLabProvider {
                     .ok()?;
                 Some(PrOverviewStats {
                     number: iid as u32,
-                    // A row this call could not answer for is left out
-                    // rather than reported as "none" — the caller merges
-                    // only what it is given, so an omission keeps the
-                    // dot unmeasured instead of asserting there is no CI.
                     checks: latest_pipeline_state(&pipelines)?,
                     additions: None,
                     deletions: None,
@@ -1635,10 +1305,6 @@ impl SourceControlProvider for GitLabProvider {
             mr.comments = comments;
             mr.total_comments = total;
 
-            // Both of these are decoration on an otherwise complete
-            // merge request, and each costs its own round trip, so a
-            // failure leaves the field empty instead of failing the
-            // fetch.
             mr.review_decision = self.review_decision(repo_path, number);
             if let Some((additions, deletions)) = self.diff_stats(repo_path, &value) {
                 mr.additions = Some(additions);
@@ -1665,9 +1331,6 @@ impl SourceControlProvider for GitLabProvider {
             Some(base) => base.to_string(),
             None => self.default_branch(repo_path)?,
         };
-        // GitLab has no draft flag on create; a `Draft:` title prefix is
-        // the documented mechanism and is what sets `draft: true` on the
-        // returned object.
         let title = if draft && !title.trim_start().to_ascii_lowercase().starts_with("draft:") {
             format!("Draft: {title}")
         } else {
@@ -1731,9 +1394,6 @@ impl SourceControlProvider for GitLabProvider {
         Ok(())
     }
 
-    /// GitLab has no draft flag: draft state is a `Draft:` title prefix,
-    /// which is also how `create_pull_request` sets it. Going ready
-    /// strips the prefix; going back to draft restores it.
     fn set_pull_request_ready(
         &self,
         repo_path: &Path,
@@ -1798,11 +1458,6 @@ impl SourceControlProvider for GitLabProvider {
         Ok(())
     }
 
-    /// GitLab job traces are a per-job endpoint, and mapping a check
-    /// name back to a job id costs two more round trips than the card
-    /// is worth. The UI renders the failing-check card without an
-    /// excerpt when this is empty, which is the same path a GitHub run
-    /// with no matching log takes.
     fn check_log_excerpt(
         &self,
         _repo_path: &Path,
@@ -1888,10 +1543,6 @@ impl SourceControlProvider for GitLabProvider {
             return Ok(checks);
         }
 
-        // A pipeline with no jobs is an externally reported one (a CI
-        // system posting commit statuses rather than running GitLab CI).
-        // Its "jobs" are the commit statuses on the pipeline's sha, and
-        // they carry the same name/state/target_url triple.
         let Some(sha) = pipeline["sha"].as_str() else {
             return Ok(Vec::new());
         };
@@ -1937,8 +1588,6 @@ impl SourceControlProvider for GitLabProvider {
         Ok(map_discussion_threads(&discussions))
     }
 
-    /// GitLab replies to the discussion itself, so the root note id is
-    /// unused — the discussion id is the address.
     fn reply_to_review_thread(
         &self,
         repo_path: &Path,
@@ -1969,11 +1618,6 @@ impl SourceControlProvider for GitLabProvider {
         Ok(())
     }
 
-    /// `PUT …/discussions/:id?resolved=…` — the same call both ways.
-    ///
-    /// Sent as a string field rather than a typed one: GitLab parses
-    /// `"true"`/`"false"` on this parameter, and this way the call does
-    /// not depend on how glab's field flags coerce booleans.
     fn set_review_thread_resolved(
         &self,
         repo_path: &Path,
@@ -2003,25 +1647,9 @@ impl SourceControlProvider for GitLabProvider {
         repo_path: &Path,
         number: u32,
     ) -> Result<String, String> {
-        // The full-diff path is already the whole patch here; GitLab
-        // returns per-file diffs from the API rather than a capped blob.
         self.pull_request_diff(repo_path, number, true)
     }
 
-    /// Not wired yet, and refused rather than approximated.
-    ///
-    /// GitLab does not take a line and a side. It takes a position
-    /// object carrying `base_sha`, `start_sha`, `head_sha`, `old_path`,
-    /// `new_path`, `old_line` and `new_line` together, fetched from
-    /// `merge_requests/:iid/versions`. Getting one of those wrong fails
-    /// with a `line_code` error whose exact shape has not been verified
-    /// against a live instance — and unlike GitHub, a stale position
-    /// here does not silently pin, it 400s. Guessing at an error path
-    /// nobody has seen is how you ship a button that eats a review.
-    ///
-    /// The UI capability-gates on this: "Comment now" is not drawn for
-    /// GitLab at all, so this error is a backstop, not a user-facing
-    /// message.
     fn add_inline_comment(
         &self,
         _repo_path: &Path,
@@ -2059,25 +1687,14 @@ impl SourceControlProvider for GitLabProvider {
         body: &str,
     ) -> Result<(), String> {
         if event == "request-changes" {
-            // GitLab CE has no request-changes verb: reviewer states are
-            // a paid feature and unapproving is not the same act. Refuse
-            // before spending a round trip, and refuse rather than
-            // silently downgrade it to a comment — which would tell the
-            // author their changes were accepted.
             return Err(
                 "GitLab has no request-changes review verb — leave a comment instead.".to_string(),
             );
         }
-        // An approval is an act in its own right, so an empty body is
-        // fine there. Every other verb *is* the comment, and posting
-        // nothing while returning Ok would tell the UI a review was
-        // submitted that no one will ever see.
         if event != "approve" && body.trim().is_empty() {
             return Err("A review comment cannot be empty.".to_string());
         }
         self.require_ready()?;
-        // Anything else ("comment", or an unknown verb) is the body
-        // alone, which is what a plain comment is on the gh path too.
         if event == "approve" {
             run_glab_timed(
                 repo_path,
@@ -2109,14 +1726,6 @@ impl SourceControlProvider for GitLabProvider {
         Ok(())
     }
 
-    /// GitLab has no single timeline endpoint, so this is three calls
-    /// merged: state changes, versions (each one a push), and notes.
-    ///
-    /// Only the state events and versions map cleanly. Notes are a mixed
-    /// bag — a human comment, an approval, and "changed title from X to
-    /// Y" are all notes — so the ones with a recognisable shape are
-    /// mapped and the rest become one-liners rather than being guessed at
-    /// or dropped.
     fn pull_request_timeline(
         &self,
         repo_path: &Path,
@@ -2124,11 +1733,6 @@ impl SourceControlProvider for GitLabProvider {
     ) -> Result<Vec<PrTimelineEvent>, String> {
         let base = format!("projects/:id/merge_requests/{number}");
 
-        // Each leg is independently optional: a self-managed instance
-        // with one endpoint disabled should cost that leg, not the tab.
-        // Each is also paged: a merge request that has been open for a
-        // month has more than 100 notes, and the tail is the half a
-        // reviewer is actually reading.
         let states = self.api_all_pages(
             repo_path,
             &format!("{base}/resource_state_events"),
@@ -2147,8 +1751,6 @@ impl SourceControlProvider for GitLabProvider {
     ) -> Result<Vec<GitHubIssue>, String> {
         let key = cache_key(repo_path, &["issues", search.unwrap_or("")]);
         ISSUE_LIST_CACHE.get_or_fetch(&key, LIST_TTL, || {
-            // Mirrors the gh path: a search spans every state and
-            // returns fewer rows; the default list is open issues only.
             let endpoint = match search {
                 Some(query) => format!(
                     "projects/:id/issues?search={}&state=all&per_page=20&order_by=updated_at&sort=desc",
@@ -2193,15 +1795,9 @@ impl SourceControlProvider for GitLabProvider {
     }
 
     fn fork_pr_fetch_refspec(&self, number: u32, local_branch: &str) -> Option<String> {
-        // GitLab's counterpart to `pull/<n>/head`. Unlike GitHub's it is
-        // not resolvable without the `refs/` prefix, because
-        // `merge-requests/…` is not one of the prefixes git's ref
-        // disambiguation searches.
         Some(format!("refs/merge-requests/{number}/head:{local_branch}"))
     }
 }
-
-// ── Helpers that need `self` ────────────────────────────────────
 
 impl GitLabProvider {
     fn discussions(&self, repo_path: &Path, number: u32) -> Result<Value, String> {
@@ -2220,9 +1816,6 @@ impl GitLabProvider {
             .ok_or_else(|| "Project has no default branch".to_string())
     }
 
-    /// `APPROVED` / `REVIEW_REQUIRED` in the vocabulary the review header
-    /// renders. `None` when the instance does not serve the approvals
-    /// endpoint, which leaves the header on its neutral default.
     fn review_decision(&self, repo_path: &Path, number: u32) -> Option<String> {
         let value = self
             .api(
@@ -2238,9 +1831,6 @@ impl GitLabProvider {
         }
     }
 
-    /// Head-pipeline states for a whole page of merge requests in one
-    /// request. `None` means "GraphQL did not answer", which is the
-    /// caller's signal to fall back — not "no pipelines".
     fn overview_stats_graphql(&self, repo_path: &Path, rows: &[Value]) -> Option<Vec<PrOverviewStats>> {
         let full_path = rows.iter().find_map(project_full_path)?;
         let iids: Vec<String> = rows
@@ -2258,17 +1848,10 @@ impl GitLabProvider {
             LIST_TIMEOUT,
         )
         .ok()?;
-        // An error document parses fine but has no `nodes`; treat that
-        // as "did not answer" so the REST fallback still runs.
         value["data"]["project"]["mergeRequests"]["nodes"].as_array()?;
         Some(parse_overview_stats_graphql(&value))
     }
 
-    /// Follow a list endpoint's pages until a short one.
-    ///
-    /// `per_page=100` alone silently truncates, and a long-running merge
-    /// request's notes go past 100 routinely. Failure of any page keeps
-    /// what earlier pages returned rather than losing the leg entirely.
     fn api_all_pages(&self, repo_path: &Path, endpoint: &str, timeout: Duration) -> Value {
         let separator = if endpoint.contains('?') { '&' } else { '?' };
         let mut all: Vec<Value> = Vec::new();
@@ -2400,8 +1983,6 @@ mod tests {
         })
     }
 
-    // ── Capabilities / URLs / refspec ──
-
     #[test]
     fn declares_only_what_it_serves() {
         let caps = provider().capabilities();
@@ -2412,8 +1993,6 @@ mod tests {
         assert!(caps.has_review_threads);
         assert!(caps.has_reviews);
         assert!(caps.has_fork_pr_fetch);
-        // Not served, so the UI can hide the section instead of
-        // rendering an error into it.
         assert!(!caps.has_deployments);
         assert!(provider().is_implemented());
         assert_eq!(provider().kind(), ProviderKind::GitLab);
@@ -2437,8 +2016,6 @@ mod tests {
         });
         assert_eq!(with_port.auth_host().as_deref(), Some("localhost:8929"));
 
-        // An SSH-only remote yields no web port; the bare host is the
-        // best available and prefix matching covers the rest.
         let ssh_only = GitLabProvider::from_detection(&DetectedProvider {
             kind: ProviderKind::GitLab,
             host: Some("git.acme.test".to_string()),
@@ -2447,8 +2024,6 @@ mod tests {
         });
         assert_eq!(ssh_only.auth_host().as_deref(), Some("git.acme.test"));
     }
-
-    // ── Host trust ──
 
     #[test]
     fn only_gitlab_com_and_user_configured_hosts_are_trusted() {
@@ -2462,17 +2037,13 @@ mod tests {
         assert!(trusted("gitlab.com", &[], &[], &[]));
         assert!(trusted("GitLab.com", &[], &[], &[]));
         assert!(trusted("altssh.gitlab.com", &[], &[], &[]));
-        // A name that merely contains "gitlab" is a label, not trust.
         assert!(!trusted("gitlab.example.test", &[], &[], &[]));
         assert!(!trusted("gitlab.com.example.test", &[], &[], &[]));
         assert!(!trusted("", &[], &[], &[]));
-        // GITLAB_HOST / GL_HOST, as a hostname or a URL.
         assert!(trusted("gitlab.acme.test", &["https://gitlab.acme.test/"], &[], &[]));
         assert!(!trusted("gitlab.other.test", &["gitlab.acme.test"], &[], &[]));
-        // Signed in with `glab auth login`, port included.
         assert!(trusted("localhost:8929", &[], &["localhost:8929"], &[]));
         assert!(!trusted("localhost:8930", &[], &["localhost:8929"], &[]));
-        // Mapped in Settings: keys are bare hostnames.
         assert!(trusted("git.acme.test:8443", &[], &[], &[("git.acme.test", ProviderKind::GitLab)]));
         assert!(!trusted("git.acme.test", &[], &[], &[("git.acme.test", ProviderKind::GitHub)]));
     }
@@ -2497,7 +2068,6 @@ hosts:
         assert!(parse_glab_config_hosts("git_protocol: ssh\n").is_empty());
     }
 
-    /// A host only the repository's remote names is refused before glab runs.
     #[test]
     fn unconfigured_remote_host_is_refused_before_glab_runs() {
         let untrusted = GitLabProvider::from_detection(&DetectedProvider {
@@ -2514,11 +2084,6 @@ hosts:
         }
     }
 
-    // ── Auth status parsing ──
-
-    /// Verbatim `glab auth status` output with two configured
-    /// instances, one broken. Reproduced from a live run so the parser
-    /// is tested against the real layout, glyphs and trailing banner.
     const MULTI_HOST_OUTPUT: &str = "\
 gitlab.com
   x gitlab.com: API call failed: GET https://gitlab.com/api/v4/user: 401 {message: 401 Unauthorized}
@@ -2539,24 +2104,16 @@ localhost:8929
         let root = || AuthOutcome::Authenticated { username: "root".to_string() };
         for (host, expected) in [
             (Some("localhost:8929"), root()),
-            // The broken instance is read, not guessed at.
             (Some("gitlab.com"), AuthOutcome::NotAuthenticated),
             (Some("git.acme.test"), AuthOutcome::NotAuthenticated),
-            // An SSH-only remote knows the host but not the web port glab
-            // keyed its config on.
             (Some("localhost"), root()),
             (Some("LocalHost:8929"), root()),
-            // An unscoped probe takes any logged-in instance.
             (None, root()),
         ] {
             assert_eq!(parse_auth_status(MULTI_HOST_OUTPUT, host), expected, "{host:?}");
         }
     }
 
-    /// `glab auth status` with no `--hostname` exits non-zero when *any*
-    /// configured instance fails, and the fixture has exactly that shape:
-    /// a stale gitlab.com plus a working localhost. Trusting the exit
-    /// code alone reported a logged-in user as signed out.
     #[test]
     fn an_unscoped_probe_reads_the_report_rather_than_the_failing_exit_code() {
         assert_eq!(
@@ -2565,8 +2122,6 @@ localhost:8929
                 username: "root".to_string()
             }
         );
-        // A host-scoped probe is about one instance, so there the exit
-        // code *is* the answer.
         assert_eq!(
             auth_verdict(MULTI_HOST_OUTPUT, Some("localhost:8929"), false),
             GhStatus::NotAuthenticated
@@ -2577,7 +2132,6 @@ localhost:8929
     fn an_unscoped_probe_with_nothing_logged_in_stays_negative() {
         let output = "gitlab.com\n  ! No token found.\n";
         assert_eq!(auth_verdict(output, None, false), GhStatus::NotAuthenticated);
-        // Unparseable output plus a failing exit is not a login either.
         assert_eq!(
             auth_verdict("panic: runtime error", None, false),
             GhStatus::NotAuthenticated
@@ -2586,8 +2140,6 @@ localhost:8929
 
     #[test]
     fn a_zero_exit_with_unreadable_wording_still_counts_as_signed_in() {
-        // Losing the username to a reworded banner is acceptable;
-        // logging every user out over it is not.
         assert_eq!(
             auth_verdict("", Some("gitlab.example.test"), true),
             GhStatus::Authenticated {
@@ -2611,8 +2163,6 @@ gitlab.com
 
     #[test]
     fn garbage_is_unknown_rather_than_a_verdict() {
-        // Nothing block-shaped: no verdict may be inferred, and nothing
-        // may panic. The caller falls back to the exit status.
         for garbage in ["", "   \n\t  \n", "  panic: runtime error\n  goroutine 1 [running]:\n"] {
             assert_eq!(
                 parse_auth_status(garbage, Some("gitlab.com")),
@@ -2625,9 +2175,6 @@ gitlab.com
 
     #[test]
     fn an_unrecognisable_login_line_degrades_to_not_authenticated_not_a_panic() {
-        // The block is found but the login line is reworded or has no
-        // username token. Losing the username is acceptable; crashing or
-        // inventing one is not.
         for output in [
             "gitlab.example.test\n  ✓ Authenticated as root\n",
             "gitlab.example.test\n  ✓ Logged in to gitlab.example.test as (keyring)\n",
@@ -2640,8 +2187,6 @@ gitlab.com
         }
     }
 
-    // ── State normalisation ──
-
     #[test]
     fn merge_request_states_map_onto_the_ui_vocabulary() {
         assert_eq!(normalize_mr_state("opened"), "OPEN");
@@ -2649,9 +2194,7 @@ gitlab.com
         assert_eq!(normalize_mr_state("merged"), "MERGED");
         assert_eq!(normalize_mr_state("closed"), "CLOSED");
         assert_eq!(normalize_mr_state("locked"), "CLOSED");
-        // Case and whitespace are not load-bearing.
         assert_eq!(normalize_mr_state(" Opened "), "OPEN");
-        // An unknown state is passed through, never coerced to OPEN.
         assert_eq!(normalize_mr_state("quantum"), "QUANTUM");
     }
 
@@ -2667,7 +2210,6 @@ gitlab.com
         assert!(draft.is_draft);
         assert_eq!(draft.display_state(), "DRAFT");
 
-        // Pre-14.0 payloads spell it `work_in_progress`.
         let legacy = parse_mr_json(&serde_json::json!({
             "iid": 4,
             "state": "opened",
@@ -2699,7 +2241,6 @@ gitlab.com
             "detailed_merge_status": "mergeable",
             "author": {"username": "root"},
         }));
-        // The project-scoped iid, not the instance-wide id.
         assert_eq!(mr.number, 12);
         assert_eq!(mr.url, "http://localhost:8929/root/app/-/merge_requests/12");
         assert_eq!(mr.head_branch.as_deref(), Some("feature/auth"));
@@ -2734,8 +2275,6 @@ gitlab.com
         ];
         assert_eq!(select_branch_mr(&rows).unwrap().number, 2);
 
-        // With nothing open, the most recently updated historical one
-        // wins — a reused branch name must not resurrect an old MR.
         let historical = vec![
             serde_json::json!({"iid": 1, "state": "merged", "updated_at": "2026-08-07T12:00:00Z"}),
             serde_json::json!({"iid": 3, "state": "closed", "updated_at": "2026-08-09T09:00:00Z"}),
@@ -2744,8 +2283,6 @@ gitlab.com
 
         assert!(select_branch_mr(&[]).is_none());
     }
-
-    // ── Checks ──
 
     #[test]
     fn pipeline_jobs_map_onto_the_check_buckets_the_icons_understand() {
@@ -2775,14 +2312,11 @@ gitlab.com
         assert_eq!(checks[2].conclusion.as_deref(), Some("fail"));
         assert_eq!(checks[3].conclusion.as_deref(), Some("skipping"));
         assert_eq!(checks[4].conclusion.as_deref(), Some("cancel"));
-        // An unrecognised state reads as still-running, never as passed.
         assert_eq!(checks[5].conclusion.as_deref(), Some("pending"));
     }
 
     #[test]
     fn commit_statuses_stand_in_for_jobs_on_an_external_pipeline() {
-        // Externally reported pipelines have no jobs; their commit
-        // statuses carry the same triple under `target_url`.
         let statuses = serde_json::json!([
             {"name": "build", "status": "running", "target_url": "http://ci.example/build"},
         ]);
@@ -2796,14 +2330,6 @@ gitlab.com
         assert!(parse_checks(&serde_json::json!({"message": "403 Forbidden"})).is_empty());
     }
 
-    // ── Overview rows and their CI rollup ──
-
-    /// The list endpoint carries no pipeline of any kind — `head_pipeline`
-    /// is a single-merge-request field — so the fast path cannot answer
-    /// the CI question. `None` says "nobody asked yet", which is what
-    /// makes the page fire the stats call; `Some("none")` would be a
-    /// definitive "this merge request runs no CI" and would paint a grey
-    /// dot over a red pipeline.
     #[test]
     fn the_list_row_never_claims_to_know_the_ci_state() {
         let row = serde_json::json!({
@@ -2818,15 +2344,11 @@ gitlab.com
         let item = parse_overview_mr_json(&row);
         assert_eq!(item.number, 12);
         assert_eq!(item.checks, None);
-        // The rest of the row is what the list *can* answer.
         assert_eq!(item.head_branch.as_deref(), Some("feature/auth"));
         assert_eq!(item.review_requested_from, vec!["juliusm".to_string()]);
         assert_eq!(item.additions, None);
     }
 
-    /// GitLab's merge request payloads carry no approval verdict at all
-    /// — only the separate `/approvals` endpoint does — so the row label
-    /// may only ever say "still waiting", never "approved".
     #[test]
     fn the_row_label_reads_the_one_approval_hint_a_merge_request_has() {
         assert_eq!(
@@ -2851,14 +2373,11 @@ gitlab.com
         for status in ["running", "pending", "created", "PREPARING", "scheduled"] {
             assert_eq!(pipeline_rollup_state(status), "pending", "{status}");
         }
-        // A cancelled pipeline and no pipeline are the same grey dot.
         for status in ["canceled", "skipped", ""] {
             assert_eq!(pipeline_rollup_state(status), "none", "{status}");
         }
     }
 
-    /// `merge_requests/:iid/pipelines` answers newest first, and the
-    /// newest is the one the row is about.
     #[test]
     fn the_rest_fallback_reads_the_newest_pipeline() {
         let pipelines = serde_json::json!([
@@ -2866,23 +2385,16 @@ gitlab.com
             {"id": 8, "status": "success"},
         ]);
         assert_eq!(latest_pipeline_state(&pipelines).as_deref(), Some("failing"));
-        // No pipelines is an answer: GitLab looked, and nothing ran.
         assert_eq!(
             latest_pipeline_state(&serde_json::json!([])).as_deref(),
             Some("none")
         );
-        // A refusal is not an answer. It must not read as "passing", and
-        // it must not read as "none" either — the row is omitted, so the
-        // page leaves the dot unmeasured rather than claiming a project
-        // nobody could read has no CI.
         assert_eq!(
             latest_pipeline_state(&serde_json::json!({"message": "403 Forbidden"})),
             None
         );
     }
 
-    /// One request answers the whole visible page, which is the only
-    /// reason the stats call is affordable at all.
     #[test]
     fn the_graphql_batch_answers_every_row_it_was_asked_about() {
         let value = serde_json::json!({
@@ -2896,13 +2408,9 @@ gitlab.com
         assert_eq!(stats.len(), 3);
         assert_eq!((stats[0].number, stats[0].checks.as_str()), (12, "failing"));
         assert_eq!((stats[1].number, stats[1].checks.as_str()), (13, "pending"));
-        // GraphQL answered "there is no head pipeline", which is a fact
-        // the row may be painted from.
         assert_eq!((stats[2].number, stats[2].checks.as_str()), (14, "none"));
-        // Line counts stay a diff-stat call the row does not pay for.
         assert_eq!(stats[0].additions, None);
 
-        // An error document has no nodes, and claims nothing.
         assert!(parse_overview_stats_graphql(&serde_json::json!({
             "errors": [{"message": "Field 'mergeRequests' doesn't exist"}]
         }))
@@ -2931,11 +2439,6 @@ gitlab.com
         );
     }
 
-    // ── Merge arguments ──
-
-    /// glab defaults `--auto-merge` to true, which queues the merge
-    /// behind the pipeline instead of performing it — the button would
-    /// appear to do nothing on any project with CI.
     #[test]
     fn a_merge_is_immediate_unattended_and_optionally_tidies_up() {
         let args = glab_merge_args(12, "merge", true, None, None);
@@ -2954,8 +2457,6 @@ gitlab.com
             .contains(&"--remove-source-branch".to_string()));
     }
 
-    /// GitLab takes one message where gh takes a subject and a body, and
-    /// spells it differently per strategy.
     #[test]
     fn the_commit_message_is_combined_and_named_per_strategy() {
         let squash = glab_merge_args(12, "squash", false, Some("Add auth"), Some("Closes #4."));
@@ -2967,14 +2468,10 @@ gitlab.com
         assert_eq!(merge[5], "--message");
         assert_eq!(merge[6], "Add auth\n\nCloses #4.");
 
-        // A title on its own is the whole message.
         let title_only = glab_merge_args(12, "merge", false, Some("Add auth"), None);
         assert_eq!(title_only[6], "Add auth");
     }
 
-    /// A rebase produces no commit of its own, so there is nothing for a
-    /// message to title — and a body with no title has nothing to be the
-    /// body of.
     #[test]
     fn a_rebase_and_a_bodiless_title_carry_no_message() {
         let rebase = glab_merge_args(12, "rebase", false, Some("Add auth"), Some("Closes #4."));
@@ -2983,12 +2480,9 @@ gitlab.com
         let body_only = glab_merge_args(12, "merge", false, None, Some("Closes #4."));
         assert!(!body_only.contains(&"--message".to_string()));
 
-        // Whitespace is not a message.
         let blank = glab_merge_args(12, "squash", false, Some("  "), Some("\n"));
         assert!(!blank.contains(&"--squash-message".to_string()));
     }
-
-    // ── Discussions ──
 
     fn discussions_fixture() -> Value {
         serde_json::json!([
@@ -3080,8 +2574,6 @@ gitlab.com
         assert!(threads[1].is_resolved);
     }
 
-    /// A plain merge-request comment has no resolution state on GitLab,
-    /// so it must not offer a Resolve button that would 400.
     #[test]
     fn a_non_diff_discussion_is_a_thread_but_not_a_resolvable_one() {
         let threads = map_discussion_threads(&resolvable_discussions_fixture());
@@ -3091,8 +2583,6 @@ gitlab.com
         assert_eq!(plain.path, None);
     }
 
-    /// System notes and empty bodies are not conversation; a discussion
-    /// made only of them is not a thread.
     #[test]
     fn discussions_with_nothing_readable_are_not_threads() {
         let threads = map_discussion_threads(&discussions_fixture());
@@ -3119,8 +2609,6 @@ gitlab.com
     #[test]
     fn a_discussion_stands_in_for_a_review_so_replies_thread_under_it() {
         let (_, inline) = split_discussions(&discussions_fixture());
-        // The first note of a discussion is the thread root; later notes
-        // point back at it, which is what the review tab groups on.
         assert_eq!(inline[0].in_reply_to_id, None);
         assert_eq!(inline[0].pull_request_review_id, Some(3));
         assert_eq!(inline[1].in_reply_to_id, Some(3));
@@ -3149,9 +2637,6 @@ gitlab.com
         assert_eq!(inline[0].side.as_deref(), Some("LEFT"));
     }
 
-    /// A thread on a deleted line is numbered in the old file; without
-    /// the side, the Code tab would hang it on whatever new line shares
-    /// that number.
     #[test]
     fn a_thread_on_a_removed_line_is_on_the_left_side() {
         let value = serde_json::json!([{
@@ -3165,7 +2650,6 @@ gitlab.com
         let threads = map_discussion_threads(&value);
         assert_eq!(threads[0].line, Some(7));
         assert_eq!(threads[0].side.as_deref(), Some("LEFT"));
-        // A plain comment has no anchor, so no side either.
         let plain = map_discussion_threads(&resolvable_discussions_fixture());
         let plain = plain.iter().find(|t| t.id == "sha-plain").unwrap();
         assert_eq!(plain.side, None);
@@ -3178,8 +2662,6 @@ gitlab.com
         assert!(inline.is_empty());
     }
 
-    // ── Timeline ──
-
     #[test]
     fn three_gitlab_payloads_merge_into_one_ordered_rail() {
         let states = serde_json::json!([
@@ -3188,8 +2670,6 @@ gitlab.com
         ]);
         let versions = serde_json::json!([
             {"id": 4, "head_commit_sha": "a1f9c2e", "created_at": "2026-08-16T10:00:00Z"},
-            // No head sha means no push we can name; dropping it beats
-            // rendering "Pushed" with a blank where the sha goes.
             {"id": 5, "created_at": "2026-08-16T10:30:00Z"}
         ]);
         let notes = serde_json::json!([
@@ -3199,7 +2679,6 @@ gitlab.com
              "created_at": "2026-08-16T11:00:00Z", "body": "approved this merge request"},
             {"id": 3, "system": true, "author": {"username": "juliusm"},
              "created_at": "2026-08-16T11:30:00Z", "body": "changed title from **wip** to **feat**"},
-            // Already rendered by the Code tab and the threads list.
             {"id": 6, "system": false, "author": {"username": "juliusm"},
              "created_at": "2026-08-16T09:10:00Z", "body": "nit", "position": {"new_line": 12}}
         ]);
@@ -3211,7 +2690,6 @@ gitlab.com
         assert!(matches!(kinds[0], PrTimelineEventKind::Commented { body } if body == "Worth a line here."));
         assert!(matches!(kinds[1], PrTimelineEventKind::Committed { sha, .. } if sha == "a1f9c2e"));
         assert!(matches!(kinds[2], PrTimelineEventKind::Reviewed { verdict, .. } if verdict == "APPROVED"));
-        // A system note this build has no row for keeps its own words.
         assert!(matches!(kinds[3], PrTimelineEventKind::Other { label } if label.starts_with("changed title")));
         assert!(matches!(kinds[4], PrTimelineEventKind::Closed));
     }
@@ -3225,8 +2703,6 @@ gitlab.com
         let events = map_gitlab_timeline(&Value::Null, &Value::Null, &notes);
         assert_eq!(events.len(), 1);
     }
-
-    // ── Notes / issues ──
 
     #[test]
     fn notes_drop_system_entries_and_cap_at_the_prompt_budget() {
@@ -3249,8 +2725,6 @@ gitlab.com
         }));
 
         let (comments, total) = parse_notes(&Value::Array(notes));
-        // The total counts conversation notes only — the system entry
-        // and the diff-anchored note belong to other surfaces.
         assert_eq!(total, 30);
         assert_eq!(comments.len(), MAX_ISSUE_COMMENTS);
         assert_eq!(comments[0].author, "root");
@@ -3283,19 +2757,12 @@ gitlab.com
         let body = "é".repeat(MAX_ISSUE_BODY_BYTES);
         let truncated = truncate_body(&body);
         assert!(truncated.ends_with("[Body truncated at 50KB]"));
-        // Truncation on a byte index inside a multi-byte char would have
-        // panicked before reaching here.
         assert!(truncated.len() < body.len() + 64);
 
         let short = "fits";
         assert_eq!(truncate_body(short), short);
     }
 
-    // ── Query encoding ──
-
-    /// Guards the property the endpoints depend on: a branch name with a
-    /// `/`, or a search with a space or `&`, must survive as one query
-    /// parameter rather than splitting the endpoint `glab api` receives.
     #[test]
     fn query_values_are_encoded_so_a_slashed_branch_stays_one_parameter() {
         assert_eq!(urlencoding::encode("feature/auth"), "feature%2Fauth");
@@ -3311,9 +2778,6 @@ gitlab.com
         assert!(error.contains("request-changes"), "{error}");
     }
 
-    /// A comment-shaped verb with nothing to say posts nothing. Returning
-    /// `Ok` for that told the review tab a review had been submitted that
-    /// would never appear on the merge request.
     #[test]
     fn a_comment_with_no_body_is_refused_instead_of_silently_doing_nothing() {
         for body in ["", "   \n\t "] {

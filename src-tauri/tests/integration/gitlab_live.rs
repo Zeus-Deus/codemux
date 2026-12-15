@@ -25,8 +25,6 @@ use codemux_lib::git_provider::{self, ProviderKind};
 use codemux_lib::github::{GhStatus, IssueState};
 use codemux_lib::settings_sync::{self, UserSettings};
 
-// ── Environment ─────────────────────────────────────────────────
-
 fn host() -> String {
     std::env::var("CODEMUX_GITLAB_TEST_HOST").unwrap_or_else(|_| "localhost:8929".to_string())
 }
@@ -47,8 +45,6 @@ fn bare_host() -> String {
     host.split(':').next().unwrap_or(&host).to_string()
 }
 
-/// `glab`, run the way the adapter runs it: from inside the checkout, so
-/// the host, the token and the project all resolve from the remote.
 fn glab(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("glab")
         .args(args)
@@ -84,10 +80,6 @@ fn git(dir: &Path, args: &[&str]) {
 
 // ── Settings-cache injection ────────────────────────────────────
 
-/// Maps the test instance's hostname to GitLab in the synced settings,
-/// which is the only way detection can classify a host whose name gives
-/// nothing away (`localhost`). Restores whatever was there on drop, so
-/// running the test does not disturb a real install's settings.
 struct CustomHostGuard {
     previous: Option<UserSettings>,
 }
@@ -101,8 +93,6 @@ impl CustomHostGuard {
             .custom_hosts
             .insert(bare_host(), "gitlab".to_string());
         settings_sync::save_cache(&settings).expect("write settings cache");
-        // Detection memoises for 60s and the cache is keyed by path, not
-        // by settings, so a stale entry would outlive this change.
         git_provider::invalidate_detection_cache(None);
         Self { previous }
     }
@@ -120,18 +110,13 @@ impl Drop for CustomHostGuard {
     }
 }
 
-// ── Fixture ─────────────────────────────────────────────────────
-
 struct Fixture {
     dir: PathBuf,
     project_path: String,
     _custom_host: CustomHostGuard,
-    // Kept alive so the temp dir is not reaped mid-test.
     _temp: tempfile::TempDir,
 }
 
-/// Create a project on the instance, push a repository with a feature
-/// branch to it, and point detection at it.
 fn set_up() -> Fixture {
     assert!(
         Command::new("which")
@@ -146,8 +131,6 @@ fn set_up() -> Fixture {
     let temp = tempfile::tempdir().expect("tempdir");
     let dir = temp.path().to_path_buf();
 
-    // Unique per run: the instance is long-lived even when the projects
-    // on it are disposable.
     let name = format!(
         "codemux-live-{}",
         std::time::SystemTime::now()
@@ -160,9 +143,6 @@ fn set_up() -> Fixture {
     git(&dir, &["config", "user.email", "live@test.invalid"]);
     git(&dir, &["config", "user.name", "Live Test"]);
 
-    // The remote is set before the project exists so every subsequent
-    // `glab` call resolves the instance from it, exactly as the adapter
-    // does inside a user's checkout.
     let remote = format!(
         "http://root:{}@{}/root/{name}.git",
         token(),
@@ -210,15 +190,11 @@ fn set_up() -> Fixture {
     }
 }
 
-// ── The round trip ──────────────────────────────────────────────
-
 #[test]
 #[ignore]
 fn gitlab_adapter_round_trips_against_a_live_instance() {
     let fixture = set_up();
     let dir = fixture.dir.as_path();
-
-    // ── Detection resolves the checkout to the GitLab adapter ──
 
     let detected = git_provider::detect_provider(dir);
     assert_eq!(
@@ -235,8 +211,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
     assert!(provider.is_implemented());
     assert!(provider.cli_available());
 
-    // ── Auth probe reads the instance's block, not gitlab.com's ──
-
     match provider.auth_status() {
         GhStatus::Authenticated { username } => {
             assert!(!username.is_empty(), "should have parsed a username");
@@ -244,8 +218,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         }
         other => panic!("expected an authenticated glab, got {other:?}"),
     }
-
-    // ── Create ──
 
     let created = provider
         .create_pull_request(dir, "Live round trip", "Body of the merge request.", Some("main"), false)
@@ -267,8 +239,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
     );
     let number = created.number;
 
-    // ── Branch lookup ──
-
     let looked_up = provider
         .branch_pull_request(dir)
         .expect("branch lookup")
@@ -284,17 +254,11 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         Some(number)
     );
 
-    // ── Detail ──
-
     let detail = provider.get_pull_request(dir, number).expect("get");
     assert_eq!(detail.number, number);
     assert_eq!(detail.title, "Live round trip");
     assert_eq!(detail.body.as_deref(), Some("Body of the merge request."));
     assert_eq!(detail.author.as_deref(), Some("root"));
-    // Mergeability is computed asynchronously by the instance, so a
-    // freshly created merge request legitimately reports `checking`.
-    // What matters here is that whatever it reports lands in the
-    // three-word vocabulary the attachment block prints.
     assert!(
         matches!(
             detail.mergeable.as_deref(),
@@ -303,12 +267,9 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         "unexpected mergeable value: {:?}",
         detail.mergeable
     );
-    // +3 / -1 across the two changed files.
     assert_eq!(detail.additions, Some(3), "diff stats from GraphQL");
     assert_eq!(detail.deletions, Some(1));
     assert_eq!(detail.review_decision.as_deref(), Some("REVIEW_REQUIRED"));
-
-    // ── Lists ──
 
     let open = provider.list_pull_requests(dir, "open").expect("list open");
     assert!(open.iter().any(|pr| pr.number == number), "{open:?}");
@@ -330,8 +291,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
     assert_eq!(row.author, "root");
     assert_eq!(row.head_branch.as_deref(), Some("feature/live"));
 
-    // ── Diff ──
-
     let names = provider.pull_request_diff(dir, number, false).expect("name-only diff");
     let listed: Vec<&str> = names.lines().collect();
     assert!(listed.contains(&"a.txt"), "{names}");
@@ -340,8 +299,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
     let full = provider.pull_request_diff(dir, number, true).expect("full diff");
     assert!(full.contains("diff --git"), "{full}");
     assert!(full.contains("+line2 changed"), "{full}");
-
-    // ── Discussions → threads + inline comments ──
 
     seed_discussions(dir, number);
 
@@ -374,8 +331,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         !inline.iter().any(|c| c.body == "Overall looks good"),
         "a conversation note must not leak into the inline surface"
     );
-
-    // ── Checks ──
 
     let sha = String::from_utf8_lossy(
         &Command::new("git")
@@ -421,8 +376,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         by_name["lint"].detail_url.as_deref(),
         Some("http://ci.invalid/lint")
     );
-
-    // ── Issues ──
 
     glab(
         dir,
@@ -471,8 +424,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         .expect("issue search");
     assert!(searched.iter().any(|i| i.number == 1), "{searched:?}");
 
-    // ── Draft merge requests ──
-
     git(dir, &["checkout", "-qb", "feature/draft"]);
     std::fs::write(dir.join("c.txt"), "draft\n").unwrap();
     git(dir, &["add", "-A"]);
@@ -484,8 +435,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         .expect("create draft");
     assert!(draft.is_draft, "{draft:?}");
     assert_eq!(draft.state, "OPEN");
-    // The sidebar reads `display_state`, which folds the draft flag into
-    // the state string.
     assert_eq!(draft.display_state(), "DRAFT");
     assert_eq!(
         provider
@@ -495,18 +444,13 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
         Some("DRAFT".to_string())
     );
 
-    // ── Fork-merge-request fetch refspec ──
-
     git(dir, &["checkout", "-q", "main"]);
     let refspec = provider
         .fork_pr_fetch_refspec(number, "live-mr-head")
         .expect("GitLab exposes a merge-request head ref");
     assert_eq!(refspec, format!("refs/merge-requests/{number}/head:live-mr-head"));
-    // The whole point of the refspec is that this fetch succeeds.
     git(dir, &["fetch", "origin", &refspec]);
     git(dir, &["rev-parse", "--verify", "live-mr-head"]);
-
-    // ── Merge, and the state round trip ──
 
     provider
         .merge_pull_request(dir, number, "merge", true, None, None)
@@ -520,7 +464,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
     assert_eq!(merged.display_state(), "MERGED");
     assert!(codemux_lib::github::is_historical_pr_state(&merged.state));
 
-    // And the branch lookup agrees, so the sidebar pill settles.
     git(dir, &["checkout", "-q", "feature/live"]);
     let after = provider
         .branch_pull_request(dir)
@@ -532,11 +475,6 @@ fn gitlab_adapter_round_trips_against_a_live_instance() {
     println!("live round trip complete against project {}", fixture.project_path);
 }
 
-/// One conversation note and one diff-anchored note.
-///
-/// The diff-anchored one needs a nested `position` object, which `glab
-/// api -f` cannot express (it JSON-encodes each `-f` as a flat string
-/// key), so it goes through `--input` with an explicit content type.
 fn seed_discussions(dir: &Path, number: u32) {
     glab(
         dir,

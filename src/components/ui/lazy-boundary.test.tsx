@@ -150,7 +150,6 @@ describe("LazyBoundary", () => {
       "Couldn’t load content search.",
     );
 
-    // Escape closes the overlay: the full-screen error must not stay up.
     view.rerender(at(false));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 

@@ -9,8 +9,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/tauri/types";
 
-// UI-state persistence for the settled list (plus project appearance keys,
-// which resolve to null). Individual tests override the settled key.
 let persistedSettled: string | null = null;
 
 vi.mock("@/tauri/commands", () => ({
@@ -21,14 +19,11 @@ vi.mock("@/tauri/commands", () => ({
   dbSetUiState: vi.fn().mockResolvedValue(undefined),
 }));
 
-// Per-test device list; reset in `beforeEach`.
 let hosts: { id: number; name: string }[] = [];
 vi.mock("@/stores/hosts-store", () => ({
   useHosts: () => hosts,
 }));
 
-// App store: a plain object driven per-test. The rail derives everything
-// (buttons, statuses) from `appState`.
 let workspaces: WorkspaceSnapshot[] = [];
 let paneStatuses: Record<string, PaneStatus> = {};
 let activeWorkspaceId = "";
@@ -42,7 +37,6 @@ function appStoreState() {
       active_workspace_id: activeWorkspaceId,
     } as unknown as AppStateSnapshot,
     homeDir: "/home/u",
-    // Optimistic selection: the activation helper writes these before invoke.
     pendingActiveWorkspaceId,
     pendingActivationAt: null,
     beginPendingActivation: vi.fn(),
@@ -57,8 +51,6 @@ vi.mock("@/stores/app-store", () => {
   );
   return {
     useAppStore,
-    // Mirrors the real pending-aware selector: the optimistic id wins while
-    // its workspace is present in the snapshot.
     selectActiveWorkspaceId: (s: {
       appState: AppStateSnapshot | null;
       pendingActiveWorkspaceId: string | null;
@@ -126,7 +118,6 @@ function makeWorkspace(
   };
 }
 
-/** A single-pane surface so `getWorkspaceStatus` sees `paneStatuses[paneId]`. */
 function surfaceWithPane(paneId: string): SurfaceSnapshot[] {
   return [{ root: { kind: "pane", pane_id: paneId } }] as unknown as SurfaceSnapshot[];
 }
@@ -137,7 +128,6 @@ async function renderRail() {
       <SidebarRailWorkspaces />
     </TooltipProvider>,
   );
-  // Flush the settled-list load promise.
   await act(async () => {
     await Promise.resolve();
   });
@@ -172,9 +162,6 @@ describe("SidebarRailWorkspaces", () => {
     ];
     const { container } = await renderRail();
 
-    // appState.workspaces is creation order; the rail sorts by stored index
-    // descending (the inbox's `compareNewestFirst`) so the newest workspace
-    // sits at the top, matching the expanded inbox.
     const buttons = [...container.querySelectorAll("[data-rail-ws]")];
     expect(buttons.map((b) => b.getAttribute("data-rail-ws"))).toEqual([
       "ws-3",
@@ -212,9 +199,6 @@ describe("SidebarRailWorkspaces", () => {
   });
 
   it("keeps a pinned snoozed workspace on the rail while its unpinned peer hides", async () => {
-    // The settled case is covered above; snooze is the other parking
-    // lifecycle, and the pin has to outrank it identically or the rail would
-    // disagree with the expanded inbox one Ctrl+B away.
     const until = Date.now() + 3_600_000;
     persistedSettled = JSON.stringify({
       settled: [],
@@ -243,8 +227,6 @@ describe("SidebarRailWorkspaces", () => {
   });
 
   it("excludes settled and snoozed workspaces alike (repo filter never applies)", async () => {
-    // A snooze that still leaves a rail button is the gesture undone: the
-    // deferred work is out of the inbox but back in the user's face.
     persistedSettled = JSON.stringify({
       settled: [{ id: "ws-2", at: Date.now() }],
       snoozed: [{ id: "ws-3", at: Date.now(), until: Date.now() + 3_600_000 }],
@@ -266,8 +248,6 @@ describe("SidebarRailWorkspaces", () => {
   });
 
   it("keeps the currently-open workspace visible even while it is parked", async () => {
-    // Matches the expanded inbox's forced-visible row: the button's selection
-    // fill is the collapsed sidebar's only "you are here".
     persistedSettled = JSON.stringify({
       settled: [{ id: "ws-2", at: Date.now() }],
       snoozed: [{ id: "ws-3", at: Date.now(), until: Date.now() + 3_600_000 }],
@@ -307,14 +287,12 @@ describe("SidebarRailWorkspaces", () => {
         .querySelector(`[data-rail-ws="${id}"]`)!
         .querySelector('[data-slot="status-symbol"]');
 
-    // A symbol per state, never a bare dot; the button's label names it.
     expect(symbolIn("ws-1")).toHaveAttribute("data-status-kind", "needs-you");
     expect(symbolIn("ws-2")).toHaveAttribute("data-status-kind", "working");
     expect(symbolIn("ws-3")).toHaveAttribute("data-status-kind", "done");
     expect(
       container.querySelector('[data-rail-ws="ws-1"]'),
     ).toHaveAccessibleName(/Needs you/);
-    // Idle workspace carries no symbol.
     expect(symbolIn("ws-4")).toBeNull();
   });
 
@@ -352,16 +330,12 @@ describe("SidebarRailWorkspaces", () => {
     expect(active).toHaveClass("bg-sel");
     expect(inactive).not.toHaveAttribute("data-active");
     expect(inactive).not.toHaveClass("bg-sel");
-    // The rail is a scrolling flex column: a button that could shrink would
-    // be squeezed down to its avatar once the list outgrows it.
     for (const btn of container.querySelectorAll("[data-rail-ws]")) {
       expect(btn).toHaveClass("shrink-0");
     }
   });
 
   it("moves the selection fill to the pending workspace before the snapshot lands", async () => {
-    // The Phase 1 exit gate at the UI: the backend still says ws-1 is active,
-    // but the click already wrote a pending id, so the highlight is on ws-2.
     workspaces = [
       makeWorkspace({ title: "Alpha" }),
       makeWorkspace({ title: "Beta" }),
@@ -380,7 +354,6 @@ describe("SidebarRailWorkspaces", () => {
   });
 
   it("keeps the snapshot's selection when the pending workspace is unknown", async () => {
-    // A just-created workspace has no local data to paint from.
     workspaces = [makeWorkspace({ title: "Alpha" })];
     activeWorkspaceId = "ws-1";
     pendingActiveWorkspaceId = "ws-brand-new";
@@ -393,9 +366,6 @@ describe("SidebarRailWorkspaces", () => {
   });
 
   it("recedes background buttons that are not asking for anything", async () => {
-    // Rail parity with the expanded inbox: a quietly-working agent and an
-    // idle, already-read workspace sit back so the needs-you / done-review /
-    // unread buttons are the bright ones. Hover restores them.
     workspaces = [
       makeWorkspace({ title: "Needs", surfaces: surfaceWithPane("p1") }),
       makeWorkspace({ title: "Working", surfaces: surfaceWithPane("p2") }),
@@ -421,8 +391,6 @@ describe("SidebarRailWorkspaces", () => {
   });
 
   it("prunes persisted entries whose workspace no longer exists", async () => {
-    // A session spent entirely in the collapsed rail must still trim the
-    // persisted blob, otherwise it grows without bound.
     persistedSettled = JSON.stringify({
       settled: [{ id: "ws-gone", at: Date.now() }],
       keepActive: ["ws-gone"],
@@ -495,7 +463,6 @@ describe("SidebarRailWorkspaces — keyboard jumps while collapsed", () => {
     ];
     const { unmount } = await renderRail();
 
-    // Same order as the buttons on screen: newest first.
     expect(getJumpTarget(1)).toBe("ws-2");
     expect(getJumpTarget(2)).toBe("ws-1");
 

@@ -2,13 +2,7 @@ import { Button } from "@/components/ui/button";
 import { useUIStore } from "@/stores/ui-store";
 
 interface DisabledFeaturePlaceholderProps {
-  /** User-facing feature name shown in the headline (e.g. "Agent
-   *  Chat"). Match the label in `InterfaceSection` so the user
-   *  knows where to flip it back on. */
   feature: string;
-  /** One-line explanation of why this pane is suspended. Defaults to
-   *  the standard interface-toggle copy; override only when the
-   *  suspension has a different cause. */
   description?: string;
 }
 

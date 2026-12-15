@@ -65,14 +65,12 @@ const TABS: { value: AddProjectTab; label: string }[] = [
   { value: "new", label: "New" },
 ];
 
-/** A field's visible label. */
 const FIELD_LABEL_CLASS = "text-label text-muted-foreground";
 
 function closeSheet(): void {
   useUIStore.getState().setAddProjectSheet(null);
 }
 
-/** A project is open: aim the draft on screen at it and get out of the way. */
 function finish(projectPath: string): void {
   // The phone handles its visible draft in the shared project action,
   // including when a folder was picked directly from the command palette.
@@ -80,9 +78,6 @@ function finish(projectPath: string): void {
   closeSheet();
 }
 
-/** False once the tab unmounts. Closing the sheet mid-clone leaves the clone
- *  running; when it settles, only a still-mounted tab may close the sheet or
- *  show the error inline — otherwise a failure becomes a toast. */
 function useMountedRef() {
   const mounted = useRef(true);
   useEffect(() => {
@@ -94,23 +89,13 @@ function useMountedRef() {
   return mounted;
 }
 
-/**
- * The one place projects get added: open a folder, clone a repository, or
- * start a new one. Every entry point (landing tiles, the sidebar project
- * menu, the project picker, the mobile menu, the command palette) opens it
- * on the matching tab via `useUIStore.addProjectSheet`.
- */
 export function AddProjectSheet() {
   const mobile = useMobileLayout();
   const { confirm, dialog } = useConfirm();
   const content = useRef<HTMLDivElement>(null);
   const tab = useUIStore((s) => s.addProjectSheet);
   const setTab = useUIStore((s) => s.setAddProjectSheet);
-  // A clone or create in flight pins the sheet to its tab, so switching
-  // can't unmount the progress it is showing.
   const [busy, setBusy] = useState(false);
-  // The last open tab keeps rendering while the sheet fades out, so the
-  // closing dialog doesn't collapse to an empty frame.
   const [shownTab, setShownTab] = useState<AddProjectTab>(tab ?? "open");
   if (tab && tab !== shownTab) setShownTab(tab);
 
@@ -216,7 +201,6 @@ function OpenTab() {
           Choose folder…
           <MenuKeycap actionId="openProject" className="ml-1" />
         </Button>
-        {/* A remote client's browser has no local folders to drop. */}
         {!mobile && !isRemoteClient() && (
           <p
             className={cn(
@@ -233,8 +217,6 @@ function OpenTab() {
   );
 }
 
-/** The parent folder new projects go into: the remembered choice, or
- *  `~/Projects`. */
 function useProjectsLocation() {
   const homeDir = useHomeDir();
   const picked = useUIStore(selectProjectsLocation);
@@ -246,8 +228,6 @@ function useProjectsLocation() {
   return { location, homeDir, change };
 }
 
-/** "→ ~/Projects/name" — the full destination, always visible, with the
- *  way to move it while nothing is in flight. */
 function DestinationPreview({
   name,
   disabled,
@@ -279,8 +259,6 @@ function DestinationPreview({
   );
 }
 
-/** One reserved line under a form, so the first error doesn't push the
- *  footer down. */
 function FormError({ error }: { error: string | null }) {
   return (
     <p role="alert" className="min-h-[1lh] text-label text-bad">
@@ -296,11 +274,8 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   const { location } = useProjectsLocation();
   const mounted = useMountedRef();
   const [url, setUrl] = useState("");
-  // Null until the user edits the name; until then it follows the URL.
   const [nameOverride, setNameOverride] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // The exact path handed to `git clone`, so the progress subscription
-  // filters to this clone. Empty = no clone running.
   const [cloneTarget, setCloneTarget] = useState("");
   const cloning = cloneTarget !== "";
   const progress = useCloneProgress(cloning, cloneTarget);
@@ -422,8 +397,6 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   const nameId = useId();
   const { location } = useProjectsLocation();
   const mounted = useMountedRef();
-  // Agent scaffolding lands in a chat draft, which only the agent-chat
-  // interface shows.
   const agentChat = useFeatureFlags(
     (s) => s.enableAgentChat && s.enableLazyWorkspaceCreation,
   );
@@ -435,7 +408,6 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const withAgent = agentChat && startWith === "agent";
 
-  // Picking the agent card means typing next; put the caret there.
   useEffect(() => {
     if (startWith === "agent") descriptionRef.current?.focus();
   }, [startWith]);
@@ -460,7 +432,6 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
         name,
         withAgent ? description.trim() : undefined,
       );
-      // The agent flow already put its own draft on screen.
       if (!mounted.current) return;
       if (withAgent) closeSheet();
       else finish(path);
@@ -569,9 +540,6 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   );
 }
 
-/** A radio card. The whole card selects; extra content (the agent prompt)
- *  sits inside it. The chosen card takes the soft selection fill, the other
- *  keeps a quiet ring so it still reads as a choice. */
 function StartCard({
   selected,
   onSelect,

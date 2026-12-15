@@ -68,7 +68,6 @@ describe("rankByQuery", () => {
   });
 
   it("switches to the path haystack in path mode", () => {
-    // "work/" appears in no name, only in hermes-agent's path.
     expect(rank("work/")).toEqual(["hermes-agent"]);
   });
 });
@@ -95,9 +94,6 @@ describe("workspace search haystacks", () => {
   });
 
   it("keeps names out of the path haystack", () => {
-    // Regression: folding title/branch in here made `projects/vexis` match
-    // unrelated projects whose NAMES supplied the missing characters, and
-    // rank them above the real answer.
     const text = workspacePathText(workspace);
     expect(text).not.toContain("Fix missing PR icon");
     expect(text).not.toContain("fix/missing-pr-icon");
@@ -184,7 +180,6 @@ describe("labels", () => {
 });
 
 describe("theme rows", () => {
-  // Registry order: built-ins as declared, then custom.
   const themes = ["Graphite", "Warm Stone", "Ember", "Abyss", "Iris", "Sonokai"].map(
     (label) => ({ label }),
   );
@@ -193,10 +188,6 @@ describe("theme rows", () => {
     rankThemeGroup(themes, parsePaletteQuery(needle), (t) => t.label).map((t) => t.label);
 
   it("surfaces the whole set, in registry order, for the word itself", () => {
-    // Regression: scoring every row against a shared `… theme colors palette`
-    // haystack matched them all with a score that differed only by name
-    // length, so "theme" returned the list sorted by how short each theme was
-    // called — Iris first, Warm Stone last.
     expect(match("theme")).toEqual([
       "Graphite",
       "Warm Stone",
@@ -268,8 +259,6 @@ describe("pr mode", () => {
 
   it("matches on repository and author", () => {
     expect(rankPalettePrs(prs, "defmon3")[0].number).toBe(6318);
-    // Subsequence matching is deliberately generous; what matters is
-    // that the repository the user named comes first.
     expect(rankPalettePrs(prs, "acme")[0].number).toBe(6318);
   });
 
@@ -288,8 +277,6 @@ describe("pr mode", () => {
   });
 
   it("keeps 'pr ' mode one Backspace away from ordinary search", () => {
-    // Deleting the space after `pr` already leaves the mode, so the prefix
-    // never needs its own Backspace handling.
     expect(parsePaletteQuery("pr ").mode).toBe("prs");
     expect(parsePaletteQuery("pr").mode).toBe("all");
   });

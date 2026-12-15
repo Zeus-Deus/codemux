@@ -1,26 +1,3 @@
-//! Per-thread OpenCode chat session.
-//!
-//! Owns the OpenCode-side session id, a `reqwest`-backed HTTP client,
-//! and a long-lived SSE listener task. Each Codemux thread maps to
-//! one [`OpenCodeSession`]; the [`super::OpenCodeAgentProvider`] holds
-//! the registry of live sessions.
-//!
-//! Lifecycle:
-//!
-//! 1. [`start`](OpenCodeSession::start) — bring up the OpenCode HTTP
-//!    server (if not already), `POST /session`, spin up the SSE
-//!    listener filtered by the new session id.
-//! 2. [`send_turn`](OpenCodeSession::send_turn) — assign a fresh
-//!    Codemux turn id, swap it into the SSE listener's
-//!    [`EventContext`], then `POST /session/{id}/prompt_async`.
-//! 3. [`interrupt`](OpenCodeSession::interrupt) —
-//!    `POST /session/{id}/abort`.
-//! 4. [`respond_to_request`](OpenCodeSession::respond_to_request) —
-//!    `POST /session/{id}/permissions/{permID}` with the user's
-//!    decision.
-//! 5. [`shutdown`](OpenCodeSession::shutdown) — fence admitted input,
-//!    interrupt this attachment and confirm idle before emitting `Closed`.
-
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -51,8 +28,6 @@ use super::translate::{
 const NATIVE_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 type NativeAdmission = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 
-/// Detached requests keep responsibility for native masked admission after
-/// their caller stops waiting. Closing an HTTP connection is not a server ACK.
 #[derive(Clone)]
 struct NativeAdmissionPeer {
     http: reqwest::Client,
@@ -99,8 +74,6 @@ impl NativeAdmissionPeer {
     }
 
     async fn finish(&self) -> Result<(), String> {
-        // Only cancel this attachment's acknowledged inputs. Other sessions
-        // and the durable conversation are never deleted.
         let body = Self::acknowledged(self.request(
             reqwest::Method::GET,
             &format!("/api/session/{}/inbox", self.session),
@@ -127,7 +100,6 @@ impl NativeAdmissionPeer {
             }
         }
         self.interrupt().await?;
-        // Interrupt acknowledges cancellation before coordinator settlement.
         Self::acknowledged(self.request(
             reqwest::Method::POST,
             &format!("/api/experimental/session/{}/wait", self.session),
@@ -152,8 +124,6 @@ async fn await_native_result(mut request: NativeAdmission) -> Result<(), String>
 async fn await_native_admissions(requests: Vec<NativeAdmission>) -> Result<(), String> {
     for request in requests {
         if let Err(error) = await_native_result(request).await {
-            // A complete HTTP error response still proves that this handler
-            // finished. Cancel/interrupt/idle must succeed before closing it.
             if !error.starts_with("native_http_status_") {
                 return Err(error);
             }
@@ -162,63 +132,30 @@ async fn await_native_admissions(requests: Vec<NativeAdmission>) -> Result<(), S
     Ok(())
 }
 
-/// Live handle to an OpenCode session bound to one Codemux thread.
 pub struct OpenCodeSession {
     pub thread_id: ThreadId,
     pub provider_session_id: ProviderSessionId,
-    /// Cached model identifier in `providerID/modelID` form. Updated
-    /// by `set_model`. The chat send path uses this when no per-turn
-    /// override is supplied.
     pub current_model: Mutex<Option<String>>,
-    /// Session-level reasoning variant (OpenCode's per-prompt effort
-    /// selector — `low`/`medium`/`high`/`max`/…). Seeded from the
-    /// session's initial effort; the send path uses it when no per-turn
-    /// effort override is supplied.
     pub current_variant: Mutex<Option<String>>,
-    /// OpenCode primary agent selected by the Plan pill: `plan` while it is
-    /// on, `build` once it is turned off, `None` to leave a fresh session on
-    /// its default. A resumed native session starts at `build`: it keeps its
-    /// last agent, and a Plan pill does not survive the rebuild unless the
-    /// provider re-seeds it.
     pub agent: Mutex<Option<&'static str>>,
-    /// Native agent last acknowledged by `POST /agent`; `None` when unknown
-    /// (fresh or resumed sessions), so the first selection is always sent.
     applied_agent: Mutex<Option<&'static str>>,
     ask_turn: AtomicBool,
     ask_permissions_may_be_installed: AtomicBool,
-    /// A native switch queued OpenCode's mode reminder (a steer) that the
-    /// next prompt should be batched with.
     reminder_pending: AtomicBool,
     server_handle: OpenCodeServerHandle,
     mcp: Option<crate::agent_provider::acp::mcp::ChatMcp>,
     directory: Option<std::path::PathBuf>,
     http: reqwest::Client,
-    /// Routing context shared with the SSE listener — the listener
-    /// reads it on each event so updates land before the next
-    /// `prompt_async` triggers a new burst of SSE traffic.
     event_ctx: Arc<Mutex<EventContext>>,
-    /// Subagent routing state shared with the SSE listener: the
-    /// watched-session set and the permission-id → session map. The
-    /// reply path reads the latter so a subagent's approval targets the
-    /// child session id rather than the root.
     router: Arc<Mutex<SseRouter>>,
-    /// Per-session token accounting, shared with the SSE listener that
-    /// feeds it. The session itself only touches it on a model swap, to
-    /// invalidate the window the previous model's catalogue entry
-    /// supplied (see [`OpenCodeUsageState::model_changed`]).
     usage: Arc<Mutex<OpenCodeUsageState>>,
     sse_handle: Mutex<Option<JoinHandle<()>>>,
     event_tx: broadcast::Sender<ProviderRuntimeEvent>,
-    /// Set by the SSE listener when it gives up on an unreachable server.
-    /// [`is_dead`](OpenCodeSession::is_dead) reports it so the provider's
-    /// `has_session` treats the corpse as absent and the next send rebuilds
-    /// a fresh session via `ensure_live_session`.
     dead: Arc<AtomicBool>,
     closing: tokio::sync::watch::Sender<bool>,
     ready: tokio::sync::watch::Receiver<bool>,
     outbound: Mutex<()>,
     queued: Mutex<VecDeque<(String, crate::agent_provider::SendTurnInput)>>,
-    /// Holds the queue after a user Stop until an explicit send.
     queue_hold: std::sync::Mutex<crate::agent_provider::queue_hold::QueueHold>,
     queue_worker: Mutex<Option<JoinHandle<()>>>,
     native_requests: Mutex<Vec<JoinHandle<()>>>,
@@ -231,9 +168,6 @@ pub struct OpenCodeSession {
 }
 
 impl OpenCodeSession {
-    /// Bring up a session. Spawns the HTTP server (if absent), creates
-    /// the OpenCode-side session, kicks off the SSE listener, and
-    /// emits `SessionConfigured` on the provider's broadcast channel.
     pub async fn start(
         manager: Arc<OpenCodeServerManager>,
         mcp_registry: Option<McpRegistry>,
@@ -242,9 +176,6 @@ impl OpenCodeSession {
         initial_variant: Option<String>,
         resume_session_id: Option<String>,
         event_tx: broadcast::Sender<ProviderRuntimeEvent>,
-        // Usage state carried over from a previous session object that
-        // used this same OpenCode session id, when there is one. `None`
-        // starts fresh. See `OpenCodeAgentProvider::usage_states`.
         carried_usage: Option<Arc<Mutex<OpenCodeUsageState>>>,
         directory: Option<std::path::PathBuf>,
         workspace_id: Option<String>,
@@ -292,7 +223,6 @@ impl OpenCodeSession {
         // in it. OpenCode 1 never names the session, so it gets no server.
         let mcp = match mcp_registry {
             Some(_) if server_handle.api == super::api::OpenCodeApi::Legacy => {
-                // The prefix makes the transcript show it (runtime-notice.ts).
                 let _ = event_tx.send(ProviderRuntimeEvent::RuntimeWarning {
                     thread_id: Some(thread_id.clone()),
                     message: format!("collaboration-unavailable: This chat runs without Codemux tools. {LEGACY_COLLABORATION}."),
@@ -327,14 +257,6 @@ impl OpenCodeSession {
             None => None,
         };
 
-        // Best-effort resume: readopt the persisted server-side session id when
-        // it still exists on the OpenCode server (it persists sessions on disk,
-        // so a rebuilt session — even after a server restart — can keep its
-        // conversation context). We probe `GET /session/{id}/message?limit=1`:
-        // a success means the session is addressable, so we skip `POST /session`
-        // and reuse the id; a 404 / error means it is stale, so we fall through
-        // to creating a fresh session (the visible transcript still hydrates
-        // from the DB, so the user keeps their history either way).
         let base = server_handle.base_url.trim_end_matches('/').to_string();
         let native_v2 = server_handle.api == super::api::OpenCodeApi::V2;
         let mut resuming_ask = false;
@@ -392,9 +314,6 @@ impl OpenCodeSession {
             }
             _ => None,
         };
-        // Captured before `resumed_id` is consumed below: whether this
-        // build readopted an existing OpenCode session decides whether the
-        // carried usage state applies.
         let did_resume = resumed_id.is_some();
         let session_id = match resumed_id {
             Some(id) => id,
@@ -497,14 +416,8 @@ impl OpenCodeSession {
             event_ctx.clone(),
         );
 
-        // Shared liveness flag: the SSE listener flips it when it exhausts
-        // its reconnect budget (server gone), which makes `has_session`
-        // report the session dead so the next send auto-resumes through
-        // `ensure_live_session` rather than POSTing to a corpse.
         let dead = Arc::new(AtomicBool::new(false));
         let router = Arc::new(Mutex::new(SseRouter::new(session_id.clone())));
-        // Reuse the carried state when this rebuild readopted the same
-        // OpenCode session id; a genuinely new session starts clean.
         let usage = match carried_usage {
             Some(carried) if did_resume => carried,
             _ => Arc::new(Mutex::new(OpenCodeUsageState::default())),
@@ -520,9 +433,6 @@ impl OpenCodeSession {
             event_ctx: event_ctx.clone(),
             router: router.clone(),
             dead: dead.clone(),
-            // Written by the listener task (this session spawns exactly
-            // one); the session keeps a handle so `set_model` can
-            // invalidate the previous model's context window.
             usage: usage.clone(),
         };
         let sse_handle = spawn_sse_listener(
@@ -536,16 +446,6 @@ impl OpenCodeSession {
             thread_id: thread_id.clone(),
             provider_session_id: provider_session_id.clone(),
         });
-        // Persist the server-side session id (via the command layer's
-        // `ResumeCursorUpdated` handler) so a later live rebuild after a dead
-        // SSE listener can readopt it and keep the conversation context.
-        // OpenCode never emits this on its own (no SDK cursor notification), so
-        // the adapter surfaces it here on every session start — fresh or
-        // resumed — mirroring the `{"resume": id}` shape Claude/Codex use.
-        // This event heals the row on rebuilds; the *initial* session's cursor
-        // is persisted synchronously by `agent_chat_start_session` from the
-        // `ProviderSession.resume_cursor` the provider returns, because this
-        // event races the row upsert across the bridge task.
         let _ = event_tx.send(ProviderRuntimeEvent::ResumeCursorUpdated {
             thread_id: thread_id.clone(),
             resume_cursor: super::agent::resume_cursor_for(&provider_session_id),
@@ -590,8 +490,6 @@ impl OpenCodeSession {
                 let _ = session.shutdown().await;
                 return Err(error);
             }
-            // A resumed conversation keeps its native history, while explicit
-            // picker choices still require a successful native model ACK.
             let model = session.current_model.lock().await.clone();
             let variant = session.current_variant.lock().await.clone();
             if did_resume || (model.is_none() && variant.is_some()) {
@@ -691,13 +589,10 @@ impl OpenCodeSession {
             });
         }
         let turn_active = self.turn_active().await;
-        // A message sent by hand after a Stop goes first; the held queue
-        // follows it once it starts.
         let held = input.releases_queue_hold() && self.queue_hold().goes_first();
         if turn_active {
             let result = self.queue_input(input, None).await?;
             if held {
-                // Still settling the stopped turn: queue it ahead instead.
                 let mut queue = self.queued.lock().await;
                 if let Some(item) = queue.pop_back() {
                     self.queue_hold().release_with(&item.0);
@@ -709,8 +604,6 @@ impl OpenCodeSession {
         }
         if !held && !self.queued.lock().await.is_empty() {
             let result = self.queue_input(input, None).await?;
-            // Refused items can leave an idle, nonempty queue. No running
-            // turn will emit Ready, so this enqueue must schedule its drain.
             drop(_outbound);
             self.drain_queue().await;
             return Ok(result);
@@ -725,7 +618,6 @@ impl OpenCodeSession {
         self.queue_hold.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Keep queued turns queued after a user Stop; see `queue_hold`.
     pub fn hold_queue(&self) {
         self.queue_hold().hold();
     }
@@ -775,11 +667,6 @@ impl OpenCodeSession {
         result
     }
 
-    /// A send that started a new turn is a message sent by hand, which
-    /// releases a queue held by Stop. Guidance or a failure restores the hold
-    /// taken before it (a Stop meanwhile holds it anyway). A send deferred
-    /// into the queue is still sent by hand: it goes first through the
-    /// restored hold, unless a Stop arrived meanwhile.
     async fn restore_hold_unless_started(
         &self,
         was_held: bool,
@@ -791,7 +678,6 @@ impl OpenCodeSession {
                 let mut queue = self.queued.lock().await;
                 let mut hold = self.queue_hold();
                 if !hold.settle_take(was_held, false) {
-                    // A Stop arrived meanwhile and holds the queue.
                     return;
                 }
                 if let Some(index) = queue.iter().position(|(key, _)| key == id) {
@@ -855,8 +741,6 @@ impl OpenCodeSession {
                 if let Some(checkpoint) = checkpoint {
                     checkpoint.defer().await;
                 }
-                // A background execution can resume while model preparation
-                // awaits its ACK. Preserve this input for the next idle turn.
                 self.queue_input(input, queued_id).await
             }
             Err(error) => {
@@ -959,8 +843,6 @@ impl OpenCodeSession {
         true
     }
 
-    /// Holds `outbound` like a cancel or steer does, so an item a steer is
-    /// delivering cannot change on the way.
     pub async fn edit_queued(&self, id: &str, text: &str) -> Result<bool, ProviderError> {
         let _outbound = self.outbound.lock().await;
         let mut queue = self.queued.lock().await;
@@ -1035,9 +917,6 @@ impl OpenCodeSession {
                     text,
                 });
         } else {
-            // Keep the queue unchanged if the abort fails. The outbound lock
-            // prevents the completion worker from draining before promotion.
-            // Mark the release first so a Stop during the abort clears it.
             let previous_release = self.queue_hold().release_with(id);
             if self.turn_active().await {
                 if let Err(error) = self.until_closed(self.interrupt()).await {
@@ -1164,19 +1043,11 @@ impl OpenCodeSession {
         Ok(())
     }
 
-    /// Select the agent for the next turn. Native sessions switch now, so
-    /// OpenCode's mode reminder is queued before the user's next prompt, the
-    /// way its own agent switch works; a running turn continues in it.
     pub async fn select_agent(&self, agent: &'static str) -> Result<(), ProviderError> {
         self.until_closed(async {
             self.ensure_open()?;
             let _outbound = self.outbound.lock().await;
-            // A rejected switch must leave the previous selection in force.
             if self.server_handle.api == super::api::OpenCodeApi::V2 {
-                // A running turn continues in the new agent, so its Codemux
-                // calls take the new policy: calls admitted under the old one
-                // end, and none is admitted while the switch is in flight.
-                // OpenCode 1 chats carry no Codemux tools.
                 let mode = Self::gateway_mode(agent);
                 let _transition = self
                     .mcp
@@ -1213,7 +1084,6 @@ impl OpenCodeSession {
         }
     }
 
-    /// The Codemux gateway policy mode an OpenCode agent runs under.
     fn gateway_mode(agent: &str) -> &'static str {
         if agent == "plan" {
             "plan"
@@ -1222,14 +1092,10 @@ impl OpenCodeSession {
         }
     }
 
-    /// Switch the native agent unless it is already applied. Returns whether
-    /// OpenCode will queue a Plan mode reminder for the switch.
     async fn switch_native_agent(&self, agent: &'static str) -> Result<bool, ProviderError> {
         let mut previous = *self.applied_agent.lock().await;
         let unknown = previous.is_none();
         if unknown {
-            // A resumed session keeps whatever agent it last ran; leaving a
-            // native Plan queues a reminder too.
             previous = self.native_agent().await;
         }
         if previous == Some(agent) {
@@ -1246,15 +1112,12 @@ impl OpenCodeSession {
         self.ensure_open()?;
         *self.applied_agent.lock().await = Some(agent);
         let reminder = agent == "plan" || previous == Some("plan");
-        // A running turn takes the reminder at its next step.
         if reminder && !self.turn_active().await {
             self.reminder_pending.store(true, Ordering::Relaxed);
         }
         Ok(reminder)
     }
 
-    /// The session's current native agent from its latest agent switch.
-    /// `None` when unknown, never switched (its default agent) or custom.
     async fn native_agent(&self) -> Option<&'static str> {
         let response = self
             .http
@@ -1277,7 +1140,6 @@ impl OpenCodeSession {
         }
     }
 
-    /// Best-effort: the directory comes from the client's default header.
     async fn load_native_agents(&self) {
         let _ = self
             .http
@@ -1291,9 +1153,6 @@ impl OpenCodeSession {
             .await;
     }
 
-    /// Best-effort, bounded wait for the reminder an agent switch queues
-    /// asynchronously; a prompt that overtakes it gets a second step that
-    /// answers the late reminder alone. On timeout the prompt still goes out.
     async fn wait_for_native_reminder(&self) {
         let url = format!(
             "{}/api/session/{}/inbox",
@@ -1323,14 +1182,6 @@ impl OpenCodeSession {
         }
     }
 
-    /// Whether the SSE listener has declared this session's server
-    /// unreachable (reconnect budget exhausted). A dead session is
-    /// treated as absent by the provider so the next send auto-resumes.
-    /// The token-accounting handle this session drives.
-    ///
-    /// Exposed so the provider can key it by OpenCode session id and hand
-    /// it back to a later rebuild that readopts the same id — see
-    /// `OpenCodeAgentProvider::usage_states`.
     pub fn usage_state(&self) -> Arc<Mutex<OpenCodeUsageState>> {
         Arc::clone(&self.usage)
     }
@@ -1339,9 +1190,6 @@ impl OpenCodeSession {
         self.dead.load(Ordering::Relaxed)
     }
 
-    /// Whether a turn is currently in flight on this session. Reads the
-    /// Legacy agent rules can be overridden by permissions saved on an
-    /// imported session. Refuse when those rules could re-enable tools.
     async fn check_legacy_ask_permissions(&self) -> Result<(), ProviderError> {
         let session = self.session_permissions_snapshot("/session").await?;
         if session["permission"].as_array().into_iter().flatten().any(|rule| {
@@ -1364,8 +1212,6 @@ impl OpenCodeSession {
             .json().await.map_err(ask_permission_error)
     }
 
-    /// Keep the normal rules as the prefix of a durable overlay, so a
-    /// readopted session can restore them even after an app/server exit.
     async fn set_ask_permissions(&self, ask: bool) -> Result<(), ProviderError> {
         if self.server_handle.api != super::api::OpenCodeApi::V2
             || (!ask && !self.ask_permissions_may_be_installed.load(Ordering::SeqCst))
@@ -1406,8 +1252,6 @@ impl OpenCodeSession {
         Ok(())
     }
 
-    /// SSE routing context's `turn_active` flag (armed on send, cleared when
-    /// the turn settles). Cheap in-memory check — does not touch the server.
     pub async fn turn_active(&self) -> bool {
         let ctx = self.event_ctx.lock().await;
         ctx.turn_active
@@ -1420,8 +1264,6 @@ impl OpenCodeSession {
                     .has_pending_user_admission(&self.provider_session_id.0))
     }
 
-    /// Send a user turn. Mints a new Codemux turn id, threads it into
-    /// the SSE routing context, then `POST`s `prompt_async`.
     pub async fn send_turn(
         &self,
         text: String,
@@ -1477,9 +1319,6 @@ impl OpenCodeSession {
             Some(m) => Some(m),
             None => current_model.clone(),
         };
-        // Per-turn effort wins; otherwise fall back to the session's
-        // variant. OpenCode's `variant` selects the model's reasoning
-        // effort on each `prompt_async`.
         let variant = match effort_override {
             Some(v) => Some(v),
             None if self.server_handle.api == super::api::OpenCodeApi::V2
@@ -1540,21 +1379,13 @@ impl OpenCodeSession {
                 *self.current_variant.lock().await = selected_variant.map(str::to_string);
                 self.refresh_model_context(selected_model).await;
             }
-            // Normally applied when selected; this catches a rebuilt or
-            // resumed session. Compaction is agent-agnostic.
             if let Some(agent) = agent.filter(|_| !steer && !matches!(native, Some(("compact", _))))
             {
                 self.switch_native_agent(agent).await?;
             }
-            // OpenCode runs pending steers before queued prompts, so a queued
-            // prompt after a switch would first get a reply to the mode
-            // reminder alone. Steering it batches both into one step. A
-            // command's own execution takes the reminder instead.
             let reminder_pending =
                 !steer && self.reminder_pending.swap(false, Ordering::Relaxed) && native.is_none();
             if reminder_pending {
-                // OpenCode queues it asynchronously; a prompt sent right after
-                // the toggle can still overtake it.
                 self.wait_for_native_reminder().await;
                 self.ensure_open()?;
             }
@@ -1622,8 +1453,6 @@ impl OpenCodeSession {
                     )
                 }
                 Some((name, arguments)) => {
-                    // /command expands native templates and accepts image file parts.
-                    // Sending /name through prompt_async would only send literal prose.
                     let files: Vec<_> = prompt
                         .parts
                         .iter()
@@ -1632,7 +1461,6 @@ impl OpenCodeSession {
                     let mut body = serde_json::json!({
                         "command": name, "arguments": arguments, "parts": files,
                     });
-                    // Optional Zod fields accept omission, not JSON null.
                     if let Some(model) = model.as_ref() {
                         body["model"] = serde_json::json!(model);
                     }
@@ -1656,9 +1484,6 @@ impl OpenCodeSession {
                 .native
                 .awaiting_execution(&self.provider_session_id.0)
         {
-            // The active snapshot can fall between a terminal commit and its
-            // coordinator cleanup. Resolve that uncertainty with a read-only,
-            // bounded probe; do not wait for idle or block the SSE listener.
             let response = self
                 .http
                 .get(format!(
@@ -1703,8 +1528,6 @@ impl OpenCodeSession {
             self.set_ask_permissions(ask).await?;
         }
         let turn_id = loop {
-            // Model preparation can outlive the reconciled event stream.
-            // Wait outside its locks, then fence the reservation commit too.
             self.wait_ready().await?;
             let mut ctx = self.event_ctx.lock().await;
             let mut router = if native_v2 {
@@ -1738,8 +1561,6 @@ impl OpenCodeSession {
                 self.ask_turn.store(ask, Ordering::SeqCst);
                 ctx.turn_id = TurnId(format!("turn_{}", Uuid::new_v4()));
             }
-            // Durable staging is not execution ownership. Native delivered
-            // identity, rather than an unrelated Started, claims this User turn.
             ctx.turn_active = !(native_v2 && endpoint == "prompt" && !steer);
             if native_v2 && endpoint == "prompt" && !steer {
                 if let (Some(router), Some(id)) = (router.as_mut(), body["id"].as_str()) {
@@ -1788,8 +1609,6 @@ impl OpenCodeSession {
             .basic_auth("opencode", Some(&self.server_handle.server_password))
             .json(&body);
         if endpoint != "prompt_async" && !(native_v2 && matches!(endpoint, "prompt" | "compact")) {
-            // Native endpoints respond only after generation completes. Keep
-            // the composer/queue responsive while SSE streams the actual turn.
             let context = self.event_ctx.clone();
             let events = self.event_tx.clone();
             let thread_id = self.thread_id.clone();
@@ -1816,13 +1635,8 @@ impl OpenCodeSession {
                     }
                     Err(error) => Some(format!("{endpoint}_send_failed: {error}")),
                 };
-                // Successful generations settle on session.idle in the SSE
-                // stream, after their final output. HTTP can arrive first;
-                // settling here would route late output/idle to a queued turn.
                 let Some(message) = failure else { return };
                 let mut live = context.lock().await;
-                // SSE may already have settled this turn and dispatched the
-                // next. A late HTTP result must never clear that newer turn.
                 if !dead.load(Ordering::Relaxed)
                     && live.turn_active
                     && live.turn_id == expected_turn
@@ -1862,8 +1676,6 @@ impl OpenCodeSession {
         let response = match response {
             Ok(r) => r,
             Err(err) => {
-                // Transport failure does not prove that the server rejected the
-                // request. Native admission is tracked separately above.
                 if !steer {
                     self.event_ctx.lock().await.turn_active = false;
                     let _ = self
@@ -1894,8 +1706,6 @@ impl OpenCodeSession {
                 message: format!("{endpoint}_http_status_{}: {body}", status.as_u16()),
             });
         }
-        // SSE may already have completed the turn before this HTTP response.
-        // Never re-arm it here. A steer retains the active turn's identity.
         Ok(Some(turn_id))
     }
 
@@ -1946,7 +1756,6 @@ impl OpenCodeSession {
         endpoint: &'static str,
         mut body: serde_json::Value,
         turn_id: TurnId,
-        // Wire delivery can be `steer` for a new turn (see `reminder_pending`).
         steered: bool,
     ) -> Result<TurnId, ProviderError> {
         let peer = self.native_peer();
@@ -1988,13 +1797,9 @@ impl OpenCodeSession {
                     let id = value["data"]["id"]
                         .as_str()
                         .ok_or("native_compact_missing_identity")?;
-                    // Compaction may coalesce into an existing pending item.
                     peer.inputs.lock().await.insert(id.to_string());
                 }
                 if endpoint == "prompt" && !*closing.borrow() {
-                    // Reconcile the exact acknowledged input, then wake once.
-                    // Never repeat this request after cancellation: cancelled
-                    // IDs have no native tombstone and could be re-admitted.
                     body["resume"] = serde_json::json!(true);
                     NativeAdmissionPeer::acknowledged(
                         peer.request(reqwest::Method::POST, &path).json(&body),
@@ -2011,9 +1816,6 @@ impl OpenCodeSession {
                 if message.starts_with("native_http_status_")
                     && (endpoint != "compact" || message.starts_with("native_http_status_4"))
                 {
-                    // The handler has acknowledged failure, so it cannot
-                    // admit later. Cancel its exact input before retiring the
-                    // fence; never resubmit this ID after cancellation.
                     if let Some(id) = input_id {
                         if let Err(error) = NativeAdmissionPeer::acknowledged(peer.request(
                             reqwest::Method::DELETE,
@@ -2090,12 +1892,8 @@ impl OpenCodeSession {
         });
         drop(admissions);
         if endpoint == "command" {
-            // Commands can acknowledge only after their generation finishes.
-            // Keep the composer responsive while retaining the teardown fence.
             return Ok(turn_id);
         }
-        // This bounds the UI wait, not the server-side masked operation. The
-        // owned task continues and shutdown cannot claim Closed before its ACK.
         let response = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
                 if let Some(response) = result.borrow().clone() {
@@ -2128,9 +1926,6 @@ impl OpenCodeSession {
     }
 
     pub async fn interrupt_selected(&self, turn_id: Option<TurnId>) -> Result<(), ProviderError> {
-        // All native prompt assignment and queue drains own outbound. Keep it
-        // across the session-scoped abort so a newer turn cannot enter between
-        // checking the selected identity and writing the HTTP request.
         let _outbound = self.outbound.lock().await;
         if let Some(turn_id) = turn_id {
             let ctx = self.event_ctx.lock().await;
@@ -2143,9 +1938,6 @@ impl OpenCodeSession {
         self.until_closed(self.interrupt()).await
     }
 
-    /// Abort the active turn. OpenCode's `/abort` endpoint is
-    /// idempotent — calling it on an idle session returns 200 with
-    /// `false`, which we treat as success.
     pub async fn interrupt(&self) -> Result<(), ProviderError> {
         if self.server_handle.api == super::api::OpenCodeApi::Legacy {
             let ctx = self.event_ctx.lock().await;
@@ -2186,9 +1978,6 @@ impl OpenCodeSession {
         Ok(())
     }
 
-    /// Respond to a permission request. The mapping from Codemux's
-    /// rich [`ApprovalDecision`] to OpenCode's three reply tokens
-    /// lives in [`approval_decision_to_permission_reply`].
     pub async fn respond_to_request(
         &self,
         request_id: RequestId,
@@ -2288,10 +2077,6 @@ impl OpenCodeSession {
         let body = PermissionRespondRequest {
             response: approval_decision_to_permission_reply(&decision),
         };
-        // A subagent's permission request must be answered on the child
-        // session that raised it — the SSE listener recorded which
-        // session each permission id belongs to. Fall back to the root
-        // session for the ordinary (non-subagent) case.
         let target_session = self
             .router
             .lock()
@@ -2339,9 +2124,6 @@ impl OpenCodeSession {
         }
     }
 
-    /// Update the cached model for subsequent turns. OpenCode does
-    /// not have a "session-level model swap" RPC — the change is
-    /// applied at the next `prompt_async` body.
     pub async fn set_model(&self, model: String) -> Result<(), ProviderError> {
         let _outbound = self.outbound.lock().await;
         self.until_closed(self.set_model_open(model)).await
@@ -2367,23 +2149,9 @@ impl OpenCodeSession {
     }
 
     async fn refresh_model_context(&self, model: String) {
-        // The window is a property of the model, so a swap invalidates
-        // the cached number. Clear it immediately (a stale denominator
-        // is worse than none) and re-probe in the background. Both
-        // copies have to go: the one the SSE listener reads off the
-        // routing context, and the sticky one already latched inside the
-        // usage tracker — the latter would otherwise keep stamping the
-        // old window on every snapshot, since `observe_max_tokens(None)`
-        // is a deliberate no-op. Re-publishing the current occupancy
-        // without a denominator makes the meter degrade to a bare token
-        // count now rather than at the next assistant message.
         {
             let mut ctx = self.event_ctx.lock().await;
             ctx.context_window_tokens = None;
-            // The price belongs to the old model too. Dropping it falls
-            // the ledger back to the static table until the re-probe
-            // lands, which is right: an unpriced row is recoverable,
-            // a row billed at another model's rate is not.
             ctx.model_cost = None;
         }
         for event in self.usage.lock().await.model_changed(&self.thread_id) {
@@ -2398,8 +2166,6 @@ impl OpenCodeSession {
         );
     }
 
-    /// Close this attachment only after all native admission/wake requests
-    /// are acknowledged, its pending input is cancelled and execution is idle.
     pub async fn shutdown(&self) -> Result<(), ProviderError> {
         let first = !self.teardown_requested.swap(true, Ordering::Relaxed);
         if let Some(mcp) = &self.mcp {
@@ -2425,9 +2191,6 @@ impl OpenCodeSession {
                 .as_ref()
                 .is_some_and(|request| matches!(request.borrow().as_ref(), Some(Err(_))));
             if retryable {
-                // Completed cleanup can safely repeat cancel/interrupt/wait.
-                // Pending owners stay attached, and admission errors are still
-                // fenced by await_native_admissions without replaying a wake.
                 *teardown = None;
             }
             if teardown.is_none() {
@@ -2437,7 +2200,6 @@ impl OpenCodeSession {
                 *teardown = Some(pending);
                 tokio::spawn(async move {
                     let cleanup = async {
-                        // An idle interrupt does not fence a late admission.
                         peer.interrupt().await?;
                         await_native_admissions(admissions).await?;
                         peer.finish().await
@@ -2448,8 +2210,6 @@ impl OpenCodeSession {
             }
             let pending = teardown.as_ref().unwrap().clone();
             drop(teardown);
-            // The timeout bounds the caller's wait. It never drops an owned
-            // cancel/interrupt/wait request that could affect a later readoption.
             tokio::time::timeout(NATIVE_SHUTDOWN_GRACE, await_native_result(pending))
                 .await
                 .unwrap_or_else(|_| {
@@ -2463,8 +2223,6 @@ impl OpenCodeSession {
             for request in requests {
                 let _ = request.await;
             }
-            // V1 retains its established best-effort detach behavior; it has
-            // no staged native admission contract to acknowledge here.
             let _ = tokio::time::timeout(NATIVE_SHUTDOWN_GRACE, self.interrupt()).await;
             Ok(())
         };
@@ -2531,8 +2289,6 @@ impl OpenCodeSession {
         &self,
         operation: impl std::future::Future<Output = Result<T, ProviderError>>,
     ) -> Result<T, ProviderError> {
-        // Subscribe before checking closure so a close between the check and
-        // the first poll is retained, even if no response headers ever arrive.
         let mut closing = self.closing.subscribe();
         self.ensure_open()?;
         tokio::select! {
@@ -2590,11 +2346,9 @@ impl Drop for OpenCodeSession {
     }
 }
 
-/// Why OpenCode 1 chats get no Codemux tools.
 pub(crate) const LEGACY_COLLABORATION: &str =
     "OpenCode 2 or newer is required for agent collaboration";
 
-/// Register a chat's own `codemux_<id>` server on the shared server.
 async fn attach_chat_mcp(
     http: &reqwest::Client,
     server: &OpenCodeServerHandle,
@@ -2658,8 +2412,6 @@ async fn attach_mcp_connection(
             ),
         });
     }
-    // The runtime publishes a pending registration before its MCP
-    // initialize/list handshake completes. Do not start a tool-less turn.
     for attempt in 0..40 {
         let mut request = http.get(format!("{base}/api/mcp"));
         if let Some(directory) = directory {
@@ -2712,8 +2464,6 @@ fn append_ask_rules(rules: &mut Vec<serde_json::Value>, agent_rules: &[serde_jso
     let rule = |action: &str, resource: &str, effect: &str| {
         serde_json::json!({"action": action, "resource": resource, "effect": effect})
     };
-    // Preserve the effective permissions for known read tools, including
-    // narrower path rules. Everything else remains denied.
     let mut read_rules = Vec::new();
     for existing in agent_rules.iter().chain(rules.iter()) {
         let (Some(action), Some(resource), Some(effect)) = (
@@ -2729,12 +2479,6 @@ fn append_ask_rules(rules: &mut Vec<serde_json::Value>, agent_rules: &[serde_jso
     rules.extend(read_rules);
 }
 
-/// Allow `session` to use the tools of the server named `name`, replacing
-/// any earlier Codemux grant and keeping the session's other rules. Agent
-/// rules in the user's OpenCode config can override this and the server-wide
-/// deny, so it only keeps other chats' tools out of the model's way; the
-/// gateway's session check is what isolates chats. Child sessions copy these
-/// rules; the gateway refuses their calls by session id.
 async fn grant_session_tools(
     http: &reqwest::Client,
     server: &OpenCodeServerHandle,
@@ -2782,8 +2526,6 @@ async fn grant_session_tools(
     Ok(())
 }
 
-/// Best-effort removal of a closed chat's server. Its token is already
-/// revoked, so a failure only leaves a disconnected entry until restart.
 async fn detach_mcp(
     http: &reqwest::Client,
     server: &OpenCodeServerHandle,
@@ -2863,13 +2605,6 @@ pub(crate) fn lookup_context_window(
         .and_then(|m| m.context_window)
 }
 
-/// Look the active model's context window up in the background and
-/// drop it into the shared [`EventContext`].
-///
-/// Deliberately fire-and-forget: the number only sharpens the context
-/// meter (it supplies the denominator), so a slow or failed catalogue
-/// fetch must never delay session start or fail it. A `None` model or
-/// any error simply leaves the window unknown.
 fn spawn_context_window_probe(
     base_url: String,
     server_password: String,
@@ -3011,7 +2746,6 @@ pub(crate) mod tests {
         }));
         let result = session.enqueue_or_send(human).await.unwrap();
         let queued = result.queued_id.unwrap();
-        // This is the command's late queue ACK, after the synchronous drain failed.
         db.finish_message_delivery("human", "queued", Some(&serde_json::json!({"queued_id":queued})), None).unwrap();
         let row = db.message_delivery("human").unwrap().unwrap();
         assert_eq!(row.state, "held", "a queued preparation refusal must remain manually repairable");
@@ -3021,7 +2755,6 @@ pub(crate) mod tests {
         rejected_model.assert_async().await;
         rejected_model.remove_async().await;
         let model = server.mock("POST", "/api/session/s/model").with_status(204).expect(1).create_async().await;
-        // V2 stages the input, then resumes that same native identity.
         let prompt = server.mock("POST", "/api/session/s/prompt")
             .match_body(mockito::Matcher::PartialJson(serde_json::json!({"text":"Human","resume":false})))
             .with_status(200).with_body("{}").expect(1).create_async().await;
@@ -3178,12 +2911,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert!(queued.queued_id.is_some());
-        // The user presses Stop and the stopped turn settles.
         session.hold_queue();
         session.event_ctx.lock().await.turn_active = false;
         session.drain_queue().await;
         assert_eq!(session.queued.lock().await.len(), 1);
-        // A message sent by hand goes first, ahead of the held queue.
         let manual = session
             .enqueue_or_send(delivery_input("Manual"))
             .await
@@ -3213,7 +2944,6 @@ pub(crate) mod tests {
             .await
             .unwrap();
         session.hold_queue();
-        // Sent before the stopped turn has settled.
         let manual = session
             .enqueue_or_send(delivery_input("Manual"))
             .await
@@ -3264,7 +2994,6 @@ pub(crate) mod tests {
             .send_queued_now(first.queued_id.as_ref().unwrap(), false)
             .await
             .unwrap();
-        // The promoted message failed to start, so the rest stays held.
         assert!(session.queue_hold().is_held());
         assert_eq!(session.queued.lock().await.len(), 1);
         first_post.assert_async().await;
@@ -3286,7 +3015,6 @@ pub(crate) mod tests {
             .mock("POST", "/session/sess_1/abort")
             .with_status(200)
             .with_body_from_request(move |_| {
-                // The user presses Stop while "send now" is interrupting.
                 stopper.hold_queue();
                 b"true".to_vec()
             })
@@ -3349,7 +3077,6 @@ pub(crate) mod tests {
         ]);
         session.hold_queue();
         session.queue_hold().release_with("a");
-        // Steering B is deferred into the queue by the native runtime.
         let was_held = session.queue_hold().take();
         session.restore_hold_unless_started(was_held, &deferred("b")).await;
         assert_eq!(session.queued.lock().await[0].0, "b");
@@ -3402,8 +3129,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Each chat's session is granted only its own server's tools; earlier
-    /// Codemux grants are replaced and the session's other rules kept.
     #[test]
     fn ask_turn_policy_keeps_original_rules_for_restoration() {
         let original = vec![
@@ -3459,7 +3184,6 @@ pub(crate) mod tests {
         patch.assert_async().await;
     }
 
-    /// Closing a chat removes its registration from the shared server.
     #[tokio::test]
     async fn detaches_a_closed_chat_server() {
         let mut server = Server::new_async().await;
@@ -3566,11 +3290,6 @@ pub(crate) mod tests {
         let _ = session.shutdown().await;
     }
 
-    /// Two chats in one checkout share the one server, each with its own
-    /// registered server and credential and a session granted only that
-    /// server's tools. A user agent rule (`agent.build.permission={"*":
-    /// "allow"}`) can still offer chat A chat B's server; OpenCode then sends
-    /// B's credential with A's session id, and the gateway refuses it.
     #[tokio::test]
     async fn two_chats_in_one_directory_keep_their_tools_apart() {
         use std::sync::Mutex as StdMutex;
@@ -3705,7 +3424,6 @@ pub(crate) mod tests {
     async fn live_opencode_plan_mode_round_trip() {
         let directory = tempfile::tempdir().unwrap();
         let (tx, mut rx) = broadcast::channel(4096);
-        // The manager owns the server process; keep it alive for the test.
         let manager = Arc::new(OpenCodeServerManager::new());
         let session = OpenCodeSession::start(
             manager.clone(),
@@ -3722,7 +3440,6 @@ pub(crate) mod tests {
         .await
         .expect("OpenCode session should start");
         for (agent, word) in [("plan", "one"), ("build", "two")] {
-            // Send right after toggling: the reminder is queued asynchronously.
             session.select_agent(agent).await.unwrap();
             let turn = session
                 .send_turn(
@@ -3791,8 +3508,6 @@ pub(crate) mod tests {
         let _ = session.shutdown().await;
     }
 
-    /// Developer smoke test against the installed OpenCode binary. Ignored in
-    /// CI because OpenCode is an optional external provider.
     #[tokio::test]
     #[ignore]
     async fn live_opencode_server_connects_codemux_gateway() {
@@ -3813,7 +3528,6 @@ pub(crate) mod tests {
         )
         .await
         .expect("OpenCode session should start with shared MCP gateway");
-        // A failed attach drops the chat's MCP with a warning.
         assert!(session.mcp.is_some(), "the chat's gateway is attached and connected");
         let _ = session.shutdown().await;
         manager.stop().await;
@@ -3942,8 +3656,6 @@ pub(crate) mod tests {
         (session, tx, rx, ready_sender)
     }
 
-    /// Recovery tests use the real HTTP prompt, SSE listener and queue worker,
-    /// but never discover/spawn an installed provider or access an account.
     pub(crate) async fn recovery_session(
         base_url: String,
     ) -> (
@@ -4013,7 +3725,6 @@ pub(crate) mod tests {
             .with_status(204)
             .create_async()
             .await;
-        // Another chat's connected server is not this chat's.
         let get = server
             .mock("GET", "/api/mcp")
             .match_query(query)
@@ -4167,7 +3878,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn native_agent_switch_precedes_prompt_and_steers_it_into_the_reminder_step() {
         let mut server = Server::new_async().await;
-        // The first Plan switch loads the directory's agents (see warm-up).
         let warm = server
             .mock("GET", "/api/agent")
             .with_status(200)
@@ -4212,12 +3922,9 @@ pub(crate) mod tests {
         agent.assert_async().await;
         prompt.assert_async().await;
         assert_eq!(*session.applied_agent.lock().await, Some("plan"));
-        // The steered wire delivery still opens a new Codemux turn.
         assert!(session.turn_active().await);
     }
 
-    /// A live switch moves a running turn's Codemux calls to the new agent's
-    /// policy at once; a refused switch keeps the old one.
     #[tokio::test]
     async fn a_live_agent_switch_moves_codemux_calls_to_the_new_policy() {
         let mut server = Server::new_async().await;
@@ -4261,7 +3968,6 @@ pub(crate) mod tests {
             Some(mcp),
         )
         .await;
-        // A running Build turn has a Codemux call in flight.
         gateway.begin("turn-build", None).unwrap();
         let permit = gateway.authority.capture();
         let call = tokio::spawn(std::future::pending::<()>());
@@ -4276,8 +3982,6 @@ pub(crate) mod tests {
         assert_eq!(gateway.caller().permission_mode.as_deref(), Some("plan"));
     }
 
-    /// No Codemux call is admitted while a live switch is in flight, and the
-    /// calls admitted before it end as it starts.
     #[tokio::test]
     async fn a_live_agent_switch_fences_codemux_calls_while_in_flight() {
         let mut server = Server::new_async().await;
@@ -4337,7 +4041,6 @@ pub(crate) mod tests {
         .await
         .unwrap()
         .expect("the switch reached the server");
-        // Mid-switch: the Build call has ended and no new call is admitted.
         let ended = tokio::time::timeout(std::time::Duration::from_secs(5), call).await;
         assert!(ended.expect("the Build call kept running").unwrap_err().is_cancelled());
         assert!(gateway.authority.capture().wait_ready().await.is_err());
@@ -4347,8 +4050,6 @@ pub(crate) mod tests {
         gateway.authority.capture().wait_ready().await.unwrap();
     }
 
-    /// A Plan switch whose answer is lost keeps Plan's policy, and the next
-    /// prompt reconciles the server's agent before reopening Build's.
     #[tokio::test]
     async fn a_lost_switch_answer_fails_closed_until_the_next_prompt_reconciles() {
         let mut server = Server::new_async().await;
@@ -4380,18 +4081,14 @@ pub(crate) mod tests {
             Some(mcp),
         )
         .await;
-        // A fresh chat on its default agent switches to Plan; the switch
-        // lands, but its answer is lost in transit.
         let lost = Err(ProviderError::RpcError {
             message: "agent_send_failed: connection closed before message completed".into(),
         });
         session.settle_agent_switch("plan", &lost).await;
         assert_eq!(gateway.caller().permission_mode.as_deref(), Some("plan"));
-        // A refused switch back changes nothing.
         let refused = Err(ProviderError::RpcError { message: "agent_http_status_400".into() });
         session.settle_agent_switch("build", &refused).await;
         assert_eq!(gateway.caller().permission_mode.as_deref(), Some("plan"));
-        // The next prompt finds Plan on the server and switches back first.
         let _current = server
             .mock("GET", "/api/session/s/message")
             .match_query(mockito::Matcher::Any)
@@ -4449,7 +4146,6 @@ pub(crate) mod tests {
         .await;
         session.select_agent("plan").await.unwrap();
         agent.assert_async().await;
-        // An immediate send still waits for the asynchronous reminder.
         let inbox = server
             .mock("GET", "/api/session/s/inbox")
             .with_status(200)
@@ -4518,7 +4214,6 @@ pub(crate) mod tests {
             super::super::api::OpenCodeApi::V2,
         )
         .await;
-        // A resumed session's first turn reconciles to build.
         *session.agent.lock().await = Some("build");
         session
             .send_turn("hi".into(), vec![], None, None)
@@ -4588,7 +4283,6 @@ pub(crate) mod tests {
         *session.agent.lock().await = Some("plan");
         *session.applied_agent.lock().await = Some("plan");
         assert!(session.select_agent("build").await.is_err());
-        // Leaving Plan failed, so the next turn must not run with build.
         assert_eq!(*session.agent.lock().await, Some("plan"));
     }
 
@@ -4685,9 +4379,6 @@ pub(crate) mod tests {
     }
 
     impl DelayedNativeAdmissionPeer {
-        /// Pause after preparation, before durable admission. The server task
-        /// remains alive if the HTTP client disconnects, matching native v2's
-        /// uninterruptible admission phase rather than delayed response headers.
         async fn start() -> Self {
             Self::start_for("/api/session/s/prompt").await
         }
@@ -4756,8 +4447,6 @@ pub(crate) mod tests {
                                         return;
                                     }
                                 }
-                                // A native command may already be executing while its
-                                // callback response remains outstanding.
                                 if method == "POST" && path == "/api/session/s/command" {
                                     let mut state = state.lock().await;
                                     state.wakes += 1;
@@ -4807,8 +4496,6 @@ pub(crate) mod tests {
                                         }
                                         ("DELETE", target) if target.starts_with("/api/session/s/inbox/") => {
                                             let id = target.strip_prefix("/api/session/s/inbox/").unwrap();
-                                            // An absent row is a successful no-op, not a
-                                            // cancellation tombstone for future admission.
                                             if state.pending.remove(id).is_some() {
                                                 state.cancelled.push(id.to_string());
                                             }
@@ -4977,8 +4664,6 @@ pub(crate) mod tests {
             }))
             .unwrap()
         };
-        // The caller's admission remains masked/held while an independent
-        // background callback starts and settles. Its output cannot borrow X.
         server.state.lock().await.active = true;
         super::super::sse::handle_native(
             event(
@@ -5031,8 +4716,6 @@ pub(crate) mod tests {
             admitted.turn_id, callback_turn,
             "a callback completed before stage ACK must not consume the user's turn identity"
         );
-        // Native Started precedes its first inbox drain. Delivery carries the
-        // exact client User ID, which associates this execution with X.
         super::super::sse::handle_native(
             event(
                 "evt_x_start",
@@ -5258,8 +4941,6 @@ pub(crate) mod tests {
         peer.stop().await;
     }
 
-    /// Hold the first matching response headers while serving teardown on a
-    /// separate connection; this models an unresponsive admission endpoint.
     pub(crate) async fn stalled_first_response(
         path: &'static str,
     ) -> (
@@ -5467,8 +5148,6 @@ pub(crate) mod tests {
             .await
             .expect("model ACK should update the prepared model");
             if let Some(router) = router {
-                // Join behind the pre-reservation router probe. Its next
-                // acquisition must then wait behind this held FIFO waiter.
                 let next_router = session.router.lock();
                 tokio::pin!(next_router);
                 assert!(tokio::time::timeout(
@@ -5482,8 +5161,6 @@ pub(crate) mod tests {
                     .await
                     .expect("pre-reservation probe should release the router");
                 tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    // The final context lock is held while router acquisition
-                    // waits. Invalidate readiness after the pre-lock wait.
                     while session.event_ctx.try_lock().is_ok() {
                         tokio::task::yield_now().await;
                     }
@@ -5897,8 +5574,6 @@ pub(crate) mod tests {
                     super::super::api::OpenCodeApi::V2,
                 )
                 .await;
-                // This input was already acknowledged; no admission request
-                // remains in flight when the cleanup connection is dropped.
                 session
                     .native_inputs
                     .lock()
@@ -6381,7 +6056,6 @@ pub(crate) mod tests {
 
         mock.assert_async().await;
         assert!(turn_id.0.starts_with("turn_"));
-        // First event should be the SessionStateChanged → Running.
         let event = rx.try_recv().expect("running event published");
         match event {
             ProviderRuntimeEvent::SessionStateChanged {
@@ -6396,9 +6070,6 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn send_turn_threads_effort_override_into_the_prompt_variant() {
-        // A per-turn effort override reaches OpenCode as the prompt
-        // `variant` (its reasoning-effort selector) — the regression
-        // guard for the previously shown-but-ignored picker.
         let mut server = Server::new_async().await;
         let mock = server
             .mock("POST", "/session/sess_1/prompt_async")
@@ -6416,7 +6087,6 @@ pub(crate) mod tests {
             .await
             .expect("send_turn must succeed");
 
-        // The mock only matches if the body carried `variant: "high"`.
         mock.assert_async().await;
     }
 
@@ -6448,7 +6118,6 @@ pub(crate) mod tests {
     async fn send_turn_validation_error_for_invalid_model_id() {
         let server = Server::new_async().await;
         let (session, _tx, _rx) = mock_session(server.url(), "pw".into(), "sess_1").await;
-        // Override with an id missing the `provider/` prefix.
         let err = session
             .send_turn("hi".into(), vec![], Some("invalid".into()), None)
             .await
@@ -6477,8 +6146,6 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn respond_to_request_posts_to_the_permission_s_own_session() {
-        // A subagent's approval must POST to the CHILD session id the
-        // SSE listener recorded for that permission, not the root.
         let mut server = Server::new_async().await;
         let mut mocks = Vec::new();
         for path in ["/session/sess_1/permissions/perm_1", "/session/ses_child/permissions/per_1"] {
@@ -6493,7 +6160,6 @@ pub(crate) mod tests {
             );
         }
         let (session, _tx, _rx) = mock_session(server.url(), "pw".into(), "sess_1").await;
-        // Simulate the SSE listener having recorded the child permission.
         session
             .router
             .lock()
@@ -6575,7 +6241,6 @@ pub(crate) mod tests {
             resume_session_id_from_cursor(&serde_json::json!({ "resume": "ses_abc" })),
             Some("ses_abc".to_string())
         );
-        // Missing / empty / non-string → None so the caller starts fresh.
         assert_eq!(resume_session_id_from_cursor(&serde_json::json!({})), None);
         assert_eq!(
             resume_session_id_from_cursor(&serde_json::json!({ "resume": "" })),
@@ -6587,23 +6252,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// End-to-end dead-run recovery (issue #154): the shared server dies,
-    /// the manager's liveness probe respawns it, and `OpenCodeSession::start`
-    /// readopts the persisted server-side session id on the NEW server —
-    /// recovering the conversation context without an app restart. Drives
-    /// the real `ensure_running` spawn path via the fake `opencode` binary
-    /// from the manager test fixtures (banners `$FAKE_OPENCODE_URL`), with
-    /// mock HTTP servers standing in for the child's API surface.
     #[cfg(unix)]
     #[tokio::test]
     #[serial_test::serial(opencode_path)]
     async fn dead_server_respawn_then_start_readopts_persisted_session() {
         use super::super::manager::{write_fake_opencode_binary, DisposableHttpServer};
 
-        // Backend A is a disposable responder (NOT mockito — its pooled
-        // servers keep the port listening after drop, so they can't
-        // simulate a dead server); backend B is mockito so the readopt
-        // probe can be asserted on.
         let backend_a = DisposableHttpServer::start().await;
         let backend_a_url = backend_a.url.clone();
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -6619,13 +6273,6 @@ pub(crate) mod tests {
         let manager = Arc::new(OpenCodeServerManager::new());
         let first = manager.ensure_running().await;
 
-        // Bind the replacement backend BEFORE killing A so the OS can't
-        // reuse A's freed ephemeral port for B — that would make the
-        // probe of the dead A URL hit live B and skip the respawn this
-        // test exists to exercise. The replacement knows the persisted
-        // session id: OpenCode keeps sessions on disk, so a respawned
-        // server can address them. Then the server "dies" (laptop sleep
-        // / crash) and its port starts refusing connections.
         let mut backend_b = Server::new_async().await;
         let readopt = backend_b
             .mock("GET", "/session/ses_keep/message?limit=1")
@@ -6638,9 +6285,6 @@ pub(crate) mod tests {
             std::env::set_var("FAKE_OPENCODE_URL", backend_b.url());
         }
 
-        // A session rebuild with the persisted resume id: ensure_running
-        // must detect the dead cache, respawn onto backend B, and the
-        // readopt probe must succeed there — no `POST /session` fired.
         let (tx, _rx) = broadcast::channel(64);
         let started = OpenCodeSession::start(
             manager.clone(),
@@ -6726,14 +6370,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn set_model_invalidates_the_previous_model_s_context_window() {
-        // End-to-end wiring proof: the session holds the same usage
-        // handle the SSE listener writes, so a model swap re-publishes
-        // the meter without the old model's denominator instead of
-        // waiting for a probe that may never come.
         use super::super::translate::opencode_event_to_runtime_with;
         let mut server = Server::new_async().await;
-        // The background re-probe must not resolve a window during the
-        // test; an unmocked /config/providers 501s, leaving it unknown.
         let (session, _tx, mut rx) = mock_session(server.url(), "pw".into(), "sess_1").await;
         let windowed = EventContext {
             context_window_tokens: Some(1_000_000),
@@ -6757,8 +6395,6 @@ pub(crate) mod tests {
                 None,
                 &mut usage,
             );
-            // The message also produces a `UsageRecorded` ledger row, so
-            // match on the meter event rather than on a one-element slice.
             let meter = seeded
                 .iter()
                 .find_map(|e| match e {
@@ -6797,8 +6433,6 @@ pub(crate) mod tests {
         }
         server.reset();
     }
-
-    // ── Context-window lookup ──
 
     fn catalogue() -> Vec<OpenCodeProviderEntry> {
         let mut models = std::collections::BTreeMap::new();

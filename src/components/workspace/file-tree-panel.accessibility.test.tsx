@@ -122,7 +122,6 @@ describe("FileTreePanel accessibility", () => {
     await user.click(within(src).getByText("src"));
     await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
     expect(activeItem()).toHaveAccessibleName("utils.ts");
-    // Collapsing with the mouse returns the active descendant to its parent.
     await user.click(within(src).getByText("src"));
     expect(activeItem()).toHaveAccessibleName("src");
     await user.keyboard("{ArrowDown}");
@@ -218,7 +217,6 @@ describe("FileTreePanel accessibility", () => {
     await user.tab();
     await user.keyboard("{End}");
     await user.click(screen.getByRole("button", { name: "Outside" }));
-    // The previous active item may now be outside the scrolled viewport.
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     try {
       await user.pointer({ target: within(src).getByText("src"), keys: "[MouseLeft>]" });
@@ -244,8 +242,6 @@ describe("FileTreePanel accessibility", () => {
     await user.tab();
     await user.keyboard(`{${key}}`);
     const row = activeItem().firstElementChild;
-    // Wheel scrolling does not change aria-activedescendant. A boundary
-    // command must still reveal that same row when it is out of view.
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     try {
       await user.keyboard(`{${key}}`);

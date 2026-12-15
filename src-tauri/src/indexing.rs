@@ -16,12 +16,10 @@ use cap_std::fs::MetadataExt;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-// Older snapshots can contain content reached through links outside the project.
 const INDEX_SCHEMA_VERSION: u32 = 3;
 const MAX_FILE_SIZE_BYTES: u64 = 512 * 1024;
 const CHUNK_LINE_COUNT: usize = 40;
 const DEFAULT_SEARCH_LIMIT: usize = 12;
-/// Stop indexing after accumulating this many bytes of file content.
 const MAX_TOTAL_INDEX_BYTES: usize = 50 * 1024 * 1024;
 const TEXT_EXTENSIONS: &[&str] = &[
     "rs", "ts", "tsx", "js", "jsx", "svelte", "md", "json", "toml", "yaml", "yml", "py", "go",
@@ -37,11 +35,8 @@ const IGNORED_DIRS: &[&str] = &[
     ".codemux",
 ];
 
-/// Debounce period: wait this long after the last relevant file change before rebuilding the index.
 const INDEX_REBUILD_DEBOUNCE: Duration = Duration::from_secs(2);
 
-/// Returns true if this path is under .codemux or any IGNORED_DIR under project_root.
-/// Events that only touch such paths are skipped to avoid feedback loops and unnecessary rebuilds.
 fn path_should_skip_for_index(path: &Path, project_root: &Path, cache: &IndexCache) -> bool {
     let stripped = match path.strip_prefix(project_root) {
         Ok(s) => s,
@@ -62,7 +57,6 @@ fn path_should_skip_for_index(path: &Path, project_root: &Path, cache: &IndexCac
     false
 }
 
-/// True if the event contains at least one path that should trigger an index rebuild.
 fn event_has_relevant_paths(
     event: &notify::Event,
     project_root: &Path,
@@ -163,8 +157,6 @@ impl ProjectRoot {
 
 struct ActiveIndex {
     snapshot: Arc<ProjectIndexSnapshot>,
-    // The allocation identifies one watch registration, even if a user
-    // switches away and back to exactly the same directory.
     binding: Option<Arc<ProjectRoot>>,
     watcher: Option<RecommendedWatcher>,
 }
@@ -187,7 +179,6 @@ impl ActiveIndex {
 
 struct IndexState {
     active: Mutex<ActiveIndex>,
-    // Serialize scans and changes of selection without blocking search readers.
     writer: Mutex<()>,
 }
 
@@ -331,7 +322,6 @@ pub fn rebuild_index(
     let cache = IndexCache::for_project(&root, &dir);
     let binding = Arc::new(ProjectRoot::new(&root, &dir));
     let reuse = store.inner.active.lock().unwrap().watches(&binding);
-    // A fresh registration buffers concurrent edits until its snapshot is published.
     let registration = if reuse {
         None
     } else {
@@ -379,7 +369,6 @@ fn open_project_dir(path: &Path) -> io::Result<Dir> {
 
 #[cfg(windows)]
 fn pinned_windows_path(dir: &Dir) -> io::Result<PathBuf> {
-    // Preserve the verbatim path, including the UNC prefix on network shares.
     winx::file::get_file_path(&dir.try_clone()?.into_std_file())
 }
 
@@ -398,8 +387,6 @@ fn open_watched_dir_at(dir: &fs::File, path: &Path, allow_rename: bool) -> io::R
     };
     let mut options = fs::OpenOptions::new();
     if allow_rename {
-        // Idle watchers need only identity and the current name. The default
-        // share mode permits reads, writes, and renames by other processes.
         options.access_mode(FILE_READ_ATTRIBUTES);
     } else {
         options
@@ -410,8 +397,6 @@ fn open_watched_dir_at(dir: &fs::File, path: &Path, allow_rename: bool) -> io::R
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let metadata = file.metadata()?;
-    // The name can be reassigned between looking it up and opening it.
-    // Keep both handles alive until their filesystem identities match.
     if !metadata.is_dir()
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || file_id(&file)? != file_id(dir)?
@@ -460,7 +445,6 @@ struct ProjectEvents {
 
 fn watch_project(project: &ProjectRoot, _dir: &Dir) -> Option<(RecommendedWatcher, ProjectEvents)> {
     let register = || -> notify::Result<_> {
-        // Keep the selected directory pinned until the OS watcher has opened it.
         #[cfg(windows)]
         let root = pinned_windows_path(_dir)?;
         #[cfg(unix)]
@@ -522,8 +506,6 @@ fn watch_changes(
             continue;
         }
 
-        // Debounce: wait INDEX_REBUILD_DEBOUNCE of quiet before rebuilding.
-        // If another relevant event arrives, reset the timer.
         let mut deadline = Instant::now() + INDEX_REBUILD_DEBOUNCE;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -621,14 +603,10 @@ fn index_cache_path(cache_dir: &Path, root_path: &Path, root: &Dir) -> io::Resul
     let (volume, directory) = directory_id(root)?;
     hash.update(volume.to_le_bytes());
     hash.update(directory.to_le_bytes());
-    // The selected path distinguishes aliases. The handle distinguishes a worktree
-    // replaced at the same path while an old watcher is publishing its last scan.
     hash.update(root_path.as_os_str().as_encoded_bytes());
     Ok(cache_dir.join(format!("{:x}.index", hash.finalize())))
 }
 
-/// Cache files normally live outside the workspace. When indexing a parent
-/// such as the home directory, skip the cache subtree and keep the index in memory.
 enum IndexCache {
     File(PathBuf),
     ExcludedSubtree(PathBuf),
@@ -672,8 +650,6 @@ impl IndexCache {
     }
 }
 
-// A fresh installation may have no cache directory yet. Resolve the existing
-// ancestor before testing containment so an alias to the workspace is recognized.
 fn resolve_cache_dir(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -692,9 +668,6 @@ struct CachedIndex<T> {
     snapshot: T,
 }
 
-// A Unix inode may be reused after its checkout is deleted. On filesystems
-// without birth time, store the current change time with each saved snapshot
-// so an ordinary directory edit never creates a second cache file.
 fn cache_generation(_root: &Dir) -> io::Result<Option<(i64, i64)>> {
     #[cfg(unix)]
     {
@@ -711,7 +684,7 @@ fn cache_generation(_root: &Dir) -> io::Result<Option<(i64, i64)>> {
     #[cfg(windows)]
     {
         Ok(None)
-    } // The cache key already includes the full Windows file ID.
+    }
 }
 
 fn load_cached_index(
@@ -865,8 +838,6 @@ fn scan_directory(
     if cache.excludes(relative_dir) {
         return Ok(());
     }
-    // Cycle detection: track visited directories by (device, inode) identity.
-    // Also terminate walks across repeated bind mounts.
     #[cfg(unix)]
     {
         let meta = dir.dir_metadata().map_err(|error| {
@@ -1054,8 +1025,6 @@ fn search_snapshot(
         return vec![];
     }
 
-    // Rank inexpensive references first. The tuple keeps the public score/path
-    // ordering and preserves the original chunk order when both are equal.
     let mut best = std::collections::BinaryHeap::new();
     for (index, chunk) in snapshot.chunks.iter().enumerate() {
         let haystack = chunk.text.to_lowercase();
@@ -1076,8 +1045,6 @@ fn search_snapshot(
         return Vec::new();
     }
 
-    // A file can contribute many matching chunks. Find its symbols through
-    // one lookup instead of linearly scanning every indexed file each time.
     let mut files_by_path = HashMap::with_capacity(snapshot.files.len());
     for file in &snapshot.files {
         files_by_path.entry(file.file_path.as_str()).or_insert(file);
@@ -1367,7 +1334,6 @@ mod tests {
         let rebuilt = rebuild_index(&store, Some(path)).unwrap();
         assert_eq!(search_index(&store, "replacement", None).len(), 1);
 
-        // Deliver the old worker's queued refresh only after the new snapshot is current.
         let mut opened = false;
         refresh_index(
             &store.inner,

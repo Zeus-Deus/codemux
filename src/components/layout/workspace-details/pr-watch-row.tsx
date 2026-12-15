@@ -14,15 +14,6 @@ import type { WorkspaceSnapshot } from "@/tauri/types";
 
 import { DETAILS_KEY, DETAILS_ROW, DETAILS_TRAILING, DETAILS_VALUE } from "./styles";
 
-/**
- * "Watch · CI & reviews" under the pull request row: the workspace's chat is
- * woken when a check fails, someone else comments or reviews, or the branch
- * conflicts. Acts for the focused chat, else the workspace's first chat.
- *
- * Starting a watch needs an open pull request on the workspace; an active
- * watch keeps the row (to stop it) even after that association goes away,
- * because the watch is pinned to its PR and keeps running.
- */
 export function PrWatchRow({ workspace }: { workspace: WorkspaceSnapshot }) {
   const { threadId: focused } = useActiveChatTasks(workspace);
   const threadId = watchTargetThreadId(workspace, focused);
@@ -90,11 +81,6 @@ function TargetWatchRow({
   );
 }
 
-/**
- * An active watch started from another chat in the workspace (a split, a
- * second tab). It only shows while active, so that chat's watch can be
- * stopped without focusing it first.
- */
 function OtherChatWatchRow({ threadId }: { threadId: string }) {
   const { watch, busy, toggle } = usePrWatch(threadId);
   const showBusy = useDelayedPending(busy);

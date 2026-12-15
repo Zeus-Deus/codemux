@@ -34,10 +34,8 @@ import {
 import type { WebRemoteEndpoint } from "@/tauri/types";
 import { describeError } from "@/lib/describe-error";
 
-/** Path prefix the desktop's Remote access listener serves webhooks on. */
 export const WEBHOOK_PATH_PREFIX = "/hooks/automations";
 
-/** Placeholders a webhook automation's prompt can use, for form hints. */
 export const WEBHOOK_PLACEHOLDERS = [
   "{{body.path}}",
   "{{headers.name}}",
@@ -48,8 +46,6 @@ export const WEBHOOK_PLACEHOLDERS = [
 
 const MASK = "••••••••••••";
 
-/** Signature setups people reach for most. `custom` keeps whatever the
- *  user typed. */
 const PRESETS: Record<string, { label: string; signature: WebhookSignature | null }> = {
   github: {
     label: "GitHub",
@@ -58,11 +54,8 @@ const PRESETS: Record<string, { label: string; signature: WebhookSignature | nul
   custom: { label: "Custom HMAC-SHA256", signature: null },
 };
 
-/** The secret store's label limit, in UTF-8 bytes (`MAX_LABEL_LEN`). */
 const MAX_SECRET_LABEL_BYTES = 200;
 
-/** Label for an automation's signing secret: its name, cut to fit the
- *  store's limit, then the automation id so a cut name stays traceable. */
 function webhookSecretLabel(automation: AutomationView): string {
   const suffix = ` webhook (#${automation.id})`;
   const encoder = new TextEncoder();
@@ -82,21 +75,16 @@ const ENDPOINT_GROUPS: Record<string, string> = {
   tailscale: "Tailscale",
 };
 
-/** Short picker label: where the address works, then the host. */
 function endpointLabel(endpoint: WebRemoteEndpoint): string {
   return `${ENDPOINT_GROUPS[endpoint.group] ?? "Other"} · ${endpoint.host}`;
 }
 
-/** Endpoints a webhook sender can reach: plain HTTP(S) addresses the
- *  listener actually serves under its bind scope. */
 export function webhookEndpoints(
   endpoints: WebRemoteEndpoint[],
   bindScope: string | undefined,
 ): WebRemoteEndpoint[] {
   return endpoints.filter((endpoint) => {
     if (!/^https?:\/\//.test(endpoint.url)) return false;
-    // The listener binds IPv4 (`0.0.0.0` or `127.0.0.1`); only the tailscale
-    // scope also binds the tailnet's own addresses, which may be IPv6.
     const ipv6 = endpoint.host.includes(":");
     if (ipv6 && !(bindScope === "tailscale" && endpoint.group === "tailscale")) return false;
     if (bindScope === "loopback") return endpoint.group === "this_device";
@@ -116,9 +104,6 @@ function preferredEndpoint(endpoints: WebRemoteEndpoint[]): WebRemoteEndpoint | 
   );
 }
 
-/** URL, token rotation and signature check for a webhook automation. The
- *  URL token and the signing secret are desktop-only: a paired browser is
- *  refused both, and the panel says so instead of failing silently. */
 export function WebhookPanel({
   automation,
   onChanged,
@@ -386,9 +371,6 @@ function DesktopWebhookPanel({ automation, onChanged }: {
   );
 }
 
-/** Pick a preset (or custom header/encoding/prefix) and enter the signing
- *  secret. The secret is stored encrypted by the backend and never shown
- *  again; replacing it deletes the old one. */
 function SignatureEditor({
   automation,
   onCancel,
@@ -428,7 +410,6 @@ function SignatureEditor({
     let stored: SecretMeta | null = null;
     try {
       stored = await secretsStore(webhookSecretLabel(automation), secret);
-      // Drop the plaintext from component state as soon as it is stored.
       setSecret("");
       const updated = await automationsSetWebhookSignature(automation.id, {
         header,
@@ -439,7 +420,6 @@ function SignatureEditor({
       if (oldSecret) await secretsDelete(oldSecret).catch(() => undefined);
       onSaved(updated);
     } catch (err) {
-      // A secret stored for a check that failed to save is unused; remove it.
       if (stored) await secretsDelete(stored.id).catch(() => undefined);
       setError(describeError(err));
     } finally {

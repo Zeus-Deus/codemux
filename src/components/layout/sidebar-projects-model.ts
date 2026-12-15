@@ -1,8 +1,6 @@
 import type { ProjectGroup } from "@/stores/app-store";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
-/** One workspace row in the Projects view, with the follow-up children that
- *  nest under it (indented, behind a guide line). */
 export interface ProjectsRow {
   workspace: WorkspaceSnapshot;
   children: ProjectsRow[];
@@ -11,20 +9,12 @@ export interface ProjectsRow {
 export interface ProjectsSection {
   name: string;
   path: string;
-  /** Live rows, top level in newest-first order, children nested. */
   rows: ProjectsRow[];
-  /** Settled or snoozed workspaces, newest first. Flat: a parked child has
-   *  no live parent row to hang from. Listed in the shelf, and under the
-   *  header of a project with nothing live. */
   parked: WorkspaceSnapshot[];
-  /** Live workspaces in this section, children included — the header count. */
   liveCount: number;
-  /** Newest agent activity or visit across the section's workspaces (ms
-   *  epoch), or null when none is known. */
   lastActiveAt: number | null;
 }
 
-/** One parked workspace in the sidebar-wide Settled shelf. */
 export interface ShelfEntry {
   workspace: WorkspaceSnapshot;
   sectionName: string;
@@ -32,19 +22,12 @@ export interface ShelfEntry {
 }
 
 export interface ProjectsModel {
-  /** Live home-directory chats and folders that were never a project. Null
-   *  when nothing there is live; parked chats live in the shelf. */
   chats: ProjectsSection | null;
-  /** Projects with live work, recent activity, or the open workspace. */
   projects: ProjectsSection[];
-  /** Everything else, folded behind "N more projects". */
   quietProjects: ProjectsSection[];
-  /** Every parked workspace, most recently parked first. */
   shelf: ShelfEntry[];
 }
 
-/** How long a project with nothing live stays in the main list after its
- *  last activity, so settling the last chat doesn't make it vanish at once. */
 export const RECENT_PROJECT_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Whether a workspace is a plain chat rather than work inside a project.
@@ -65,20 +48,10 @@ export function isChatWorkspace(
   return !ws.project_root && ws.is_git === false;
 }
 
-/** Nest follow-up children under their parent.
- *
- *  `ordered` is the section's live list in display order. A child renders
- *  under its parent only when that parent is itself a live row of the same
- *  section; a parent that is missing, parked, or in another section leaves
- *  the child at top level as a normal row. A parent chain that loops (bad
- *  data) is broken by treating the looping row as top level, so no row can
- *  ever disappear. Children keep the section's order. */
 export function nestRows(ordered: readonly WorkspaceSnapshot[]): ProjectsRow[] {
   const byId = new Map<string, WorkspaceSnapshot>();
   for (const ws of ordered) byId.set(ws.workspace_id, ws);
 
-  // Resolve each row's effective parent: present in this list and reachable
-  // without a cycle.
   const parentOf = new Map<string, string>();
   for (const ws of ordered) {
     const parentId = ws.parent_workspace_id;
@@ -121,40 +94,17 @@ function countRows(rows: readonly ProjectsRow[]): number {
   return n;
 }
 
-/** Pure Projects-view grouping, memoized by the caller.
- *
- *  `projectGroups` is the app-wide grouping (`groupWorkspacesByProject`), so
- *  project names, Home labeling and host suffixes match every other surface.
- *  `storedIndex` gives the static newest-first order the inbox uses: it is
- *  creation order, never status, so rows hold still while agents run.
- *  `parkedIds` are settled/snoozed workspaces; `liveOverride` lets a parked
- *  workspace whose agent is working or blocked stay visible (the same safety
- *  net the inbox applies), without writing to the lifecycle store.
- *
- *  A project stays in the main list while it has live work, holds the open
- *  workspace, or saw activity within `RECENT_PROJECT_MS`; the rest go to
- *  `quietProjects`. A filtered view always shows its one project. */
 export function buildProjectsModel(input: {
   projectGroups: readonly ProjectGroup[];
   homeDir: string | null;
   storedIndex: ReadonlyMap<string, number>;
   parkedIds: ReadonlySet<string>;
   liveOverride?: ReadonlySet<string>;
-  /** Inbox project filter (a project path), or null for all projects. */
   filter: string | null;
-  /** When each parked workspace was parked (ms epoch) — the shelf order. */
   parkedAt?: ReadonlyMap<string, number>;
-  /** The open workspace: its section always stays in the main list. */
   activeWorkspaceId?: string;
-  /** Project paths that must stay in the main list (a workspace is being
-   *  created there). */
   forcePaths?: ReadonlySet<string>;
-  /** How long a project with nothing live stays in the main list; null keeps
-   *  every project there. Defaults to `RECENT_PROJECT_MS`. A plugin's
-   *  declared sidebar view sets it. */
   quietAfterMs?: number | null;
-  /** Projects with no workspaces that still get a heading (a declared view
-   *  that shows empty projects). Ones already grouped are ignored. */
   emptyProjects?: readonly { name: string; path: string }[];
   now: number;
 }): ProjectsModel {
@@ -232,7 +182,6 @@ export function buildProjectsModel(input: {
     for (const empty of input.emptyProjects ?? []) {
       if (grouped.has(empty.path) || empty.path === homeDir) continue;
       const s = section(empty.name, empty.path, []);
-      // Nothing dates an empty project, so only a view that never folds keeps it up.
       (quietAfterMs === null || forcePaths.has(s.path) ? projects : quietProjects).push(s);
     }
   }
@@ -244,7 +193,6 @@ export function buildProjectsModel(input: {
     if (s.rows.length > 0 || holdsActive(s)) chats = s;
   }
 
-  // Stable sort: equal timestamps keep section order.
   shelf.sort(
     (a, b) =>
       (parkedAt.get(b.workspace.workspace_id) ?? 0) -
@@ -254,9 +202,6 @@ export function buildProjectsModel(input: {
   return { chats, projects, quietProjects, shelf };
 }
 
-/** The shelf's first `limit` entries grouped under their section, sections in
- *  order of their most recent entry. `keepId` (the open workspace) is pulled
- *  in from past the limit so it never hides behind "Show more". */
 export function groupShelf(
   shelf: readonly ShelfEntry[],
   limit: number,
@@ -282,8 +227,6 @@ export function groupShelf(
   return [...groups.values()];
 }
 
-/** Live row ids in visual order, honouring folded groups — the Alt+1..9
- *  jump targets for this view. */
 export function visibleLiveIds(
   model: ProjectsModel,
   folded: Readonly<Record<string, true>>,

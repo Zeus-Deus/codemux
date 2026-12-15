@@ -58,7 +58,6 @@ describe("embedded images in rendered markdown", () => {
 
     await user.click(screen.getByTestId("markdown-image-load"));
     await user.click(screen.getByTestId("markdown-image"));
-    // Clicking the picture is looking closer, not leaving.
     await user.click(screen.getByTestId("image-lightbox-image"));
     expect(screen.getByTestId("image-lightbox")).toBeInTheDocument();
 

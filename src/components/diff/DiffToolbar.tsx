@@ -51,7 +51,6 @@ export function DiffToolbar({
 
   return (
     <PanelHeader className="gap-0.5 px-2.5">
-      {/* File path */}
       <span className="text-label font-mono text-muted-foreground truncate min-w-0">
         {tab.filePath ?? "No file selected"}
       </span>
@@ -70,7 +69,6 @@ export function DiffToolbar({
 
       <div className="flex-1" />
 
-      {/* Focus mode section selector */}
       {tab.focusMode && (
         <div className="flex items-center gap-0.5 mr-1">
           {(["staged", "unstaged", "against_base", "all"] as const).map((s) => (
@@ -87,14 +85,12 @@ export function DiffToolbar({
         </div>
       )}
 
-      {/* Against-base indicator (shown outside focus mode too) */}
       {!tab.focusMode && tab.section === "against_base" && tab.baseBranch && (
         <span className="text-caption text-muted-foreground mr-1">
           vs {tab.baseBranch}
         </span>
       )}
 
-      {/* Layout toggle */}
       <div className="flex items-center">
         <Button
           size="icon-xs"
@@ -122,7 +118,6 @@ export function DiffToolbar({
 
       <span className="w-1.5" aria-hidden />
 
-      {/* Hunk nav */}
       <Button
         size="icon-xs"
         variant="ghost"
@@ -142,7 +137,6 @@ export function DiffToolbar({
 
       <span className="w-1.5" aria-hidden />
 
-      {/* File nav */}
       <Button
         size="icon-xs"
         variant="ghost"
@@ -167,7 +161,6 @@ export function DiffToolbar({
 
       <span className="w-1.5" aria-hidden />
 
-      {/* Focus mode */}
       <Button
         size="icon-xs"
         variant="ghost"
@@ -180,7 +173,6 @@ export function DiffToolbar({
         <Target className="size-3.5" />
       </Button>
 
-      {/* Close */}
       <Button
         size="icon-xs"
         variant="ghost"

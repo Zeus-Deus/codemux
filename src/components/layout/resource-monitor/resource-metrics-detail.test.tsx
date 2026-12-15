@@ -5,10 +5,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ResourceMetricsSnapshot } from "@/tauri/types";
 
-// Which detail level the monitor asks the backend for. Closed, only the
-// host share and the severity dot are on screen, so the poll must not pay
-// for a full process-table walk + `smaps_rollup` read per PID.
-
 vi.mock("@/stores/synced-settings-store", () => ({
   useSyncedSettingsStore: vi.fn(() => true),
   selectShowResourceMonitor: vi.fn(),
@@ -17,7 +13,6 @@ vi.mock("@/stores/synced-settings-store", () => ({
 const getResourceMetricsMock = vi.fn();
 
 vi.mock("@/tauri/commands", () => ({
-  // Unlike the sibling suite's mock, this one forwards the argument.
   getResourceMetrics: (detail?: boolean) => getResourceMetricsMock(detail),
   activateWorkspace: vi.fn(),
   activateTerminalSession: vi.fn(),

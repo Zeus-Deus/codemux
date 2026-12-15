@@ -1,11 +1,3 @@
-//! Scheduling helpers for the periodic background loops in `lib.rs`.
-//!
-//! The loops themselves stay in `lib.rs` because they need the `AppHandle`.
-//! What lives here is the decision-making worth testing on its own: which
-//! workspaces a given tick is allowed to touch, which of those actually need
-//! git subprocesses run for them, and how long a loop waits before its first
-//! tick so the timers don't phase-align.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,10 +5,6 @@ use std::time::{Duration, SystemTime};
 
 use rand::Rng;
 
-/// Non-active workspaces are refreshed on one tick in `GIT_SWEEP_STRIDE`.
-/// At the 5 s tick that means every ~30 s for a background row, which is
-/// well inside the window where a sidebar branch label reads as live, while
-/// the per-tick subprocess count drops to roughly `N / 6 + 1`.
 pub const GIT_SWEEP_STRIDE: u64 = 6;
 
 /// How many planned visits an inactive checkout may be skipped on its
@@ -31,33 +19,10 @@ pub const GIT_SWEEP_STRIDE: u64 = 6;
 /// looking at stays exact every tick.
 pub const GIT_SWEEP_FULL_GATHER_MIN_VISITS: u32 = 2;
 
-/// Upper bound for the forced-gather interval once a checkout has proven
-/// quiet. Every forced gather that finds nothing changed doubles the
-/// interval (2 → 4 → 8 visits, i.e. 60 s → 120 s → 240 s); any observed
-/// change — in the fingerprint or in the gathered values — snaps it back
-/// to `GIT_SWEEP_FULL_GATHER_MIN_VISITS`. An idle 200-checkout fleet thus
-/// converges to a handful of forks per tick instead of ~200, while a repo
-/// an agent is editing in the background stays on the 60 s cadence.
 pub const GIT_SWEEP_FULL_GATHER_MAX_VISITS: u32 = 8;
 
-/// Cap on the `refs/remotes` directory walk inside `repo_fingerprint`.
-/// Keeps the stat budget of one fingerprint bounded on repos with
-/// thousands of remote branches; anything past the cap is covered by the
-/// periodic forced gather.
 const FINGERPRINT_REF_DIR_BUDGET: usize = 256;
 
-/// A generation-aware singleflight gate for periodic background jobs.
-///
-/// A request that arrives while work is already running is coalesced into that
-/// run: it does not invalidate the only result we have without also scheduling
-/// a successor. The next periodic tick after completion can then start a fresh
-/// generation. `complete` executes the publish closure while holding the gate,
-/// so a new request cannot slip between the ownership check and the state
-/// write.
-///
-/// This is deliberately synchronous: callers hold it for a few instructions
-/// around scheduling or committing, never while doing filesystem or subprocess
-/// work.
 #[derive(Default)]
 pub struct SingleflightJob {
     state: Mutex<SingleflightState>,
@@ -71,8 +36,6 @@ struct SingleflightState {
     stale_result_count: u64,
 }
 
-/// Bounded scalar telemetry for a singleflight gate. These counters contain no
-/// workspace/job identifiers and saturate instead of wrapping.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SingleflightStats {
     pub overlap_count: u64,
@@ -80,10 +43,6 @@ pub struct SingleflightStats {
 }
 
 impl SingleflightJob {
-    /// Register a requested run. Returns its generation only when this caller
-    /// owns the single in-flight slot. Overlapping requests are coalesced and
-    /// leave the current generation publishable; otherwise a job whose runtime
-    /// exceeds its polling period could have every result invalidated forever.
     pub fn request(&self) -> Option<u64> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.running {
@@ -95,9 +54,6 @@ impl SingleflightJob {
         Some(state.generation)
     }
 
-    /// Release the in-flight slot and publish only if `generation` still owns
-    /// it. Returns whether `publish` ran. A duplicate/late completion cannot
-    /// accidentally release a newer generation.
     pub fn complete(&self, generation: u64, publish: impl FnOnce()) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !state.running || state.generation != generation {
@@ -127,29 +83,13 @@ pub fn should_poll_ports(window_active: bool, remote_viewers: bool) -> bool {
     window_active || remote_viewers
 }
 
-/// One workspace's slot in a git-sweep tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitSweepStep {
     pub workspace_id: String,
     pub cwd: String,
-    /// False when an earlier step in the same tick already gathered this
-    /// exact checkout — the caller reuses that result instead of forking
-    /// the same git subprocesses a second time. Two workspaces pointed at
-    /// one directory produce identical branch / ahead-behind / diff-stat
-    /// output by construction.
     pub gather: bool,
 }
 
-/// Decide which workspaces a git-sweep tick refreshes.
-///
-/// The active workspace is refreshed on every tick — it is the row the user
-/// is looking at and the one an agent is most likely changing under them.
-/// Every other workspace is assigned to a stride bucket by list position, so
-/// the background fleet is spread evenly across `stride` ticks instead of
-/// landing on one expensive tick together.
-///
-/// `workspaces` must be in a stable order (sort by workspace id) or a
-/// workspace can starve by shifting buckets every tick.
 pub fn plan_git_sweep(
     tick: u64,
     workspaces: &[(String, String)],
@@ -173,18 +113,6 @@ pub fn plan_git_sweep(
     steps
 }
 
-// ---------------------------------------------------------------------------
-// Change gate for the git sweep
-// ---------------------------------------------------------------------------
-//
-// `gather_workspace_git_info` forks ~6 git subprocesses per checkout. On a
-// 200-checkout profile that was ~200 forks every 5 s tick (800-1000 ms of
-// blocking-pool time) while the user did nothing. Everything below exists
-// so an unchanged checkout costs a handful of `stat` calls instead.
-
-/// `(mtime, size)` of one path, or `None` when it does not exist. A path
-/// appearing or vanishing is itself a change worth noticing (`git init`,
-/// `packed-refs` being written for the first time, ...).
 type Stamp = Option<(SystemTime, u64)>;
 
 fn stamp(path: &Path) -> Stamp {
@@ -202,11 +130,8 @@ fn stamp(path: &Path) -> Stamp {
 /// `<main>/.git`, which is where `refs/` and `packed-refs` live.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDirs {
-    /// Top of the working tree (the directory holding `.git`).
     pub worktree: PathBuf,
-    /// Per-checkout metadata: `HEAD`, `index`, `logs/HEAD`.
     pub git_dir: PathBuf,
-    /// Shared metadata: `refs/`, `packed-refs`, objects.
     pub common_dir: PathBuf,
 }
 
@@ -219,12 +144,6 @@ fn join_relative(base: &Path, raw: &str) -> PathBuf {
     }
 }
 
-/// Walk up from `cwd` to the nearest `.git` and resolve its directories.
-/// Returns `None` for a directory that is not inside any repository.
-///
-/// A `.git` DIRECTORY only counts when it holds a `HEAD` file, which every
-/// real git dir does; a stray empty `.git` folder somewhere up the chain
-/// is skipped rather than mistaken for a repository root.
 pub fn locate_git_dirs(cwd: &Path) -> Option<GitDirs> {
     let mut current = cwd.to_path_buf();
     loop {
@@ -238,10 +157,6 @@ pub fn locate_git_dirs(cwd: &Path) -> Option<GitDirs> {
                 });
             }
             if meta.is_file() {
-                // Worktree or submodule pointer file. An unreadable or
-                // malformed one is still "a repo root as far as we can
-                // tell": the gather will report what git says, and the
-                // fingerprint falls back to the pointer file itself.
                 let git_dir = std::fs::read_to_string(&dot_git)
                     .ok()
                     .and_then(|content| {
@@ -314,14 +229,10 @@ impl RepoFingerprint {
         self.push(path);
     }
 
-    /// Number of filesystem entries observed. Exposed for tests and
-    /// diagnostics only.
     pub fn len(&self) -> usize {
         self.stamps.len()
     }
 
-    /// Paths whose stamp differs between the two fingerprints. Test-only
-    /// diagnostic so a failing assertion can say WHAT moved.
     #[cfg(test)]
     fn diff_paths(&self, other: &Self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = self
@@ -369,9 +280,6 @@ impl RepoFingerprint {
     }
 }
 
-/// Push every directory below `root` (and `root` itself), bounded by
-/// `budget`, in a deterministic order so two walks of an unchanged tree
-/// yield identical fingerprints.
 fn push_dir_tree(fp: &mut RepoFingerprint, root: PathBuf, budget: &mut usize) {
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
@@ -388,7 +296,6 @@ fn push_dir_tree(fp: &mut RepoFingerprint, root: PathBuf, budget: &mut usize) {
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
             .map(|e| e.path())
             .collect();
-        // Reverse-sort so the stack pops in ascending order.
         children.sort_by(|a, b| b.cmp(a));
         stack.extend(children);
     }
@@ -397,19 +304,12 @@ fn push_dir_tree(fp: &mut RepoFingerprint, root: PathBuf, budget: &mut usize) {
 pub fn repo_fingerprint(cwd: &Path) -> RepoFingerprint {
     let mut fp = RepoFingerprint::default();
     let Some(dirs) = locate_git_dirs(cwd) else {
-        // Not a repo: watch for one appearing (`git init`, or the folder
-        // being replaced by a clone). The root dir mtime moves when
-        // `.git` is created or any top-level entry changes.
         fp.push(cwd.to_path_buf());
         fp.push(cwd.join(".git"));
         return fp;
     };
 
     fp.push(dirs.worktree.clone());
-    // For a main checkout `.git` IS the git dir, whose mtime moves when
-    // git renames `index.lock` into place; for a linked worktree it is a
-    // small pointer file nothing rewrites. Either way the gather may
-    // touch the git dir itself, so both are marked volatile.
     fp.push_gather_volatile(dirs.worktree.join(".git"));
     if dirs.git_dir != dirs.worktree.join(".git") {
         fp.push_gather_volatile(dirs.git_dir.clone());
@@ -446,21 +346,14 @@ pub fn repo_fingerprint(cwd: &Path) -> RepoFingerprint {
     fp
 }
 
-/// Why a gated checkout was gathered this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatherReason {
-    /// The active workspace is never gated.
     Active,
-    /// No fingerprint on record yet.
     FirstSeen,
-    /// `.git` metadata moved since the last gather.
     Changed,
-    /// Forced by the periodic cadence, to catch tracked-file edits.
     Periodic,
 }
 
-/// Everything `gate_gather` needs to decide, captured on the async side
-/// so the decision and the gather run in ONE `spawn_blocking` hop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatePlan {
     previous: Option<RepoFingerprint>,
@@ -469,8 +362,6 @@ pub struct GatePlan {
 }
 
 impl GatePlan {
-    /// The reason to gather given the fingerprint just taken, or `None`
-    /// to skip.
     pub fn reason_for(&self, current: &RepoFingerprint) -> Option<GatherReason> {
         if self.active {
             return Some(GatherReason::Active);
@@ -488,12 +379,8 @@ impl GatePlan {
     }
 }
 
-/// Result of one gated visit. `gathered` is `None` when the visit was
-/// skipped on the fingerprint.
 #[derive(Debug)]
 pub struct GateOutcome<T> {
-    /// The fingerprint to remember for the next visit. See `gate_gather`
-    /// for how it is chosen when the gather itself moved `.git`.
     pub fingerprint: RepoFingerprint,
     pub gathered: Option<(GatherReason, T)>,
 }
@@ -539,24 +426,16 @@ pub fn gate_gather<T>(
 #[derive(Debug, Clone)]
 struct GateEntry {
     fingerprint: RepoFingerprint,
-    /// Skipped visits remaining before a forced gather.
     visits_until_full: u32,
-    /// Current forced-gather interval, in visits; backs off while quiet.
     full_every: u32,
 }
 
-/// Per-checkout memory of the git sweep. Owned by the sweep task in
-/// `lib.rs`; keyed by cwd string exactly as `GitSweepStep::cwd`.
 #[derive(Debug, Default)]
 pub struct SweepGate {
     entries: HashMap<String, GateEntry>,
 }
 
 impl SweepGate {
-    /// Snapshot what `gate_gather` needs for `cwd`. Pure read — the
-    /// countdown only moves in `record`, so a plan that is never recorded
-    /// (gather task panicked) leaves the gate untouched and the next visit
-    /// simply retries.
     pub fn plan(&self, cwd: &str, active: bool) -> GatePlan {
         let entry = self.entries.get(cwd);
         GatePlan {
@@ -566,10 +445,6 @@ impl SweepGate {
         }
     }
 
-    /// Fold one visit back in. `info_changed` is whether the gathered
-    /// values differed from what the sidebar already showed; it is the
-    /// signal that a tracked-file edit is happening without `.git`
-    /// noticing, and it keeps such a repo on the short cadence.
     pub fn record<T>(&mut self, cwd: &str, outcome: &GateOutcome<T>, info_changed: bool) {
         let Some((reason, _)) = &outcome.gathered else {
             if let Some(entry) = self.entries.get_mut(cwd) {
@@ -586,12 +461,9 @@ impl SweepGate {
                     GatherReason::Periodic if !info_changed => (entry.full_every * 2).min(max),
                     _ => min,
                 };
-                // The next forced gather is itself one visit in the interval.
                 entry.visits_until_full = entry.full_every.saturating_sub(1);
             }
             None => {
-                // Stagger first-seen checkouts across the cadence so a
-                // fleet opened at once does not force-gather in lockstep.
                 let stagger = (self.entries.len() as u32) % min.max(1);
                 self.entries.insert(
                     cwd.to_string(),
@@ -605,7 +477,6 @@ impl SweepGate {
         }
     }
 
-    /// Drop memory for checkouts no workspace points at any more.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.entries.retain(|cwd, _| keep(cwd));
     }
@@ -641,13 +512,6 @@ pub fn dedupe_fetch_targets(entries: &[(String, Option<String>)]) -> Vec<String>
     targets
 }
 
-/// A random start-up delay in `0..=max`.
-///
-/// Every loop here sleeps a whole period before its first tick, so without
-/// this they all fire on the same instant at every common multiple of their
-/// periods (the 3 s port scan, the 5 s git sweep and the 60 s PR poll meet
-/// every minute). Offsetting the starts spreads that collision out for the
-/// life of the process.
 pub fn startup_jitter(max: Duration) -> Duration {
     let max_ms = max.as_millis() as u64;
     if max_ms == 0 {
@@ -689,7 +553,6 @@ pub async fn wait_or_stop(child: &mut tokio::process::Child, limit: Duration, gr
 mod tests {
     use super::*;
 
-    /// A child past its limit is asked to stop before it is killed.
     #[cfg(unix)]
     #[tokio::test]
     async fn wait_or_stop_sends_sigterm_before_killing() {
@@ -839,8 +702,6 @@ mod tests {
     fn singleflight_coalesces_overlap_without_starving_the_current_result() {
         let job = SingleflightJob::default();
         let first = job.request().expect("first run owns the slot");
-        // Model one job spanning several polling periods. None of these ticks
-        // starts a second worker or invalidates the only in-flight result.
         for _ in 0..4 {
             assert!(job.request().is_none(), "overlap must not start");
         }
@@ -904,10 +765,6 @@ mod tests {
         });
         started_rx.await.unwrap();
 
-        // This runtime has only one async worker. It can still schedule new
-        // work while the refresh is held in the blocking pool. The previous
-        // wall-clock p99 assertion tested the same boundary but failed under
-        // harmless CI scheduler jitter.
         let progressed = Arc::new(AtomicBool::new(false));
         let progressed_in_task = progressed.clone();
         let async_task = tokio::spawn(async move {
@@ -957,9 +814,6 @@ mod fingerprint_tests {
         run(dir, &["commit", "-m", "init"]);
     }
 
-    /// Filesystem mtimes are coarse on some platforms; two writes within
-    /// the same tick would otherwise be indistinguishable by mtime alone.
-    /// Sizes usually still differ, but sleep to make the tests robust.
     fn settle() {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -1009,8 +863,6 @@ mod fingerprint_tests {
         let tmp = TempDir::new().unwrap();
         init_repo(tmp.path());
         std::fs::write(tmp.path().join("new.txt"), "x").unwrap();
-        // Untracked file below the root: the ROOT dir mtime moves, which
-        // is a change too, so take the baseline after creating it.
         let before = repo_fingerprint(tmp.path());
         settle();
         run(tmp.path(), &["add", "new.txt"]);
@@ -1019,7 +871,6 @@ mod fingerprint_tests {
 
     #[test]
     fn fingerprint_does_not_see_a_tracked_file_edit_in_a_subdirectory() {
-        // Documents the known gap the periodic forced gather covers.
         let tmp = TempDir::new().unwrap();
         init_repo(tmp.path());
         std::fs::create_dir(tmp.path().join("src")).unwrap();
@@ -1034,9 +885,6 @@ mod fingerprint_tests {
 
     #[test]
     fn fingerprint_changes_when_a_folder_becomes_a_repo() {
-        // Deliberately does not assert the temp dir starts outside any
-        // repository: an ancestor may well be one on a developer machine.
-        // Either way, `git init` here must move the fingerprint.
         let tmp = TempDir::new().unwrap();
         let before = repo_fingerprint(tmp.path());
         settle();
@@ -1058,8 +906,6 @@ mod fingerprint_tests {
         let sub = repo.join("sub");
         std::fs::create_dir_all(sub.join(".git")).unwrap();
 
-        // The stray empty `.git` is skipped; the walk continues to the
-        // real repository above it.
         let dirs = locate_git_dirs(&sub).expect("enclosing repo");
         assert!(same_path(&dirs.worktree, &repo));
         assert!(same_path(&dirs.git_dir, &repo.join(".git")));
@@ -1084,7 +930,6 @@ mod fingerprint_tests {
         assert!(dirs.git_dir.join("HEAD").is_file());
         assert!(dirs.common_dir.join("refs").is_dir());
 
-        // A subdirectory of the worktree resolves to the same place.
         std::fs::create_dir(wt.join("deep")).unwrap();
         assert_eq!(locate_git_dirs(&wt.join("deep")), Some(dirs));
     }
@@ -1106,10 +951,6 @@ mod fingerprint_tests {
 
     #[test]
     fn fingerprint_sees_the_current_branch_moving_from_another_worktree() {
-        // Two checkouts of one repo: a ref update from the main checkout
-        // moves `refs/heads/feature`, which lives in the common dir,
-        // without touching the worktree's own gitdir. (`branch -f`
-        // refuses on a checked-out branch; plumbing does not.)
         let tmp = TempDir::new().unwrap();
         let main = tmp.path().join("main");
         std::fs::create_dir(&main).unwrap();
@@ -1149,13 +990,8 @@ mod fingerprint_tests {
 
     #[test]
     fn real_gather_does_not_perturb_its_own_fingerprint() {
-        // `git status` refreshes the index stat-cache and may rewrite
-        // `.git/index`. If that read as a change, every inactive checkout
-        // would be gathered twice per visit and the gate would save
-        // nothing. Exercise the REAL gather, not a stub.
         let tmp = TempDir::new().unwrap();
         init_repo(tmp.path());
-        // A dirty tracked file forces the stat-cache refresh path.
         std::fs::write(tmp.path().join("README.md"), "changed\n").unwrap();
         let cwd = tmp.path().to_str().unwrap().to_string();
         let mut gate = SweepGate::default();
@@ -1205,19 +1041,15 @@ mod fingerprint_tests {
             reason
         };
 
-        // First visit always gathers.
         assert_eq!(visit(&mut gate, &mut forks, true), Some(GatherReason::FirstSeen));
         assert_eq!(forks, 1);
-        // The gather's own index refresh must not read as a change.
         settle();
         for _ in 1..GIT_SWEEP_FULL_GATHER_MIN_VISITS {
             assert_eq!(visit(&mut gate, &mut forks, false), None);
         }
         assert_eq!(forks, 1, "unchanged repo must cost zero gathers");
-        // Countdown exhausted: forced gather.
         assert_eq!(visit(&mut gate, &mut forks, false), Some(GatherReason::Periodic));
         assert_eq!(forks, 2);
-        // Quiet periodic gather doubled the interval.
         for _ in 1..(GIT_SWEEP_FULL_GATHER_MIN_VISITS * 2) {
             assert_eq!(visit(&mut gate, &mut forks, false), None);
         }
@@ -1250,7 +1082,6 @@ mod fingerprint_tests {
         );
         gate.record(&cwd, &outcome, true);
 
-        // ...and settles back to skipping.
         settle();
         let plan = gate.plan(&cwd, false);
         let outcome = gate_gather(&plan, tmp.path(), |_| ());
@@ -1276,9 +1107,6 @@ mod fingerprint_tests {
 
     #[test]
     fn a_changed_result_on_a_periodic_gather_snaps_the_cadence_back() {
-        // Simulate a repo whose tracked files keep changing without any
-        // `.git` write: the fingerprint is constant, but the gathered
-        // values move. The interval must not back off for it.
         let fp = RepoFingerprint::default();
         let mut gate = SweepGate::default();
         let outcome = GateOutcome {
@@ -1309,7 +1137,6 @@ mod fingerprint_tests {
         let (skipped, reason) = visits_until_forced(&mut gate);
         assert_eq!(reason, GatherReason::Periodic);
         assert_eq!(skipped + 1, GIT_SWEEP_FULL_GATHER_MIN_VISITS);
-        // Quiet: interval doubles.
         gate.record(
             "/r",
             &GateOutcome {
@@ -1322,7 +1149,6 @@ mod fingerprint_tests {
             visits_until_forced(&mut gate).0 + 1,
             GIT_SWEEP_FULL_GATHER_MIN_VISITS * 2
         );
-        // Busy: values moved on the forced gather, back to the minimum.
         gate.record(
             "/r",
             &GateOutcome {

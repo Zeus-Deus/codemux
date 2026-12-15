@@ -13,19 +13,6 @@ import { useNewAgentAction } from "./sidebar-action-row";
 
 export { PLATES, type PlateEntry } from "@/lib/plates";
 
-/**
- * The sidebar's "nothing running" state.
- *
- * It borrows the website's language — engraved plates, a mono "Fig." caption,
- * an italic serif line — so an empty sidebar reads as a quiet page of the same
- * book rather than a missing list. Each plate is paired with a real line from
- * the era (or older) that happens to describe the product. One pairing is
- * drawn at random every time the sidebar empties out, never the same one
- * twice in a row.
- */
-
-/** A uniformly random index in `[0, count)` other than `last`. `rand` is a
- *  number in `[0, 1)`; injected so the no-repeat rule is testable. */
 export function pickPlateIndex(last: number, count: number, rand: number): number {
   if (count <= 1) return 0;
   const hasLast = Number.isInteger(last) && last >= 0 && last < count;
@@ -33,18 +20,9 @@ export function pickPlateIndex(last: number, count: number, rand: number): numbe
   return hasLast && pick >= last ? pick + 1 : pick;
 }
 
-/**
- * An engraving drawn as a mask over a theme colour, so one asset prints light
- * ink on dark themes and dark ink on light ones (the site gets the same look
- * with an invert + blend, which can't follow custom app themes). The plate
- * prints in once, then drifts and catches a slow pass of light.
- */
 function Plate({ src }: { src: string }) {
   const layers = `url(${src}), radial-gradient(closest-side, #000 38%, transparent)`;
   return (
-    // Fluid up to 200px: the sidebar can be dragged down to 180px, where a
-    // fixed-size plate would spill out of the content area and scroll it
-    // sideways. overflow-hidden keeps the drift's scale inside the box.
     <div
       aria-hidden
       className="cm-plate relative aspect-square w-full max-w-[200px] shrink-0 overflow-hidden opacity-65"
@@ -98,7 +76,6 @@ export function SidebarEmptyState({ filterName }: { filterName: string | null })
   }, [index]);
 
   const plate = PLATES[index];
-  // A plugin may replace the plate illustration; the first one wins.
   const pluginPlate = useContributions(SIDEBAR_EMPTY_STATE_AREA)[0];
 
   return (
@@ -119,8 +96,6 @@ export function SidebarEmptyState({ filterName }: { filterName: string | null })
       <figure className="flex flex-col items-center gap-2">
         <blockquote
           style={{ fontFamily: "'Instrument Serif', Georgia, serif" }}
-          // Display size for the serif quote, above the UI type scale on
-          // purpose, but in rem so it still follows the interface size.
           className="max-w-[15.5rem] text-[1.4375rem] italic leading-[1.1] text-foreground"
         >
           {`“${plate.quote}”`}
@@ -134,9 +109,6 @@ export function SidebarEmptyState({ filterName }: { filterName: string | null })
           Nothing running in <span className="font-medium text-foreground">{filterName}</span>
         </span>
       )}
-      {/* The one way forward from an empty sidebar. Hovering it wakes the
-          plate (see `.cm-plate` in globals.css). In a narrow sidebar the
-          label wraps rather than the button overflowing. */}
       <Button
         type="button"
         variant="outline"

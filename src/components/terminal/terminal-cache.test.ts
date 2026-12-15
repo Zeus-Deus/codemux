@@ -1,16 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Terminal } from "@xterm/xterm";
 
-// ── Mocks ──
-//
-// The cache calls a handful of Tauri commands during cold-start
-// initialization (uncacheTerminalScrollback, getTerminalScrollback,
-// attachPtyOutput, writeToPty). Under jsdom there is no Tauri runtime, so
-// each is stubbed to a resolved promise. We do not assert on their argument
-// shapes here — that's covered by the Rust integration tests. This test's
-// job is the cache-identity invariant: same sessionId → same Terminal
-// instance across mount/unmount cycles.
-
 // Stub out the entire commands module — pulling in actual breaks because
 // @tauri-apps/api/core's Channel constructor reads window.__TAURI_INTERNALS__,
 // which jsdom doesn't have. The factory body runs hoisted, so MockChannel
@@ -67,9 +57,6 @@ vi.mock("@/stores/app-store", () => ({
   useAppStore: {
     getState: () => ({ appState: null }),
   },
-  // Imperative session→workspace lookup used by buildScrollbackPayload /
-  // restoreScrollback. With `appState: null` there is no terminal pane
-  // registered anywhere, so the lookup always returns null.
   getSessionWorkspaceId: () => null,
 }));
 
@@ -83,8 +70,6 @@ vi.mock("@/stores/synced-settings-store", () => ({
   },
 }));
 
-// register/unregister can be no-ops; the test does not exercise the
-// app-close serialization path.
 vi.mock("@/hooks/use-scrollback-serializer", () => ({
   registerTerminalForSerialize: () => () => {},
 }));
@@ -124,7 +109,6 @@ import {
 } from "./terminal-cache";
 import * as commands from "@/tauri/commands";
 
-// Re-typed handles to the test-only escape hatches the mock exposes.
 const emitChannelBytes = (commands as unknown as {
   __test_emitChannelBytes: (sid: string, bytes: Uint8Array) => void;
 }).__test_emitChannelBytes;
@@ -145,8 +129,6 @@ const baseOptions = {
 
 describe("terminal-cache", () => {
   beforeEach(() => {
-    // Each test starts from a clean cache and DOM. The cache's parking node
-    // is body-mounted on first use; we wipe the body to drop it.
     document.body.innerHTML = "";
     resetChannels();
   });
@@ -162,7 +144,6 @@ describe("terminal-cache", () => {
     expect(second.entry.terminal).toBe(first.entry.terminal);
     expect(second.entry.wrapperEl).toBe(first.entry.wrapperEl);
 
-    // A different sessionId gets its own instance.
     const other = await getOrCreateTerminal("session-A2", baseOptions);
     expect(other.entry.terminal).not.toBe(first.entry.terminal);
 
@@ -176,20 +157,14 @@ describe("terminal-cache", () => {
     const containerB = document.createElement("div");
     document.body.append(containerA, containerB);
 
-    // Cold start: cache miss creates the terminal and parks the wrapper.
     const { entry } = await getOrCreateTerminal(sid, baseOptions);
 
-    // Simulate mount #1
     attachToContainer(sid, containerA);
     expect(entry.wrapperEl.parentElement).toBe(containerA);
 
-    // Simulate unmount (workspace switch) — wrapper goes to parking node.
     detachFromContainer(sid);
     expect(entry.wrapperEl.parentElement?.id).toBe("codemux-terminal-parking");
 
-    // Simulate remount under a different container (could be a different
-    // workspace returning, or even a different pane in the same layout).
-    // The cached entry still owns the same wrapper.
     attachToContainer(sid, containerB);
     expect(entry.wrapperEl.parentElement).toBe(containerB);
     expect(peekCachedTerminal(sid)).toBe(entry);
@@ -206,7 +181,6 @@ describe("terminal-cache", () => {
     expect(hasCachedTerminal(sid)).toBe(false);
     expect(peekCachedTerminal(sid)).toBeNull();
 
-    // The parking node should be empty after disposal — no leaked wrappers.
     const parking = document.getElementById("codemux-terminal-parking");
     expect(parking?.children.length ?? 0).toBe(0);
   });
@@ -251,8 +225,6 @@ describe("terminal-cache", () => {
     await expect(getOrCreateTerminal(sid, baseOptions)).rejects.toThrow(
       "simulated backend failure",
     );
-    // The next call should be a cold start again (cache rolled back) — if
-    // the entry stuck, we'd see isNew=false here and a stuck broken xterm.
     expect(hasCachedTerminal(sid)).toBe(false);
 
     attachMock.mockResolvedValueOnce(undefined);
@@ -277,12 +249,6 @@ describe("terminal-cache", () => {
     disposeTerminal("theme-B");
   });
 
-  // ── Park-mode behavior ──────────────────────────────────────────────
-  // Park keeps the xterm instance alive but detaches the Rust output channel.
-  // That restores v0.1.29 input latency: hidden terminals do not push bytes
-  // through Tauri IPC or xterm parsing. Reattach replays pending_output from
-  // Rust into the same parser state.
-
   it("detach parks the wrapper and detaches PTY output", async () => {
     const sid = "session-park-detach-output";
     const container = document.createElement("div");
@@ -300,7 +266,6 @@ describe("terminal-cache", () => {
       emitChannelBytes(sid, new TextEncoder().encode("hidden-output")),
     ).toThrow("no channel handler");
 
-    // A second detach is a no-op.
     const parkingNode = document.getElementById("codemux-terminal-parking");
     const childCountBefore = parkingNode?.children.length ?? 0;
     detachFromContainer(sid);
@@ -311,9 +276,6 @@ describe("terminal-cache", () => {
   });
 
   it("kitty query while parked still triggers writeToPty (response to agent)", async () => {
-    // Hidden terminals detach output, but replay on the next attach still
-    // flows through scanKittyProtocol before xterm.write, so agent queries
-    // that arrived while hidden get answered during the catch-up replay.
     const sid = "session-kitty-query";
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -348,7 +310,7 @@ describe("terminal-cache", () => {
 
     const writeSpy = vi.spyOn(entry.terminal, "write");
     const loadAddonSpy = vi.spyOn(Terminal.prototype, "loadAddon");
-    attachToContainer(sid, container); // re-attach without detach
+    attachToContainer(sid, container);
     expect(writeSpy).not.toHaveBeenCalled();
     expect(loadAddonSpy).not.toHaveBeenCalled();
     expect(entry.parked).toBe(false);
@@ -397,8 +359,6 @@ describe("terminal-cache", () => {
     await Promise.resolve();
     emitChannelBytes(sid, new TextEncoder().encode("replayed-output"));
 
-    // The channel callback queues bytes; the async pump drains them via
-    // setTimeout(0) yields. Drain fully before asserting.
     await waitForPumpDrain();
 
     expect(writeSpy).toHaveBeenCalledTimes(1);
@@ -406,15 +366,6 @@ describe("terminal-cache", () => {
     writeSpy.mockRestore();
     disposeTerminal(sid);
   });
-
-  // ── Reattach-replay throttle ────────────────────────────────────────
-  // A long park on a chatty agent leaves up to OUTPUT_BUFFER_BYTE_LIMIT
-  // (256 MiB) of bytes in Rust's pending_output. On reattach Rust fires a
-  // channel send per ~32 KiB chunk — thousands of back-to-back callbacks.
-  // Before throttling, each callback synchronously called terminal.write,
-  // so the renderer parsed every chunk in one main-thread task and froze
-  // for several seconds. The pump now yields between chunks; these tests
-  // cover the queue/drain invariants.
 
   it("rapid burst of channel callbacks is delivered to xterm in order", async () => {
     const sid = "session-replay-burst-order";
@@ -462,9 +413,6 @@ describe("terminal-cache", () => {
     const writeSpy = vi
       .spyOn(entry.terminal, "write")
       .mockImplementation((data: string | Uint8Array) => {
-        // Schedule a macrotask after every xterm.write. If the pump
-        // yields between writes, this callback runs BEFORE the pump
-        // gets to its next chunk — interleaved goes true.
         writeOrder.push("write");
         setTimeout(() => {
           writeOrder.push("interleaved");
@@ -483,9 +431,6 @@ describe("terminal-cache", () => {
 
     expect(writeSpy).toHaveBeenCalledTimes(chunks);
     expect(interleaved).toBe(true);
-    // The "interleaved" macrotask must have been processed at least once
-    // mid-drain, not just after the last write — i.e. an "interleaved"
-    // entry must appear before the final "write" entry in writeOrder.
     const lastWriteIdx = writeOrder.lastIndexOf("write");
     const firstInterleavedIdx = writeOrder.indexOf("interleaved");
     expect(firstInterleavedIdx).toBeGreaterThanOrEqual(0);
@@ -506,8 +451,6 @@ describe("terminal-cache", () => {
       .spyOn(entry.terminal, "write")
       .mockImplementation(() => true);
 
-    // Queue a burst, then dispose immediately. No await between — the pump
-    // hasn't drained anything yet (first iteration has not yielded).
     for (let i = 0; i < 100; i++) {
       emitChannelBytes(sid, new TextEncoder().encode("y"));
     }
@@ -525,14 +468,6 @@ describe("terminal-cache", () => {
     writeSpy.mockRestore();
   });
 
-  // ── Flow control (terminal output backpressure) ──
-  //
-  // A fast producer can queue PTY bytes faster than the throttled pump
-  // drains them. When the queued byte count crosses the HIGH watermark we
-  // ask the backend to pause the PTY read loop; once it drains below LOW we
-  // resume. The 9 MiB chunks below are zero-filled (NUL is a no-op in the
-  // xterm parser) and terminal.write is stubbed, so these exercise the
-  // accounting + pause/resume wiring without parsing tens of MiB.
   const NINE_MIB = 9 * 1024 * 1024;
 
   it("pauses the PTY when the write queue exceeds the high watermark, resumes when it drains", async () => {
@@ -549,9 +484,6 @@ describe("terminal-cache", () => {
       .spyOn(entry.terminal, "write")
       .mockImplementation(() => true);
 
-    // Three 9 MiB chunks emitted synchronously. The pump drains exactly one
-    // chunk synchronously (up to its first `await`), leaving ~18 MiB queued —
-    // past the 16 MiB HIGH watermark — so a pause is requested.
     for (let i = 0; i < 3; i++) {
       emitChannelBytes(sid, new Uint8Array(NINE_MIB));
     }
@@ -593,15 +525,11 @@ describe("terminal-cache", () => {
     }
     expect(entry.flowPaused).toBe(true);
 
-    // Park the pane while still paused — detach must resume the PTY so the
-    // background (daemon-backed) agent isn't left blocked on write.
     detachFromContainer(sid);
 
     expect(resumePtyOutput).toHaveBeenCalledWith(sid);
     expect(entry.flowPaused).toBe(false);
 
-    // Draining the leftover queue must NOT issue a second resume (flowPaused
-    // is already cleared).
     await waitForPumpDrain();
     expect(resumePtyOutput).toHaveBeenCalledTimes(1);
 
@@ -610,10 +538,6 @@ describe("terminal-cache", () => {
   });
 });
 
-// Wait for any pending pumpWrites cycles to complete. The pump uses
-// setTimeout(0) to yield between writes, so we need to flush macrotasks
-// repeatedly until every queued chunk has drained. The pump processes one
-// chunk per macrotask cycle, so chunk-count + slack is a sufficient bound.
 async function waitForPumpDrain(): Promise<void> {
   for (let i = 0; i < 300; i++) {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));

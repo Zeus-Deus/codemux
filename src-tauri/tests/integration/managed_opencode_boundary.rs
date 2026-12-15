@@ -1,4 +1,3 @@
-//! Opt-in readiness of the actual installed native server; never sends a prompt.
 #![cfg(target_os = "linux")]
 
 use async_trait::async_trait;

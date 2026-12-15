@@ -28,29 +28,19 @@ import { listCommands } from "./list-commands.ts";
 import { listModels } from "./list-models.ts";
 import { ping } from "./ping.ts";
 
-/** The live sessions this process is managing, keyed by `threadId`. */
 const sessions = new Map<string, ClaudeSession>();
 
-/** A stop can overtake a blocked control request only after startup. */
 export function hasSession(threadId: string): boolean {
   return sessions.has(threadId);
 }
 
-/** A sidecar launched for a `/btw` side chat hosts exactly one fork. */
 let sideChat: SideChat | null = null;
 
-/** Signature every method handler must satisfy. */
 export type MethodHandler = (params: unknown) => Promise<unknown>;
 
-/** Human-visible error thrown by handlers that want JSON-RPC
- *  -32602 invalid-params semantics. Main.ts surfaces this code. */
 export class InvalidParamsError extends Error {
   override readonly name = "InvalidParamsError";
 }
-
-// ---------------------------------------------------------------------------
-// Param validation helpers
-// ---------------------------------------------------------------------------
 
 function asObject(p: unknown, what: string): Record<string, unknown> {
   if (p === null || p === undefined || typeof p !== "object" || Array.isArray(p)) {
@@ -108,10 +98,6 @@ function getSession(threadId: string): ClaudeSession {
   }
   return s;
 }
-
-// ---------------------------------------------------------------------------
-// Method handlers
-// ---------------------------------------------------------------------------
 
 function makeStartSession(emit: EventEmitter): MethodHandler {
   return async (params) => {
@@ -194,10 +180,6 @@ function makeStartSession(emit: EventEmitter): MethodHandler {
         }),
       );
     }
-    // Stage 3 — MCP tools registered with the SDK as the in-process
-    // `codemux` virtual MCP server. Validation is structural only;
-    // each entry's prefixedName is the agent-facing identifier and
-    // the inputSchema is JSON Schema.
     const rawMcpTools = optArray(p["mcpTools"], "mcpTools");
     if (rawMcpTools && rawMcpTools.length > 0) {
       input.mcpTools = rawMcpTools.map((raw, idx) => {
@@ -218,9 +200,6 @@ function makeStartSession(emit: EventEmitter): MethodHandler {
       });
     }
 
-    // A stdio server on the machine this sidecar runs on: a device's or a
-    // remote task host's own `codemux-remote mcp`. Typed and checked here,
-    // so free-form extras can never add or replace an MCP server.
     const rawHostMcp = p["hostMcpServer"];
     if (rawHostMcp !== undefined && rawHostMcp !== null) {
       const obj = asObject(rawHostMcp, "hostMcpServer");
@@ -248,7 +227,6 @@ function makeStartSession(emit: EventEmitter): MethodHandler {
     return {
       threadId,
       pathToClaudeCodeExecutable,
-      // Older binaries omit this acknowledgement and keep a private helper.
       ...(input.paneId && !input.managed ? { routedSessions: true } : {}),
     };
   };
@@ -265,10 +243,6 @@ const sendTurn: MethodHandler = async (params) => {
   if (readOnly !== undefined) input.readOnly = readOnly;
   const modelOverride = optString(p["modelOverride"], "modelOverride");
   if (modelOverride !== undefined) input.modelOverride = modelOverride;
-  // Stage 6 — image attachments. Bytes arrive base64-encoded so the
-  // JSON-RPC frame stays text-only; we don't decode them here, the
-  // SDK accepts the same shape verbatim as part of its multimodal
-  // user message content array.
   const images = parseImages(p["images"]);
   if (images) input.images = images;
   await session.sendTurn(input);
@@ -565,13 +539,6 @@ const forkSessionMethod: MethodHandler = async (params) => {
   return forkClaudeSession(input);
 };
 
-// ---------------------------------------------------------------------------
-// Public: build the registry
-// ---------------------------------------------------------------------------
-
-/** Construct the full method registry. `emit` is the event emitter
- *  that forwards notifications to stdout — sessions capture it on
- *  creation and use it for their message stream. */
 export function buildMethods(emit: EventEmitter): Record<string, MethodHandler> {
   return {
     ping: (params) => ping((params ?? {}) as Record<string, unknown>),
@@ -600,14 +567,11 @@ export function buildMethods(emit: EventEmitter): Record<string, MethodHandler> 
   };
 }
 
-/** Test-only: drop every live session without going through the RPC
- *  layer. Used between test cases to avoid state leaking. */
 export function _resetSessionsForTests(): void {
   sessions.clear();
   sideChat = null;
 }
 
-/** Test-only: inspect the internal map. */
 export function _peekSessionsForTests(): Map<string, ClaudeSession> {
   return sessions;
 }

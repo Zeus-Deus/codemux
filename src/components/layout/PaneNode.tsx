@@ -40,7 +40,6 @@ const AgentChatPaneHeader = React.lazy(() =>
   })),
 );
 
-// Map known preset names to their icon identifiers
 const PRESET_TITLE_TO_ICON: Record<string, string> = {
   "Claude Code": "claude",
   "Codex": "codex",
@@ -60,8 +59,6 @@ interface Props {
   node: PaneNodeSnapshot;
   activePaneId: string;
   visible: boolean;
-  /** Owning workspace, threaded down the pane tree without rescanning a
-   *  production-sized snapshot at every split node. */
   workspaceId?: string;
   /** True only for the top-level pane of a surface (not split children).
    *  In GUI chrome a sole-root agent_chat pane drops its header — session
@@ -69,8 +66,6 @@ interface Props {
    *  keeps only useful cwd/status context plus pane actions; split children
    *  retain their local title because it identifies the pane. */
   isSurfaceRoot?: boolean;
-  /** The pane zoomed to fill the surface. Its siblings stay mounted (a
-   *  terminal keeps its scrollback, a browser its page) but are hidden. */
   zoomedPaneId?: string;
 }
 
@@ -80,8 +75,6 @@ function normalizeChildSizes(raw: number[], count: number): number[] {
   return sizes.map((v) => v / total);
 }
 
-// ── Resize handle logic (ported from old PaneNode.svelte) ──
-
 function startResize(
   e: React.PointerEvent,
   node: PaneNodeSnapshot & { kind: "split" },
@@ -90,7 +83,6 @@ function startResize(
   e.preventDefault();
   e.stopPropagation();
 
-  // Safety: clear stale class from a prior drag interrupted by unmount
   document.body.classList.remove("pane-resizing");
 
   const container = (e.target as HTMLElement).closest("[data-split-container]");
@@ -123,7 +115,6 @@ function startResize(
     next[index + 1] = second;
     lastSizes = next;
 
-    // Optimistic: update grid CSS directly for instant feedback (skip Tauri IPC)
     const template = next.map((s) => `${Math.max(s, 0.05)}fr`).join(" ");
     const el = container as HTMLElement;
     if (node.direction === "horizontal") {
@@ -136,7 +127,6 @@ function startResize(
   const onUp = () => {
     handle.dataset.dragging = "false";
     document.body.classList.remove("pane-resizing");
-    // Persist final sizes to backend once on release
     if (lastSizes) {
       resizeSplit(node.pane_id, lastSizes).catch(console.error);
     }
@@ -148,14 +138,8 @@ function startResize(
   window.addEventListener("pointerup", onUp);
 }
 
-/** Smallest share either side of a split seam may shrink to. */
 const MIN_SPLIT_FRACTION = 0.05;
 
-/**
- * Keyboard and double-click control for a split seam. Arrows move the seam
- * by a pixel step converted to the split's ratio; Home/End push it to either
- * end; double-click evens out every child of the split.
- */
 function SplitResizeHandle({
   node,
   index,
@@ -165,7 +149,6 @@ function SplitResizeHandle({
 }) {
   const sizes = normalizeChildSizes(node.child_sizes, node.children.length);
   const columns = node.direction === "horizontal";
-  // A seam between columns is a vertical line.
   const orientation = columns ? "vertical" : "horizontal";
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -177,8 +160,6 @@ function SplitResizeHandle({
       "[data-split-container]",
     );
     if (!container) return;
-    // Read the layout from the grid itself, as a drag leaves it: repeated
-    // presses land before the backend echoes the previous step back.
     const template = columns
       ? container.style.gridTemplateColumns
       : container.style.gridTemplateRows;
@@ -239,11 +220,6 @@ function SplitResizeHandle({
         ).catch(console.error)
       }
     >
-      {/* The pane borders already draw the seam at rest; this 3px line is
-          the hover, drag and focus state, centred on the 1px grid gap. The
-          handle is inset 4px at each end; the line overhangs by the same 4px
-          so it runs the full seam and meets the pane borders without a
-          notch. */}
       <span
         aria-hidden
         className={cn(
@@ -258,13 +234,10 @@ function SplitResizeHandle({
   );
 }
 
-// ── Drag-to-swap logic (ported from old PaneNode.svelte) ──
-
 function handleDragStart(
   e: React.PointerEvent,
   sourcePaneId: string,
 ) {
-  // Only primary button, skip action buttons
   if (e.button !== 0) return;
   if ((e.target as HTMLElement).closest("button")) return;
 
@@ -313,7 +286,7 @@ function handleDragStart(
     if (!dragging) {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      if (dx * dx + dy * dy < 64) return; // 8px threshold
+      if (dx * dx + dy * dy < 64) return;
       dragging = true;
       document.body.style.cursor = "grabbing";
     }
@@ -343,13 +316,6 @@ function handleDragStart(
   window.addEventListener("pointercancel", onUp);
 }
 
-// ── Pane header actions ──
-
-/**
- * Split right, split down and close, as bare icons at the right of a pane's
- * header. Always there on the pane that has focus; on the others they
- * appear on hover or keyboard focus.
- */
 function PaneHeaderActions({
   active,
   onSplit,
@@ -391,8 +357,6 @@ function PaneHeaderActions({
   );
 }
 
-// ── Component ──
-
 function PaneNodeImpl({
   node,
   activePaneId,
@@ -401,20 +365,11 @@ function PaneNodeImpl({
   isSurfaceRoot = false,
   zoomedPaneId,
 }: Props) {
-  // #127: hooks hoisted above the split branch so hook order stays stable if a
-  // fiber flips between split↔leaf at the same position (the old code called
-  // these AFTER an early `return` for split nodes — a conditional-hook bug that
-  // would throw on such a swap). For split nodes the pane_statuses selector just
-  // returns undefined — harmless — and it stays a stable primitive slice under
-  // structural sharing.
   const paneStatus: PaneStatus | undefined = useAppStore(
     (s) => s.appState?.pane_statuses[node.pane_id],
   );
   const enableAgentChat = useFeatureFlags((s) => s.enableAgentChat);
 
-  // Terminal pane cwd hint. Hoisted above the split branch with the other
-  // hooks (#127) — non-terminal nodes pass an id no session can match, so
-  // every selector returns null and the hint is skipped.
   const terminalSessionId = node.kind === "terminal" ? node.session_id : "";
   const sessionCwd = useTerminalCwd(terminalSessionId);
   const workspaceCwd = useWorkspaceCwdForSession(terminalSessionId);
@@ -426,7 +381,6 @@ function PaneNodeImpl({
 
   if (node.kind === "split") {
     const sizes = normalizeChildSizes(node.child_sizes, node.children.length);
-    // Under a zoom, only the branch holding the zoomed pane keeps a track.
     const zoomedChild = zoomedPaneId
       ? node.children.findIndex((c) => containsPane(c, zoomedPaneId))
       : -1;
@@ -440,14 +394,8 @@ function PaneNodeImpl({
         : { display: "grid", gridTemplateRows: template, gap: zoomed ? 0 : "1px", height: "100%", width: "100%" };
 
     return (
-      // The 1px grid gap shows this fill between the panes: one hairline
-      // seam per split, like a column divider, instead of a frame per pane.
       <div style={gridStyle} className="bg-line" data-split-container data-split-pane-id={node.pane_id}>
         {node.children.map((child, i) => (
-          // The cell itself is not clipped, so the seam handle can reach past
-          // its edge and its centre, not just its near half, is hit-testable.
-          // The pane is clipped by its own wrapper instead: a terminal sized
-          // wider than its cell would otherwise paint over the neighbour.
           <div key={child.pane_id} className={cn("relative min-w-0 min-h-0", zoomed && i !== zoomedChild && "hidden")}>
             <div data-split-cell-clip className="size-full min-w-0 min-h-0 overflow-hidden">
               <PaneNode
@@ -468,12 +416,6 @@ function PaneNodeImpl({
   }
 
   const isActive = node.pane_id === activePaneId;
-  // In a split, near-identical panes make it easy to type into the wrong
-  // one, so the pane that takes keystrokes carries a frame and a bright
-  // header while the others have a quiet header and no frame (the split's
-  // own hairline seam divides them). A terminal paints its own background,
-  // so the frame, not a fill, is what reaches all the way round it. A sole
-  // pane has nothing to be confused with and stays chrome-free.
   const paneShell = cn(
     "group/pane flex h-full w-full flex-col min-w-0 min-h-0 overflow-hidden border bg-background transition-[border-color] duration-150",
     isSurfaceRoot || !isActive ? "border-transparent" : "border-muted-foreground/40",
@@ -520,18 +462,11 @@ function PaneNodeImpl({
                   className={cn("size-3.5 shrink-0", headerInk)}
                 />
               )}
-              {/* A split pane needs a local identity. A sole-root terminal is
-                  already named by the workspace heading, so repeating
-                  "Terminal" here only recreates a second header. */}
               {showTerminalTitle && (
                 <span className={cn("shrink-0", headerInk, isActive && "font-medium")}>
                   {node.title}
                 </span>
               )}
-              {/* Live working directory, rendered only when it differs from the
-                  workspace root (see `formatCwdHint`). Mono, as path-like
-                  metadata is code-like. The untrimmed path is on the tooltip
-                  since the label elides its head to keep the meaningful tail. */}
               {cwdHint && (
                 <span
                   className="min-w-0 truncate font-mono text-caption text-subtle-foreground"
@@ -568,11 +503,6 @@ function PaneNodeImpl({
   }
 
   if (node.kind === "agent_chat") {
-    // Step 13 — render a placeholder when the master Beta toggle is
-    // off and the persisted layout still references this pane. The
-    // pane node stays in the tree (data preservation) — the user can
-    // re-enable the Beta toggle and the pane remounts with its
-    // session intact.
     if (!enableAgentChat) {
       return (
         <div
@@ -584,11 +514,6 @@ function PaneNodeImpl({
         </div>
       );
     }
-    // GUI chrome (Agent Chat Beta on) collapses a sole-root chat pane's
-    // header into the title-bar tab: history + close move up there, so
-    // rendering the per-pane header would double the chrome. Split panes
-    // (isSurfaceRoot false) always keep their header for per-pane
-    // split/close/drag.
     const hideChatHeader = enableAgentChat && isSurfaceRoot;
     return (
       <div
@@ -663,10 +588,5 @@ function PaneNodeImpl({
   return null;
 }
 
-// #127: React.memo pays off because setAppState now performs structural sharing
-// — unchanged pane subtrees keep a stable `node` ref across the backend's
-// ~60Hz snapshot re-emits, so the default shallow prop compare skips
-// reconciliation. The recursive `<PaneNode>` in the split branch references
-// this memoized const (not `PaneNodeImpl`), so nested panes memoize too.
 export const PaneNode = React.memo(PaneNodeImpl);
 PaneNode.displayName = "PaneNode";

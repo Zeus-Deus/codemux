@@ -18,31 +18,21 @@ use serde_json::{json, Value};
 
 use super::types::ProviderKind;
 
-/// One update from a running side chat, forwarded to the renderer.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SideChatUpdate {
-    /// Streaming answer text for the current turn.
     Delta { text: String },
-    /// The current turn finished. `text` is the provider's final answer
-    /// when it reported one (used if no deltas arrived).
     TurnCompleted { text: Option<String> },
-    /// The current turn (or the whole fork) failed.
     Failed { message: String },
-    /// The fork's process is gone; no further turns are possible.
     Closed,
 }
 
-/// What `agent_chat_side_chat_start` reports back: the model and reasoning
-/// effort the fork actually runs with, so the pane can say which model is
-/// answering. `None` means the provider's own default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SideChatStarted {
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
-/// A stored model/effort value, or `None` when it is blank.
 pub fn non_blank(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -50,7 +40,6 @@ pub fn non_blank(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Renderer payload for the `agent-chat-side-chat` event.
 #[derive(Debug, Clone, Serialize)]
 pub struct SideChatEventPayload {
     pub side_id: String,
@@ -60,16 +49,12 @@ pub struct SideChatEventPayload {
 
 pub const SIDE_CHAT_EVENT: &str = "agent-chat-side-chat";
 
-/// Instructions given to the fork so it answers instead of continuing work.
 pub const SIDE_CHAT_INSTRUCTIONS: &str = "You are in a side chat. The user is asking a quick side question about the conversation so far while the main session keeps working. Answer only that question, directly and concisely. This side chat is read-only: do not edit files, run commands that change anything, or continue the main task. The main session may still be running, so the transcript you see can stop mid-task and its work may already be further along: never take over, finish or report on the main task's unfinished steps unless the user asks about them. Use only the read-only tools you have; if one is unavailable, answer from what you can read. Nothing you say here is added to the main conversation.";
 
-/// Whether `provider` can fork its own session natively. Shared by `/btw`
-/// side chats and persistent chat forks.
 pub fn supports_native_fork(provider: ProviderKind) -> bool {
     matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
 }
 
-/// Whether `provider` can fork a side chat. Refusals are user-facing.
 pub fn ensure_side_chat_supported(provider: ProviderKind) -> Result<(), String> {
     if supports_native_fork(provider)
         || (cfg!(target_os = "linux")
@@ -99,8 +84,6 @@ pub fn provider_label(provider: ProviderKind) -> &'static str {
     }
 }
 
-/// The question text that starts or continues a side chat. Empty input is
-/// refused before any process starts.
 pub fn side_chat_question(text: &str) -> Result<String, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -109,12 +92,6 @@ pub fn side_chat_question(text: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-// ── Codex ───────────────────────────────────────────────────────────────
-
-/// Launch overrides for the side app-server. Lifecycle hooks, apps and
-/// plugins are switched off so the fork cannot run user automation or load
-/// plugin-provided MCP servers; subagents and web search are off so it stays
-/// a short read-only answer.
 pub fn codex_side_chat_args() -> Vec<String> {
     let mut args = Vec::new();
     for feature in ["hooks", "apps", "plugins", "multi_agent", "multi_agent_v2"] {
@@ -130,8 +107,6 @@ pub fn codex_side_chat_args() -> Vec<String> {
     args
 }
 
-/// Names of the MCP servers the side app-server would start, from its
-/// `config/read` response.
 pub fn codex_enabled_mcp_servers(config: &Value) -> Vec<String> {
     let Some(servers) = config.get("mcp_servers").and_then(Value::as_object) else {
         return Vec::new();
@@ -145,10 +120,6 @@ pub fn codex_enabled_mcp_servers(config: &Value) -> Vec<String> {
     names
 }
 
-/// The `thread/fork` params every fork shares: the source thread, the fork's
-/// working directory, no turns echoed back, and the named MCP servers left
-/// unstarted in the forking process (a nested override; the dotted-key form
-/// is rejected by Codex 0.162).
 pub fn codex_fork_base_params(thread_id: &str, cwd: &str, mcp_servers: &[String]) -> Value {
     let mut params = json!({
         "threadId": thread_id,
@@ -165,8 +136,6 @@ pub fn codex_fork_base_params(thread_id: &str, cwd: &str, mcp_servers: &[String]
     params
 }
 
-/// `thread/fork` params: an ephemeral (never written to disk) read-only fork
-/// that can never ask for approval, with its MCP servers disabled.
 pub fn codex_fork_params(main_thread_id: &str, cwd: &str, mcp_servers: &[String]) -> Value {
     let mut params = codex_fork_base_params(main_thread_id, cwd, mcp_servers);
     params["ephemeral"] = json!(true);
@@ -176,13 +145,6 @@ pub fn codex_fork_params(main_thread_id: &str, cwd: &str, mcp_servers: &[String]
     params
 }
 
-/// `turn/start` params for one side-chat turn, re-asserting the read-only
-/// sandbox and no-approval policy on every turn. `model` and `effort` are the
-/// main thread's, sent per turn exactly as the main Codex session sends them
-/// (`TurnStartParams.model` / `.effort`), so the side answer is given by the
-/// same model at the same reasoning effort. No collaboration mode is sent:
-/// its developer instructions would replace the side-chat instructions the
-/// fork was started with.
 pub fn codex_turn_params(
     fork_thread_id: &str,
     text: &str,
@@ -204,9 +166,6 @@ pub fn codex_turn_params(
     params
 }
 
-/// The model and effort a Codex fork runs with: the main thread's stored
-/// choice when it has one (sent on every turn), otherwise what `thread/fork`
-/// reported it resolved from the user's Codex config.
 pub fn codex_fork_settings(
     fork_response: &Value,
     model: Option<&str>,
@@ -219,8 +178,6 @@ pub fn codex_fork_settings(
     }
 }
 
-/// The reply to a server-initiated request on the fork. Everything that
-/// would act is declined; Codemux host tools are not served to side chats.
 pub fn codex_side_request_reply(method: &str) -> Result<Value, (i64, String)> {
     match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
@@ -240,8 +197,6 @@ pub fn codex_side_request_reply(method: &str) -> Result<Value, (i64, String)> {
     }
 }
 
-/// Map one fork notification to a side-chat update. Notifications for other
-/// threads (the app-server can multiplex) are ignored.
 pub fn codex_side_update(
     fork_thread_id: &str,
     method: &str,
@@ -272,8 +227,6 @@ pub fn codex_side_update(
                     message: "The side chat turn was interrupted.".into(),
                 }),
                 _ => {
-                    // The final agent messages, used only when no deltas
-                    // streamed (the renderer prefers what it already showed).
                     let text: Vec<&str> = turn
                         .get("items")
                         .and_then(Value::as_array)
@@ -294,9 +247,6 @@ pub fn codex_side_update(
     }
 }
 
-/// Verify the fork Codex actually created is the read-only, ephemeral one we
-/// asked for, and return its thread id. A server that ignored either
-/// override must not run the side question.
 pub fn codex_validate_fork(response: &Value) -> Result<String, String> {
     let id = codex_fork_thread_id(response)?;
     if response.pointer("/thread/ephemeral") != Some(&json!(true)) {
@@ -311,7 +261,6 @@ pub fn codex_validate_fork(response: &Value) -> Result<String, String> {
     Ok(id)
 }
 
-/// The id of the thread a `thread/fork` response created.
 pub fn codex_fork_thread_id(response: &Value) -> Result<String, String> {
     let thread = response
         .get("thread")
@@ -324,14 +273,10 @@ pub fn codex_fork_thread_id(response: &Value) -> Result<String, String> {
         .ok_or_else(|| "Codex returned a fork without an id".to_string())
 }
 
-/// Renderer-minted side-chat ids are UUIDs; anything else is refused so the
-/// id can't smuggle text into event names or logs.
 pub fn is_valid_side_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// A fork RPC error, rephrased where the cause is something the user can act
-/// on. Codex can only fork a thread whose rollout exists (after a turn).
 pub fn codex_fork_error(message: &str) -> String {
     if message.contains("no rollout found") {
         "This chat has nothing to fork yet. Send a message first, then ask your side question."
@@ -341,10 +286,6 @@ pub fn codex_fork_error(message: &str) -> String {
     }
 }
 
-// ── Claude ──────────────────────────────────────────────────────────────
-
-/// `start-side-chat` params for the Claude sidecar. `effort` is the main
-/// thread's stored level; the sidecar applies it like a main session does.
 pub fn claude_side_chat_params(
     side_id: &str,
     cwd: &str,
@@ -371,7 +312,6 @@ pub fn claude_side_chat_params(
     params
 }
 
-/// Map one Claude sidecar notification to a side-chat update.
 pub fn claude_side_update(side_id: &str, method: &str, params: &Value) -> Option<SideChatUpdate> {
     if params.get("sideId").and_then(Value::as_str) != Some(side_id) {
         return None;
@@ -395,7 +335,6 @@ pub fn claude_side_update(side_id: &str, method: &str, params: &Value) -> Option
     }
 }
 
-/// The SDK reports a missing source transcript as a stale resume.
 pub fn claude_side_error(message: &str) -> String {
     if message.contains("No conversation found with session ID") {
         "This chat's Claude session isn't on disk yet. Wait for the first reply, then try again."
@@ -465,7 +404,6 @@ mod tests {
             params["config"]["mcp_servers"]["node \"repl\""],
             json!({"enabled": false})
         );
-        // No dotted keys: Codex 0.162 rejects `mcp_servers."x".enabled`.
         assert!(params["config"]
             .as_object()
             .unwrap()
@@ -514,7 +452,6 @@ mod tests {
         let params = codex_turn_params("fork-1", "q", Some("gpt-5.6-sol"), Some("high"));
         assert_eq!(params["model"], "gpt-5.6-sol");
         assert_eq!(params["effort"], "high");
-        // Blank stored values fall through to Codex's own default.
         let blank = codex_turn_params("fork-1", "q", Some(" "), Some(""));
         assert!(blank.get("model").is_none());
         assert!(blank.get("effort").is_none());

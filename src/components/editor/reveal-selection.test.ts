@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { revealSelection } from "./reveal-selection";
 
-// A line "the needle" starting at document offset 100.
 const line = { from: 100, to: 110 };
 
 describe("revealSelection", () => {
@@ -11,12 +10,10 @@ describe("revealSelection", () => {
   });
 
   it("selects a hit at column 1", () => {
-    // "the" is columns [1, 4)
     expect(revealSelection(line, 1, 4)).toEqual({ anchor: 100, head: 103 });
   });
 
   it("selects a hit that ends the line", () => {
-    // "needle" is columns [5, 11)
     expect(revealSelection(line, 5, 11)).toEqual({ anchor: 104, head: 110 });
   });
 

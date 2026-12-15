@@ -1,18 +1,3 @@
-//! Answers to Claude's `ask_user_async` questions.
-//!
-//! The question card is Codemux's own (see `commands::async_questions`), so
-//! the answer is an ordinary user message: steered into the running turn when
-//! it can be, started as a turn when Claude is idle, and otherwise queued
-//! behind the running turn. A queued answer waits here until it dispatches,
-//! so the card records the turn that actually carries it. Removing it from
-//! the queue fails the answer and the card offers it again.
-//!
-//! Answers stay in the conversation that asked: an answer whose SDK session
-//! is no longer this process's (a resume fallback, a different chat) is
-//! refused rather than delivered elsewhere. Claude subagents cannot be
-//! steered, so a subagent's question is answered in the main conversation,
-//! labelled for the agent to pass on.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,13 +9,8 @@ use crate::agent_provider::{
     QuestionDeliveryError, SendTurnInput, TurnStartResult,
 };
 
-/// Delivered answers remembered for "Check delivery" after an uncertain send.
 const REMEMBERED_ANSWERS: usize = 64;
-/// How often a queued answer rechecks that it is still queued, in case its
-/// dispatch event was missed.
 const QUEUE_RECHECK: Duration = Duration::from_secs(5);
-/// Consecutive rechecks that must miss a queued answer before it is
-/// reported lost.
 const MISSING_RECHECKS: u32 = 3;
 
 const SUBAGENT_PREFIX: &str = "Answer to a question one of your subagents asked with ask_user_async. Pass it on if that subagent still needs it.\n\n";
@@ -39,8 +19,6 @@ const AWAITING_APPROVAL: &str = "Claude is waiting on an approval. Answer it fir
 const REMOVED_FROM_QUEUE: &str = "The answer was removed from the queue before Claude read it.";
 
 impl ClaudeSessionState {
-    /// Whether `target` names this process's conversation. Until the first
-    /// SDK message, only the resumed id is known.
     fn owns_conversation(&self, target: &str) -> bool {
         self.sdk_session_id.as_deref() == Some(target)
             || self.resumed_session.as_deref() == Some(target)
@@ -76,8 +54,6 @@ impl ClaudeSession {
             if !state.owns_conversation(&input.question.target) {
                 return Err(Rejected(OTHER_CONVERSATION.into()));
             }
-            // An SDK-initiated callback blocks the prompt stream with no turn
-            // to steer; queuing behind it would look delivered but wait on it.
             if state.active_turn.is_none() && !state.pending_approvals.is_empty() {
                 return Err(Rejected(AWAITING_APPROVAL.into()));
             }
@@ -86,7 +62,6 @@ impl ClaudeSession {
             Some(_) => format!("{SUBAGENT_PREFIX}{answer}"),
             None => answer,
         };
-        // Subscribed before sending, so a queued answer cannot dispatch unseen.
         let mut events = self.event_tx.subscribe();
         let send = SendTurnInput {
             thread_id: self.thread_id.clone(),
@@ -108,7 +83,6 @@ impl ClaudeSession {
             }
             Ok(TurnStartResult { turn_id, .. }) => QuestionDelivery::NewTurn { turn_id },
             Err(ProviderError::ValidationError { message }) => return Err(Rejected(message)),
-            // Transport failures may have reached the CLI.
             Err(error) => return Err(Unknown(error.to_string())),
         };
         self.state
@@ -118,8 +92,6 @@ impl ClaudeSession {
         Ok(delivery)
     }
 
-    /// Correlate an uncertain submission. Only this process's deliveries
-    /// are known; after a restart the honest answer is "not found".
     pub async fn find_question_answer(&self, submission_id: &str) -> Option<QuestionDelivery> {
         self.state.lock().await.remembered_answer(submission_id)
     }
@@ -130,9 +102,6 @@ impl ClaudeSession {
         queued_id: &str,
     ) -> Result<QuestionDelivery, QuestionDeliveryError> {
         use QuestionDeliveryError::Unknown;
-        // Rechecks in a row that found the item neither queued nor
-        // dispatching. A steered queue item is briefly in neither state
-        // while its steer RPC is in flight, so one miss is not proof.
         let mut missing = 0;
         loop {
             let event = match tokio::time::timeout(QUEUE_RECHECK, events.recv()).await {
@@ -151,8 +120,6 @@ impl ClaudeSession {
                         continue;
                     }
                     drop(state);
-                    // Gone from the queue: its outcome is either still in the
-                    // channel, still on its way, or was missed.
                     if let Some(outcome) = drain_outcome(events, queued_id) {
                         return outcome;
                     }

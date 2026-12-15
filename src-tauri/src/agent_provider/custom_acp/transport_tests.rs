@@ -1,4 +1,3 @@
-//! Scheduling-only gates on actual child routing and actual prompt settlement.
 use super::*;
 use futures_util::StreamExt;
 #[derive(Default)]
@@ -31,7 +30,6 @@ async fn exiting_prompt(reader_first: bool) {
     let thread = ThreadId(format!("transport-{reader_first}"));
     provider.start_session(serde_json::from_value(json!({"thread_id":thread.0,"cwd":dir.path(),"additional_directories":[],"extra":{"acp_agent_id":"transport"}})).unwrap()).await.unwrap();
     let session = provider.session(&thread).await.unwrap();
-    // Only scheduling changes: neither hook changes protocol bytes or outcomes.
     let reader = if reader_first { Some(session.child.reader_gate.lock().await) } else { None };
     let worker = if !reader_first { Some(session.prompt_settled_gate.lock().await) } else { None };
     let mut events = provider.event_stream();
@@ -39,12 +37,8 @@ async fn exiting_prompt(reader_first: bool) {
     let exited = tokio::time::timeout(Duration::from_secs(2), async {
         while session.child.is_alive() { tokio::time::sleep(Duration::from_millis(5)).await; }
     }).await;
-    // Give the actual pump at least two health ticks while routing/worker is held.
     tokio::time::sleep(Duration::from_millis(150)).await;
     let prematurely_ended = session.ended.load(Ordering::SeqCst);
-    // The retained health sender closes beside the incoming keepalive after
-    // pending requests settle. This proves real stream closure in the second
-    // schedule while its actual prompt worker still cannot send the barrier.
     let streams_closed = session.child.transport_failures().has_changed().is_err();
     drop(reader);
     drop(worker);
@@ -113,7 +107,6 @@ async fn all_provider_custom_acp_new_load_resume_inject_and_discovery_stays_unpr
         provider.start_session(start()).await.unwrap();
         provider.stop_session(thread.clone()).await.unwrap();
         provider.start_session(start()).await.unwrap();
-        // Stop twice through the authority path the Stop command uses.
         crate::delegation::authority::NativeAuthority::user_activity_thread(&thread.0, true);
         crate::delegation::authority::NativeAuthority::user_activity_thread(&thread.0, true);
         let mut events = provider.event_stream();
@@ -164,7 +157,6 @@ async fn all_provider_custom_acp_new_load_resume_inject_and_discovery_stays_unpr
                 )
             })
             .collect();
-        // Probe, first chat, reopened chat: Stop reloads nothing.
         assert_eq!(sessions.len(), 3, "{frames:?}");
         assert_eq!(
             sessions[0]["params"]["mcpServers"],
@@ -183,8 +175,6 @@ async fn all_provider_custom_acp_new_load_resume_inject_and_discovery_stays_unpr
             sessions[2]["params"]["mcpServers"][0]["env"],
             "replaced native sessions must receive new credentials"
         );
-        // Each chat process carries its own session's credential for the
-        // shell fallback; the probe carries none.
         let launches: Vec<_> = frames.iter().filter(|f| f.get("launch_argv").is_some()).collect();
         assert_eq!(launches.len(), 3, "{frames:?}");
         assert_eq!(launches[0]["gateway_token"], Value::Null);
@@ -194,9 +184,6 @@ async fn all_provider_custom_acp_new_load_resume_inject_and_discovery_stays_unpr
     }
 }
 
-/// An unsolicited mid-turn catalog notification changes the opaque policy
-/// fingerprint. The gateway ceiling must follow it, or orchestration calls
-/// fail validation until the next turn.
 #[tokio::test]
 async fn all_provider_custom_acp_unsolicited_catalog_update_refreshes_gateway_policy() {
     use crate::agent_control::permissions::Ceiling;
@@ -223,7 +210,6 @@ async fn all_provider_custom_acp_unsolicited_catalog_update_refreshes_gateway_po
     let before = Ceiling::opaque_policy(&*session.binding.lock().await);
     assert_eq!(crate::delegation::authority::NativeAuthority::effective_ceiling(&thread.0).unwrap(), Some(before));
     provider.send_turn(serde_json::from_value(json!({"thread_id":thread.0,"text":"held"})).unwrap()).await.unwrap();
-    // The fixture flips a boolean option mid-turn, unprompted, and holds the turn.
     let canonical = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let binding = session.binding.lock().await.clone();
@@ -237,10 +223,7 @@ async fn all_provider_custom_acp_unsolicited_catalog_update_refreshes_gateway_po
     assert_ne!(canonical, before, "the notification changes the policy fingerprint");
     let effective = crate::delegation::authority::NativeAuthority::effective_ceiling(&thread.0).unwrap().unwrap();
     assert_eq!(effective, canonical, "the gateway ceiling kept the old fingerprint");
-    // The checks orchestration runs: admission takes effective ∩ canonical,
-    // validation requires the canonical record to permit it.
     assert!(canonical.permits(effective.intersection(canonical)));
-    // Callbacks captured now run under the refreshed policy.
     tokio::time::timeout(Duration::from_secs(2), authority.capture().wait_ready()).await.unwrap().unwrap();
     let _ = provider.stop_session(thread).await;
 }

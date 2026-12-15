@@ -1,11 +1,3 @@
-//! Persistence for chats that watch a pull request (`crate::pr_watch`).
-//!
-//! One watch per chat thread. `pr_watch_seen` remembers every check run,
-//! comment, review and conflict the chat was already told about, so a
-//! restart never wakes it twice for the same event. Deliberately no foreign
-//! keys, like the delegated-task journal: the sweep drops a watch whose
-//! session row is gone. A chat reopened from history takes its watch along
-//! ([`move_to_thread`]).
 use super::*;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
@@ -39,7 +31,6 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
         );",
     )
     .map_err(|e| format!("Failed to create PR watch tables: {e}"))?;
-    // Additive: tolerate the column an earlier start already added.
     if let Err(e) = conn.execute(
         "ALTER TABLE pr_watches ADD COLUMN wake_on_green INTEGER NOT NULL DEFAULT 0",
         [],
@@ -51,43 +42,29 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// Why a watch ended when its pull request was merged or closed (`state`
-/// as GitHub reports it).
 pub(crate) fn finished_reason(state: &str) -> String {
     format!("{FINISHED_PREFIX}{}", state.to_ascii_lowercase())
 }
 
 const FINISHED_PREFIX: &str = "Pull request was ";
 
-/// Whether `watch` ended because its pull request was merged or closed, so
-/// it can never wake again.
 fn is_finished(watch: &PrWatchRecord) -> bool {
     watch.status == PR_WATCH_ENDED
         && watch.stop_reason.as_deref().is_some_and(|reason| reason.starts_with(FINISHED_PREFIX))
 }
 
-/// What [`DatabaseStore::start_pr_watch_for_agent`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentWatchStart {
-    /// Watching now: a new watch, or a stopped one continuing where it
-    /// stopped.
     Started(PrWatchRecord),
-    /// Already watching this pull request; nothing was reset.
     AlreadyWatching(PrWatchRecord),
-    /// The fix attempts ran out. Only the user re-arms it.
     Exhausted(PrWatchRecord),
-    /// The chat's watch is on another pull request that can still change.
     OtherPullRequest(PrWatchRecord),
 }
 
-/// `active` sweeps; `exhausted` and `ended` are kept so the UI can say why
-/// watching stopped, until the user re-arms or unwatches.
 pub const PR_WATCH_ACTIVE: &str = "active";
 pub const PR_WATCH_EXHAUSTED: &str = "exhausted";
 pub const PR_WATCH_ENDED: &str = "ended";
 
-/// One chat's watch on one pull request. Serialized as the status the
-/// frontend reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrWatchRecord {
     pub thread_id: String,
@@ -95,22 +72,12 @@ pub struct PrWatchRecord {
     pub pr_number: u32,
     pub pr_url: Option<String>,
     pub status: String,
-    /// Fresh random token on every (re-)arm. A sweep only writes back, and
-    /// only wakes, when the generation it read is still current, so an
-    /// unwatch or re-arm racing a sweep always wins.
     #[serde(skip)]
     pub generation: i64,
-    /// Automatic fix attempts (failing checks or a conflict) allowed before
-    /// watching stops.
     pub max_attempts: u32,
-    /// Fix attempts spent since checks were last all green on a branch that
-    /// merges cleanly.
     pub attempts: u32,
-    /// Comment-only wakes since the head last moved.
     pub comment_streak: u32,
     pub head_sha: Option<String>,
-    /// False until the first sweep recorded the conversation that predates
-    /// the watch, which never wakes the chat.
     #[serde(skip)]
     pub baselined: bool,
     #[serde(skip)]
@@ -120,8 +87,6 @@ pub struct PrWatchRecord {
     pub last_wake_summary: Option<String>,
     pub last_error: Option<String>,
     pub stop_reason: Option<String>,
-    /// Also wake once per head when every check passes and it merges
-    /// cleanly. Set when the chat's agent started the watch.
     pub wake_on_green: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -167,11 +132,6 @@ fn pr_watch(conn: &Connection, thread_id: &str) -> Result<Option<PrWatchRecord>,
     .map_err(|e| format!("Failed to read PR watch: {e}"))
 }
 
-/// A history reopen merges `merged` into `survivor`
-/// (`merge_agent_chat_session_rows`). Unless the survivor watches already,
-/// it takes over the most recently updated of their watches, with the
-/// events it was told about and its generation, so a sweep that read the
-/// watch under its old id writes nothing. The rest go with their chat.
 pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &str) -> Result<(), String> {
     let mut newest: Option<PrWatchRecord> = None;
     if pr_watch(conn, survivor)?.is_none() {
@@ -205,9 +165,6 @@ pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &st
     Ok(())
 }
 
-/// Random, not a counter: unwatch deletes the row, and a counter restarting
-/// at 1 would let a sweep that read the old watch pass the generation check
-/// against the new one.
 fn fresh_generation(existing: Option<&PrWatchRecord>) -> i64 {
     loop {
         let token = uuid::Uuid::new_v4().as_u64_pair().0 as i64;
@@ -217,9 +174,6 @@ fn fresh_generation(existing: Option<&PrWatchRecord>) -> i64 {
     }
 }
 
-/// Write a new or re-armed watch inside `tx`: counters, errors and the stop
-/// reason reset. Events already told about stay seen unless the chat now
-/// watches a different pull request.
 #[allow(clippy::too_many_arguments)]
 fn arm(
     tx: &rusqlite::Transaction<'_>,
@@ -239,8 +193,6 @@ fn arm(
     }
     let generation = fresh_generation(existing);
     let created_at_ms = existing.map_or(now_ms, |w| w.created_at_ms);
-    // A different pull request starts from nothing; the same one keeps
-    // its baseline and head so re-arming does not replay history.
     let (head_sha, baselined) = match existing.filter(|_| same_pr) {
         Some(w) => (w.head_sha.clone(), w.baselined),
         None => (None, false),
@@ -272,9 +224,6 @@ fn arm(
 }
 
 impl DatabaseStore {
-    /// Start watching, or re-arm an existing watch: counters, errors and the
-    /// stop reason reset. Events already told about stay seen unless the
-    /// chat now watches a different pull request.
     pub fn arm_pr_watch(
         &self,
         thread_id: &str,
@@ -295,13 +244,6 @@ impl DatabaseStore {
         Ok(record)
     }
 
-    /// The chat's own agent asks to watch `pr_number`. Unlike
-    /// [`Self::arm_pr_watch`] (the user's re-arm) this never resets spent fix
-    /// attempts or forgets told events: a watch on the same pull request is
-    /// left alone or continued where it stopped, an exhausted one stays
-    /// stopped, and another pull request replaces the watch only once that
-    /// one was merged or closed. Decided and written in one transaction, so a
-    /// sweep or an unwatch cannot slip in between.
     pub fn start_pr_watch_for_agent(
         &self,
         thread_id: &str,
@@ -319,7 +261,6 @@ impl DatabaseStore {
             Some(watch) if watch.status == PR_WATCH_EXHAUSTED => AgentWatchStart::Exhausted(watch),
             Some(watch) if watch.pr_number == pr_number && watch.pr_url.as_deref() == Some(pr_url) => {
                 if watch.status == PR_WATCH_ACTIVE {
-                    // The generation stays: a sweep in flight still commits.
                     tx.execute(
                         "UPDATE pr_watches SET wake_on_green = 1 WHERE thread_id = ?1",
                         params![thread_id],
@@ -355,11 +296,6 @@ impl DatabaseStore {
         Ok(outcome)
     }
 
-    /// The chat's own agent stops its active watch. Unlike an unwatch the
-    /// record stays, with its spent attempts and told events, so a later
-    /// [`Self::start_pr_watch_for_agent`] continues instead of starting
-    /// over. The new generation keeps a sweep in flight from committing or
-    /// waking. `None` when the chat had no active watch.
     pub fn end_pr_watch_for_agent(
         &self,
         thread_id: &str,
@@ -404,7 +340,6 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to read PR watch: {e}"))
     }
 
-    /// Remove a watch and its history. Returns whether one existed.
     pub fn delete_pr_watch(&self, thread_id: &str) -> Result<bool, String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn
@@ -432,10 +367,6 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to read PR watch history: {e}"))
     }
 
-    /// Write a sweep's outcome and mark `seen` events told, atomically, but
-    /// only if `record.generation` is still current. `false` means the watch
-    /// was removed or re-armed meanwhile and nothing was written — the
-    /// caller must then not wake the chat either.
     pub fn save_pr_watch_progress(
         &self,
         record: &PrWatchRecord,
@@ -445,8 +376,6 @@ impl DatabaseStore {
         self.write_pr_watch(record, seen, &[], now_ms)
     }
 
-    /// Like [`Self::save_pr_watch_progress`], but forgets `untold` events
-    /// instead: a wake that never reached the chat hands them back.
     pub fn save_pr_watch_progress_unmarking(
         &self,
         record: &PrWatchRecord,
@@ -537,7 +466,6 @@ mod tests {
             .save_pr_watch_progress(&progress, &["comment:1".into()], 20)
             .unwrap());
 
-        // Re-arming the same PR resets counters but keeps history.
         let rearmed = db.arm_pr_watch("t1", "ws", 7, Some("u"), 5, 30).unwrap();
         assert_ne!(rearmed.generation, first.generation);
         assert_eq!(rearmed.attempts, 0);
@@ -548,7 +476,6 @@ mod tests {
         assert!(db.pr_watch_seen_keys("t1").unwrap().contains("comment:1"));
         assert_eq!(db.active_pr_watches().unwrap().len(), 1);
 
-        // A different PR starts over.
         let switched = db.arm_pr_watch("t1", "ws", 8, None, 3, 40).unwrap();
         assert!(!switched.baselined);
         assert_eq!(switched.head_sha, None);
@@ -583,7 +510,6 @@ mod tests {
         assert_eq!(moved.generation, armed.generation);
         assert_eq!(db.pr_watch_seen_keys("new").unwrap(), HashSet::from(["check:a".to_string()]));
         assert_eq!(db.active_pr_watches().unwrap().len(), 1);
-        // A sweep that read the watch under its old id writes nowhere.
         assert!(!db.save_pr_watch_progress(&progress, &["check:b".into()], 30).unwrap());
         assert!(db.pr_watch_seen_keys("old").unwrap().is_empty());
     }
@@ -598,7 +524,6 @@ mod tests {
             .unwrap());
         assert!(db.pr_watch_seen_keys("t1").unwrap().is_empty());
 
-        // A wake that never reached the chat hands its events back.
         let current = db.get_pr_watch("t1").unwrap().unwrap();
         assert!(db
             .save_pr_watch_progress(&current, &["check:a".into(), "comment:b".into()], 31)
@@ -616,8 +541,6 @@ mod tests {
         assert!(db.get_pr_watch("t1").unwrap().is_none());
         assert!(!db.save_pr_watch_progress(&stale, &[], 40).unwrap());
 
-        // Stop, then start again: a sweep that read the first watch still
-        // cannot write to the replacement.
         let replacement = db.arm_pr_watch("t1", "ws", 8, None, 3, 50).unwrap();
         assert_ne!(replacement.generation, stale.generation);
         assert!(!db.save_pr_watch_progress(&stale, &["check:x".into()], 60).unwrap());

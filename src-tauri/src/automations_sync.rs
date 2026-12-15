@@ -1,18 +1,3 @@
-//! Automations sync — pull/push the user's automation registry across
-//! their devices. A near-copy of `hosts_sync.rs`.
-//!
-//! Only the `automations` table syncs; `automation_runs` are per-device
-//! history and stay local.
-//!
-//! Host identity crosses the wire as the host's `server_id`
-//! (`hostServerId`), not the local integer `host_id` — local ids differ
-//! per device. On pull, an unknown `hostServerId` resolves to a null
-//! `host_id` (shown as a removed/unknown host until the host syncs in).
-//!
-//! Failure policy matches `hosts_sync`: a failed push leaves the row
-//! `dirty` and logs once; the next sync retries. `404` from the API is
-//! treated as "endpoint not deployed yet" — a harmless skip.
-
 use std::collections::{HashMap, HashSet};
 
 use crate::sync_guard::{
@@ -26,7 +11,6 @@ use crate::auth::{api_base_url, AuthState};
 use crate::database::automation_triggers::AutomationTrigger;
 use crate::database::{AutomationRecord, DatabaseStore};
 
-/// Wire shape from `GET /api/automations` and `POST /api/automations`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerAutomation {
     pub id: String,
@@ -80,9 +64,6 @@ struct AutomationUpsertBody<'a> {
     retention_limit: i64,
 }
 
-/// Build the two host-identity maps: local `host_id` → `server_id`, and
-/// `server_id` → local `host_id`. Only hosts that have synced (have a
-/// `server_id`) appear.
 fn host_maps(db: &DatabaseStore) -> (HashMap<i64, String>, HashMap<String, i64>) {
     let mut local_to_server = HashMap::new();
     let mut server_to_local = HashMap::new();
@@ -95,14 +76,10 @@ fn host_maps(db: &DatabaseStore) -> (HashMap<i64, String>, HashMap<String, i64>)
     (local_to_server, server_to_local)
 }
 
-// Pulls and writes for known server IDs share this lock. A first POST may
-// wait indefinitely for its receipt, so it runs after the lock is released.
 static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ATTEMPTS: Attempts = std::sync::LazyLock::new(Default::default);
 
-/// Sync the signed-in user's registry in the background.
 pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
-    // The scheduler retries pending writes on its next tick.
     let Ok(linked_lock) = SYNC_LOCK.try_lock() else {
         return Ok(());
     };
@@ -125,14 +102,6 @@ pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> 
     combine(pull, linked.and(unlinked))
 }
 
-/// Pull server automations into the local DB. Idempotent. A local row
-/// whose `server_id` is missing from the response was deleted on
-/// another device and is tombstoned locally.
-///
-/// `host_filter` scopes the pull to one host's automations (by host
-/// `server_id`): the desktop passes `None` and pulls the whole
-/// registry; a `codemux-remote scheduler` passes its own host id so it
-/// only receives — and therefore only runs — automations routed to it.
 pub async fn pull(
     token: &str,
     db: &DatabaseStore,
@@ -152,12 +121,9 @@ async fn pull_locked(
     if let Some(host) = host_filter {
         path.push_str(&format!("?hostServerId={}", urlencoding::encode(host)));
     }
-    // A first-upload receipt can bind during the GET. Only sweep IDs
-    // already known when the request started.
     let local = request.commit(|| db.list_automations_for_sync())?;
     let resp = request.send(request.request(Method::GET, &path)).await?;
     if !resp.status().is_success() {
-        // 404 = endpoint not deployed yet — harmless skip.
         if resp.status().as_u16() == 404 {
             return Ok(());
         }
@@ -183,13 +149,6 @@ fn apply_pulled(
             .as_ref()
             .and_then(|sid| server_to_local.get(sid).copied());
 
-        // The automation targets a remote host, but that host has not
-        // synced to this device yet, so we can't resolve its local id.
-        // Importing it now would store `host_id = NULL` — which the
-        // desktop scheduler reads as "this machine" and would run a
-        // remote-host automation locally. Skip it; a later sync (once
-        // the host row arrives) imports it correctly. Tombstones still
-        // fall through so a deletion always propagates.
         if a.deleted_at.is_none()
             && a.host_server_id.is_some()
             && host_id.is_none()
@@ -219,8 +178,6 @@ fn apply_pulled(
         )?;
     }
 
-    // Server-side deletion sweep. A row with unpushed changes is left to
-    // its push, which settles a row the server dropped (see `push_update`).
     for row in local {
         if let Some(sid) = &row.server_id {
             if !server_ids.contains(sid) && row.deleted_at.is_none() && !row.dirty {
@@ -251,8 +208,6 @@ fn apply_pulled(
     Ok(())
 }
 
-/// Push dirty local automations. Each row is handled independently so
-/// one failure does not strand the rest.
 pub async fn push(token: &str, db: &DatabaseStore) -> Result<(), String> {
     let linked = SYNC_LOCK.lock().await;
     sync_fixed(token, db, linked, false).await
@@ -290,7 +245,6 @@ async fn push_linked(request: &SyncRequest<'_>, db: &DatabaseStore) -> Result<()
             break;
         }
         record_attempt(&ATTEMPTS, row.id);
-        // Webhook automations stay on this device; the API has no trigger field.
         let result = if row.trigger_type == AutomationTrigger::Webhook {
             request.commit(|| db.mark_automation_pushed(row))?
         } else if row.deleted_at.is_some() {
@@ -403,7 +357,6 @@ async fn push_update(
     if resp.status() == reqwest::StatusCode::NOT_FOUND
         && server_lacks_automation(request, server_id, listed).await
     {
-        // A deleted server row wins once the PATCH snapshot is still current.
         return request.commit(|| db.mark_automation_missing(row))?;
     }
     if !resp.status().is_success() {
@@ -412,11 +365,6 @@ async fn push_update(
     request.commit(|| db.mark_automation_pushed(row))?
 }
 
-/// Whether the account's automation list is readable and has no live row
-/// `server_id`. A server without the automations API answers 404 to
-/// everything, so a 404 alone does not say the row is gone. The list is
-/// fetched once per push pass, into `listed`; if it cannot be read, no row
-/// is taken to be gone.
 async fn server_lacks_automation(
     request: &SyncRequest<'_>,
     server_id: &str,
@@ -458,12 +406,9 @@ async fn push_delete(
     let resp = request
         .send(request.request(Method::DELETE, &format!("/api/automations/{server_id}")))
         .await?;
-    // 404 = already gone server-side — also a success for our purposes.
     if !resp.status().is_success() && resp.status().as_u16() != 404 {
         return Err(format!("API error: {}", resp.status()));
     }
-    // Clear `dirty` so `purge_acknowledged_automation_deletes` removes
-    // the tombstone on the next pass.
     request.commit(|| db.mark_automation_pushed(row))?
 }
 
@@ -524,11 +469,6 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn pull_defers_an_automation_whose_target_host_is_not_synced() {
-        // The automation targets a remote host, but that host has not
-        // synced to this device yet. Importing it would store
-        // `host_id = NULL`, which the desktop scheduler reads as "this
-        // machine" — it would run a remote-host automation on the
-        // wrong machine. Pull must skip it until the host row arrives.
         let mut server = mockito::Server::new_async().await;
         std::env::set_var("CODEMUX_API_URL", server.url());
         let mock = server
@@ -653,7 +593,6 @@ mod tests {
         db.mark_automation_synced(row.id, Some("srv-inflight")).unwrap();
         db.set_automation_enabled(row.id, false).unwrap();
 
-        // The PATCH carrying the pause is in flight when it is deleted.
         let in_flight = db.get_automation(row.id).unwrap();
         db.delete_automation(row.id).unwrap();
         db.mark_automation_pushed(&in_flight).unwrap();
@@ -777,7 +716,6 @@ mod tests {
     async fn pull_keeps_unpushed_edits_pauses_and_deletes() {
         let mut server = mockito::Server::new_async().await;
         std::env::set_var("CODEMUX_API_URL", server.url());
-        // The account still has the old, enabled copy of all three.
         let _list = server
             .mock("GET", "/api/automations")
             .with_status(200)

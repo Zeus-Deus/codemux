@@ -26,7 +26,6 @@ import {
   staleListClass,
 } from "./search-dialog-parts";
 
-/** Matches asked of the backend per query. Hitting it means there may be more. */
 export const CONTENT_SEARCH_LIMIT = 100;
 
 interface GroupedResults {
@@ -38,8 +37,6 @@ export function ContentSearchDialog() {
   const mobile = useMobileLayout();
   const open = useUIStore((s) => s.showContentSearch);
   const setOpen = useUIStore((s) => s.setShowContentSearch);
-  // Subscribe only to cwd (a primitive string). The full-workspace
-  // selector churns its reference on every backend tick.
   const cwd = useActiveWorkspaceCwd() ?? "";
 
   const [query, setQuery] = useState("");
@@ -52,7 +49,6 @@ export function ContentSearchDialog() {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // Bumped per query so a slow response can't overwrite a newer one.
   const requestRef = useRef(0);
 
   // The shell keeps this dialog mounted after its first open so Radix can
@@ -77,10 +73,8 @@ export function ContentSearchDialog() {
     if (open) setTimeout(() => inputRef.current?.focus(), 0);
   }, [open]);
 
-  // Debounced search
   useEffect(() => {
     const request = ++requestRef.current;
-    // Closing keeps the last results so the list fades out intact.
     if (!open) return;
     if (!cwd || !query.trim()) {
       setResults([]);
@@ -112,7 +106,6 @@ export function ContentSearchDialog() {
     };
   }, [open, cwd, query, useRegex, caseSensitive]);
 
-  // Group results by file
   const grouped = useMemo((): GroupedResults[] => {
     const map = new Map<string, SearchResult[]>();
     for (const r of results) {
@@ -130,9 +123,6 @@ export function ContentSearchDialog() {
 
   const openMatch = useCallback(
     async (match: SearchResult) => {
-      // Pull the live workspace at click time via getState so the
-      // dialog doesn't subscribe to the workspace ref (which churns on
-      // every backend tick).
       const appState = useAppStore.getState().appState;
       const ws = appState?.workspaces.find(
         (w) => w.workspace_id === selectActiveWorkspaceId(useAppStore.getState()),
@@ -145,8 +135,6 @@ export function ContentSearchDialog() {
         const tabId = mobile
           ? openMobileSearchResult(ws.workspace_id, fullPath)
           : await openEditorTab(ws.workspace_id, ws.tabs, fullPath);
-        // Land on the hit itself, selected, rather than the top of the file.
-        // Offsets are 0-based UTF-16; editor columns are 1-based.
         useEditorStore
           .getState()
           .requestReveal(tabId, match.line_number, match.match_start + 1, match.match_end + 1);
@@ -160,8 +148,6 @@ export function ContentSearchDialog() {
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || (mobile && e.target !== inputRef.current)) return;
-    // Alt+C / Alt+R mirror the editor-style toggles. `code`, not `key`:
-    // Alt changes the produced character on some layouts.
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (e.code === "KeyC") {
         e.preventDefault();
@@ -186,7 +172,6 @@ export function ContentSearchDialog() {
     }
   };
 
-  // Scroll selected into view
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
@@ -199,10 +184,6 @@ export function ContentSearchDialog() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      {/* Same treatment as its sibling `file-search-dialog.tsx`: crisp
-       *  transform-free positioning, quick keyboard-overlay motion, and no
-       *  inherited `×` (this app's overlays close on Escape or a backdrop
-       *  click). */}
       <DialogContent
         className={cn(
           DIALOG_CRISP_POSITION,
@@ -328,8 +309,6 @@ export function ContentSearchDialog() {
   );
 }
 
-/** A query option button that says whether it is on, to sighted users by
- *  fill and to assistive tech by `aria-pressed`. */
 function SearchToggle({
   label,
   shortcut,

@@ -158,23 +158,15 @@ interface Props {
   onOpenChange: (open: boolean) => void;
 }
 
-/** Resting caps. The palette is a jump list, not a browser: without a query it
- *  shows the handful of things you're most likely to want, and searching opens
- *  it up. Whatever is hidden is reported in the group header count, never
- *  silently dropped. */
 const WORKSPACE_CAP_RESTING = 8;
 const WORKSPACE_CAP_SEARCH = 24;
 const PROJECT_CAP_RESTING = 4;
 const PROJECT_CAP_SEARCH = 8;
 
-/** Kept out of the render so the synced-settings selector below is referentially
- *  stable while the store has no appearance blob yet. */
 const EMPTY_THEME_PAYLOADS: unknown[] = [];
 
 const RECENT_COMMANDS_KEY = "codemux.commandPalette.recentCommands";
 
-/** Whether some word of `text` starts with `needle` ("sett" → "Settings ·
- *  General"), as opposed to the needle merely appearing as a subsequence. */
 function hasWordPrefix(text: string, needle: string): boolean {
   const words = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const prefix = words(needle);
@@ -198,36 +190,18 @@ function writeRecentCommands(ids: string[]) {
   }
 }
 
-// ── Command catalogue ────────────────────────────────────────────────────
-
-/**
- * A palette command. `actionId` does double duty: it resolves the keybind hint
- * AND, when no explicit `run` is given, routes the command through the same
- * `dispatch()` the global keyboard handler uses — so a shortcut and its
- * palette row can never drift apart.
- */
 interface PaletteCommand {
   id: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  /** Hidden search synonyms. */
   keywords?: string;
-  /** Keybind-registry action id, for the hint and the default runner. */
   actionId?: string;
-  /** Overrides `actionId` dispatch when the action has no keybind entry. */
   run?: (ctx: CommandContext) => void;
-  /** Instead of running and closing, refill the palette with this query —
-   *  for commands that are really a door into one of its own modes. */
   query?: string;
-  /** Hidden when there is no active workspace to act on. */
   requiresWorkspace?: boolean;
-  /** Hidden unless this holds for the active workspace's current state. */
   available?: (ctx: CommandContext) => boolean;
-  /** Acts on the active workspace itself; listed under "This workspace". */
   workspaceScoped?: boolean;
-  /** Hidden where recent chats can't be imported (see `useCanImportLocalSessions`). */
   requiresChatImport?: boolean;
-  /** Contributed by a plugin; listed under "Plugins". */
   plugin?: boolean;
 }
 
@@ -237,17 +211,11 @@ interface CommandContext {
   workspace: WorkspaceSnapshot | null;
   activePaneId: string | undefined;
   workspaceStatus: ActivePaneStatus | null;
-  /** The active workspace sits on the Settled or Snoozed shelf. */
   parked: boolean;
   runningAgent: RunningAgent | null;
-  /** Where to land after parking the workspace you are in: the most urgent
-   *  other active workspace, or null to stay put. */
   nextWorkspaceId: string | null;
 }
 
-/** Same guard as the inbox card's Settle and Snooze: live or blocked work is
- *  never swept out of sight, and a pin is a visibility override that parking
- *  would silently defeat. */
 function canPark({ inboxLoaded, workspace, workspaceStatus, parked }: CommandContext): boolean {
   return (
     inboxLoaded &&
@@ -276,11 +244,6 @@ async function openWorkspaceInEditor(workspace: WorkspaceSnapshot) {
   await openInEditor(editor.id, workspace.cwd);
 }
 
-/**
- * Commands about the workspace you are in. Most of them have no shortcut and
- * otherwise live only in the sidebar card's hover controls or right-click
- * menu, which is exactly where you are not looking while supervising an agent.
- */
 const WORKSPACE_COMMANDS: PaletteCommand[] = ([
   {
     id: "stop-agent",
@@ -298,7 +261,6 @@ const WORKSPACE_COMMANDS: PaletteCommand[] = ([
     label: "Open in editor",
     icon: Code,
     keywords: "ide vscode cursor zed code",
-    // A remote workspace's path means nothing to an editor on this machine.
     available: ({ workspace }) => !isRemoteClient() && !workspace?.host_id,
     run: ({ workspace }) => {
       if (workspace) void openWorkspaceInEditor(workspace).catch(console.error);
@@ -313,8 +275,6 @@ const WORKSPACE_COMMANDS: PaletteCommand[] = ([
     run: ({ workspace }) => {
       const branch = workspace?.git_branch;
       if (!branch) return;
-      // copyToClipboard falls back to execCommand where navigator.clipboard is
-      // missing (the remote web client on a plain-HTTP origin).
       void copyToClipboard(branch).then((ok) =>
         ok
           ? toast.success("Copied branch name", { description: branch })
@@ -366,11 +326,9 @@ const DESKTOP_CHROME_COMMANDS = new Set([
   "new-agent",
 ]);
 
-/** Exported so a test can hold the catalogue to the keybind registry. */
 export const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: "open-launcher", label: "Launch an agent…", icon: Bot, actionId: "openLauncher", keywords: "agent chat new start" },
   ...WORKSPACE_COMMANDS,
-  // Workspaces & projects
   { id: "new-agent", label: "New agent", icon: Plus, actionId: "newAgent", keywords: "chat thread start" },
   {
     id: "new-workspace-project",
@@ -420,11 +378,9 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     keywords: "waiting permission attention stuck",
   },
 
-  // Search
   { id: "file-search", label: "Find file by name", icon: Search, actionId: "fileSearch", keywords: "goto open", requiresWorkspace: true },
   { id: "content-search", label: "Search in files", icon: Search, actionId: "contentSearch", keywords: "grep ripgrep find text", requiresWorkspace: true },
 
-  // Panes & tabs
   {
     id: "sessions",
     label: "Switch or close a session",
@@ -491,7 +447,6 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     },
   },
 
-  // View
   { id: "toggle-sidebar", label: "Toggle sidebar", icon: PanelLeft, actionId: "toggleSidebar" },
   { id: "toggle-sidebar-view", label: "Switch sidebar view", icon: ListTree, actionId: "toggleSidebarView", keywords: "activity projects inbox group" },
   { id: "toggle-right-panel", label: "Toggle right panel", icon: Columns2, actionId: "toggleRightPanel", requiresWorkspace: true },
@@ -554,20 +509,14 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     id: "reload-interface",
     label: "Reload interface",
     icon: RefreshCw,
-    // Only for the shortcut hint: the frontend never dispatches this native
-    // action, so the row runs the reload itself.
     actionId: "reloadInterface",
     keywords: "refresh recover blank frozen stuck unresponsive ui",
-    // A web remote client has no desktop webview of its own, and must never
-    // reload the desktop's; its browser tab is the interface there.
     run: () => {
       if (isRemoteClient()) window.location.reload();
       else void reloadInterface().catch(reportFailure("Couldn't reload the interface"));
     },
   },
 ];
-
-// ── Rows ─────────────────────────────────────────────────────────────────
 
 interface WorkspaceRow {
   kind: "workspace";
@@ -606,9 +555,6 @@ interface ThemeRow {
   theme: ThemeDefinition;
 }
 
-/** The two studio doors at the foot of the theme list. They are not themes —
- *  nothing previews when they are highlighted — so they carry their own row
- *  shape rather than a nullable field on {@link ThemeRow}. */
 interface ThemeStudioRow {
   kind: "theme-studio";
   key: string;
@@ -618,9 +564,6 @@ interface ThemeStudioRow {
 }
 
 export function CommandPalette({ open, onOpenChange }: Props) {
-  // The content stays mounted while it animates out, and reopening during
-  // that exit reuses it. A fresh body per open keeps the last query from
-  // coming back.
   const [openCount, setOpenCount] = useState(0);
   const [prevOpen, setPrevOpen] = useState(open);
   if (open !== prevOpen) {
@@ -633,13 +576,9 @@ export function CommandPalette({ open, onOpenChange }: Props) {
       onOpenChange={onOpenChange}
       title="Command palette"
       description="Search workspaces, conversations, projects, and commands."
-      // Summoned from the keyboard many times a day, so it fades in at once
-      // rather than dropping in.
       motion="quick"
       className="mobile-search-dialog top-24 w-full gap-0 rounded-xl! p-0 sm:max-w-[640px]"
     >
-      {/* Radix unmounts dialog content while closed, so the body's stores,
-          clock, and avatar loads cost nothing until the palette opens. */}
       <PaletteBody key={openCount} onOpenChange={onOpenChange} />
     </CommandDialog>
   );
@@ -650,9 +589,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   const home = useMobileNavigationStore((s) => s.home);
   const draft = useChatDraftStore((s) => s.activeDraftId);
   const showWorkspaceCommands = !mobile || (!home && !draft);
-  // Surfaces that mean "change the theme" hand the palette its own entry
-  // query rather than reimplementing the list. Read-and-cleared on mount, so
-  // the next plain ⌘K opens empty.
   const [rawQuery, setRawQuery] = useState(
     () => useUIStore.getState().takeCommandPaletteQuery() ?? "",
   );
@@ -661,33 +597,17 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   // ranking and keyboard shortcuts, but leave the editable field clean.
   const prefix = mobile && query.mode === "commands" ? COMMAND_MODE_PREFIX
     : mobile && query.mode === "prs" ? PR_MODE_PREFIX : "";
-  // Shares its key with the sidebar badge's fetch, so `pr ` is answered
-  // from rows that are already loaded rather than a fresh round trip.
   const prOverview = usePrOverview(query.mode === "prs");
   const prOverviewRows = prOverview.rows;
   const listRef = useRef<HTMLDivElement>(null);
   const edges = useScrollEdges(listRef);
-  // A seeded `theme` query is a deep link from Settings ▸ Appearance, not
-  // an ordinary palette search. Remember that distinction after the store's
-  // one-shot seed has been consumed so only that entry point puts Themes
-  // ahead of otherwise valid workspace/project/conversation matches.
   const openedForThemesRef = useRef(rawQuery === "theme");
   const searchRequestRef = useRef(0);
-  // Results and completion belong to the same request and publish together.
-  // Keying the snapshot also hides old hits during the new query's render,
-  // before its effect has had a chance to cancel the previous request.
   const [conversationResult, setConversationResult] = useState<{
     key: { needle: string; workspaceIdsKey: string; eligible: boolean };
     rows: AgentChatSearchResult[];
   } | null>(null);
 
-  // Narrow subscriptions, not the whole snapshot. The palette mounts on the
-  // switch path (it is one of the ways to switch), and `appState` itself
-  // gets a fresh reference on every snapshot AND delta commit — subscribing
-  // to it re-ran the row build on every backend tick while open. These three
-  // are the only fields it reads; with structural sharing on the snapshot
-  // path and targeted replacement on the delta path they keep their identity
-  // unless their own domain moved.
   const workspacesSlice = useAppStore((s) => s.appState?.workspaces);
   const activeWorkspaceId = useAppStore((s) => selectActiveWorkspaceId(s));
   const paneStatuses = useAppStore((s) => s.appState?.pane_statuses);
@@ -711,9 +631,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   const statusSince = useSidebarDensityStore((s) => s.statusSince);
   const settledAt = useSidebarDensityStore((s) => s.settledAt);
 
-  // The shelves decide ordering and the project counts, so the palette can't
-  // wait for the sidebar to be the thing that hydrates them. `load` is
-  // memoized store-side, so this is a no-op once the inbox has read its blob.
   useEffect(() => {
     void loadInbox();
   }, [loadInbox]);
@@ -736,7 +653,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     (s) => s.surface_id === activeWorkspace.active_surface_id,
   )?.active_pane_id;
 
-  // ── Workspace rows ─────────────────────────────────────────────────────
   const workspaceRows = useMemo<WorkspaceRow[]>(() => {
     const repoOf = new Map<string, { name: string; path: string }>();
     for (const group of projectGroups) {
@@ -748,9 +664,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
       const id = ws.workspace_id;
       const status = paneStatuses ? getWorkspaceStatus(ws.surfaces, paneStatuses) : null;
       const repo = repoOf.get(id);
-      // Prefer the moment this workspace entered its current state, then the
-      // sidebar's settle stamp, then the backend's activity stamp — the same
-      // ladder the inbox card's age label walks.
       const activityAt =
         statusSince[id]?.at ?? settledAt[id] ?? ws.last_active_at ?? undefined;
       return {
@@ -765,13 +678,8 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
       };
     });
     return rows.sort(compareWorkspaceOrder);
-    // `now` is deliberately absent: the coarse clock returns a fresh value on
-    // every render, so depending on it here would re-map and re-sort every
-    // workspace on every keystroke. Nothing above is time-derived — the idle
-    // age is formatted at render time by the row itself.
   }, [workspaces, projectGroups, paneStatuses, statusSince, settledAt, parkedIds]);
 
-  // ── Project rows ───────────────────────────────────────────────────────
   const projectRows = useMemo<ProjectRow[]>(
     () =>
       projectGroups.map((group) => ({
@@ -783,10 +691,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     [projectGroups, parkedIds],
   );
 
-  // ── Command rows ───────────────────────────────────────────────────────
   const canImportChats = useCanImportLocalSessions();
-  // Plugin commands: an empty area (no plugin enabled) is the frozen empty
-  // array, so this memo yields [] and the palette is unchanged.
   const pluginContributions = useContributions(PALETTE_AREA);
   const pluginCommands = useMemo<PaletteCommand[]>(
     () =>
@@ -851,8 +756,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     [activeWorkspace, getKeysForAction, pluginCommands, commandContext, canImportChats, mobile, showWorkspaceCommands],
   );
 
-  // Per-viewer convenience: what this person ran lately, offered first in the
-  // resting list. Losing it (private window, cleared storage) costs nothing.
   const [recentCommandIds, setRecentCommandIds] = useState(readRecentCommands);
   const recentRows = useMemo<CommandRow[]>(() => {
     const byId = new Map(commandRows.map((row) => [row.command.id, row]));
@@ -862,7 +765,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     });
   }, [commandRows, recentCommandIds]);
 
-  // ── Theme rows ─────────────────────────────────────────────────────────
   const pluginThemes = usePluginThemes();
   const customThemes = useMemo(
     () => withPluginThemes(parseCustomThemes(customThemePayloads), pluginThemes),
@@ -902,10 +804,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     [openThemeStudio],
   );
 
-  // ── Filter + rank ──────────────────────────────────────────────────────
   const commandsOnly = query.mode === "commands";
-  // `pr ` is its own mode: it ranks pull requests and nothing else, the
-  // same way `>` ranks commands and nothing else.
   const prsOnly = query.mode === "prs";
 
   const matchedPrs = useMemo<PrPaletteRow[]>(
@@ -950,9 +849,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   );
   const matchedCommands = useMemo(
     () =>
-      // A path query is asking "where", and no command has a location — so
-      // outside explicit command mode, path mode drops them rather than
-      // letting a long `a/b/c` subsequence-match some unrelated label.
       prsOnly || (query.pathMode && !commandsOnly)
         ? []
         : rankByQuery(
@@ -964,8 +860,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     [commandRows, query, commandsOnly, prsOnly],
   );
 
-  // Settings pages are search-only: "settings" lists them all, and a query
-  // that names a page or one of its rows ("scrollback") jumps straight there.
   const enableAgentChat = useFeatureFlags((s) => s.enableAgentChat);
   const signedIn = useAuthStore((s) => s.user !== null);
   const settingsRows = useMemo<CommandRow[]>(() => {
@@ -992,18 +886,12 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   const conversationsEligible =
     searching && !commandsOnly && !prsOnly && !query.pathMode;
 
-  // The search only cares about *which* workspaces are open, but `workspaces`
-  // gets a fresh identity on every app-state emit (pane status, streaming, …).
-  // Depending on this key instead keeps background churn from clearing the
-  // results and restarting the debounce under the user's cursor.
   const workspaceIdsKey = useMemo(
     () => workspaces.map((workspace) => workspace.workspace_id).join("\n"),
     [workspaces],
   );
 
   const conversationSearchPending = conversationsEligible && workspaceIdsKey !== "";
-  // Identity belongs to this visit, not just its text: A → B → A must wait
-  // for a fresh A completion rather than reusing A's old hits/empty state.
   const conversationKey = useMemo(
     () => ({ needle: query.needle, workspaceIdsKey, eligible: conversationSearchPending }),
     [query.needle, workspaceIdsKey, conversationSearchPending],
@@ -1042,14 +930,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     };
   }, [conversationSearchPending, conversationKey, query.needle, workspaceIdsKey]);
 
-  // Themes are search-only. The resting palette answers "where was I?", and
-  // six colour rows there would both bury that answer and put a live preview
-  // one arrow key away from someone who only meant to switch workspaces.
-  // A path query is asking "where", and a palette has no location.
   const themesEligible = searching && !commandsOnly && !query.pathMode;
-  // The scheme is part of a theme's name for search purposes: "light" is how
-  // you ask for the one light theme in a list that is otherwise all dark, and
-  // the row says the same word back.
   const matchedThemes = useMemo(
     () =>
       themesEligible
@@ -1064,8 +945,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     [themeStudioRows, query, themesEligible],
   );
 
-  // Publish the shelves only after their first read, rather than painting
-  // an incorrect active order and moving those rows under the user's cursor.
   const inboxSearching = !inboxLoaded && query.mode === "all";
   const shownWorkspaces = inboxLoaded ? matchedWorkspaces.slice(
     0,
@@ -1079,9 +958,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     openedForThemesRef.current &&
     rawQuery === "theme" &&
     matchedThemes.length + matchedThemeStudio.length > 0;
-  // Workspace and plugin commands rank with the core ones but render in their
-  // own "This workspace" and "Plugins" groups, so each header counts only its
-  // own rows.
   const matchedWorkspaceCommands = useMemo(
     () => matchedCommands.filter((row) => row.command.workspaceScoped),
     [matchedCommands],
@@ -1097,8 +973,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     () => matchedCommands.filter((row) => row.command.plugin),
     [matchedCommands],
   );
-  // Only while nothing has been typed: once there is a query, the ranked
-  // groups below already answer it.
   const shownRecent = query.needle === "" && !prsOnly ? recentRows : [];
   const nothingBeforeProjects =
     !themeResultsFirst && shownWorkspaces.length === 0 && shownRecent.length === 0;
@@ -1108,10 +982,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     shownProjects.length === 0 &&
     conversationRows.length === 0 &&
     matchedThemes.length + matchedThemeStudio.length === 0;
-  // Workspaces lead the results, except when the query names a command or a
-  // settings page by a word prefix ("sett" → Settings) and no workspace
-  // matches that way — then the workspace hits are only subsequence noise, and
-  // the command groups move up rather than sinking below them.
   const commandsFirst =
     searching &&
     !commandsOnly &&
@@ -1133,12 +1003,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
       })
     : null;
 
-  // Every keystroke re-ranks the list and cmdk re-selects the first row, but
-  // it only scrolls on arrow navigation. Resetting here keeps ordinary search
-  // results (and the seeded Themes-first ordering) aligned with that row.
-  // cmdk can still scroll a seeded selection while the groups are moving
-  // (Change theme… lands on the current theme), so the next frame brings the
-  // selected row back into view from the top.
   useEffect(() => {
     const list = listRef.current;
     list?.scrollTo({ top: 0 });
@@ -1161,14 +1025,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     matchedCommands.length +
     settingsRows.length;
 
-  // ── Live preview ───────────────────────────────────────────────────────
-  //
-  // The picker's whole argument: the choice is made by looking at the app you
-  // were already working in, so highlighting a row repaints the shell, the
-  // diff tints, the editor and the terminal ANSI at once. `applyTheme` writes
-  // the same runtime variables the applied theme uses — the only difference is
-  // `persist: false`, which keeps the boot shadow pointing at the real choice
-  // so a crash mid-preview still reopens on the applied theme.
   const [selectedValue, setSelectedValue] = useState("");
   const selectionIntentRef = useRef(false);
   const inboxWasLoadedRef = useRef(inboxLoaded);
@@ -1176,9 +1032,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     const shelvesArrived = inboxLoaded && !inboxWasLoadedRef.current;
     inboxWasLoadedRef.current = inboxLoaded;
     if (shelvesArrived && !selectionIntentRef.current) {
-      // cmdk retains its automatic command selection when shelves appear.
-      // Move only that untouched default to the first now-visible result;
-      // never steal a choice made through keyboard navigation or hovering.
       const first = listRef.current?.querySelector<HTMLElement>('[cmdk-item]:not([aria-disabled="true"])');
       if (first?.dataset.value) setSelectedValue(first.dataset.value);
     }
@@ -1190,7 +1043,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
 
   const previewingRef = useRef(false);
   const committedRef = useRef(false);
-  // Read by the unmount cleanup, which must not close over a stale value.
   const appliedThemeRef = useRef(appliedTheme);
   appliedThemeRef.current = appliedTheme;
 
@@ -1204,9 +1056,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     }
   }, [previewTheme, appliedTheme]);
 
-  // Esc, a click outside, or any other close: put back what the user had.
-  // Radix unmounts the body on close, so this is the single revert path — and
-  // it fires whether or not the palette was showing themes at the time.
   useEffect(
     () => () => {
       if (previewingRef.current && !committedRef.current) {
@@ -1216,26 +1065,15 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     [],
   );
 
-  // ── Actions ────────────────────────────────────────────────────────────
   const close = () => onOpenChange(false);
 
   const openWorkspace = (workspaceId: string) => {
     close();
-    // The one activation path:
-    // commits the selection optimistically in this click's own task, clears any
-    // active chat draft so a draft surface can't keep holding the view, and
-    // traces the switch. Both palette entry points — a workspace row and a
-    // project row's top-ranked workspace — land here, so neither can regress to
-    // a raw activate that waits on the snapshot round trip.
     activateWorkspaceInteraction(workspaceId).catch(console.error);
   };
 
   const openProject = (row: ProjectRow) => {
     close();
-    // "Go to this project": scope the sidebar inbox to it, then land on its
-    // top-ranked workspace — whatever is asking for you there, falling back to
-    // the most recently active. The palette's answer to "take me back to what
-    // I was doing over there".
     setProjectFilter(row.group.projectPath);
     const target = workspaceRows.find((r) => r.projectPath === row.group.projectPath);
     if (target) openWorkspace(target.workspace.workspace_id);
@@ -1253,8 +1091,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     setRecentCommandIds(recent);
     writeRecentCommands(recent);
     if (command.query !== undefined) {
-      // A door into the palette's own theme list: behave exactly like the
-      // Settings ▸ Appearance entry, which seeds the same query.
       openedForThemesRef.current = command.query === "theme";
       selectionIntentRef.current = false;
       setRawQuery(command.query);
@@ -1268,16 +1104,12 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     if (command.actionId) dispatch(command.actionId);
   };
 
-  /** Enter on a theme row: keep what is already on screen. The theme is
-   *  already applied as a preview, so this only promotes it — persisting the
-   *  boot shadow and writing the synced `appearance.theme` field. */
   const keepTheme = (theme: ThemeDefinition) => {
     committedRef.current = true;
     applyTheme(theme);
     if (theme.id === OMARCHY_THEME_ID) {
       setThemeSource("omarchy");
     } else {
-      // The full-settings write persists offline too, matching Theme Studio.
       const settings = useSyncedSettingsStore.getState().settings;
       updateSyncedSettings({ ...settings, appearance: { ...settings.appearance, theme: theme.id } }).catch(console.error);
       setThemeSource("manual");
@@ -1381,11 +1213,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
       label="Search workspaces, conversations and commands"
       shouldFilter={false}
       loop
-      // Controlled selection: cmdk only reports the highlighted row through
-      // `onValueChange` when `value` is supplied, and the highlighted row is
-      // what the preview follows. cmdk still drives it — arrow keys, hover,
-      // and re-selecting the top row after a re-rank all come back through
-      // here; the state below is only where the value is parked.
       value={selectedValue}
       onValueChange={setSelectedValue}
       onKeyDownCapture={(event) => {
@@ -1399,7 +1226,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
       }}
       className="flex w-full flex-col overflow-hidden bg-popover text-popover-foreground"
     >
-      {/* Header */}
       <div className="flex h-12.5 flex-none items-center gap-2.5 px-3.5">
         <Search className="size-4 shrink-0 text-subtle-foreground" />
         {!mobile && commandsOnly && <ModeChip>Commands</ModeChip>}
@@ -1424,12 +1250,9 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
         {mobile ? <button type="button" className="mobile-cancel" onClick={close}>Cancel</button> : <Kbd>esc</Kbd>}
       </div>
 
-      {/* Results */}
       <div className="relative">
         <CommandPrimitive.List
           ref={listRef}
-          // Reserve the viewport rather than resizing the dialog/footer for
-          // every debounce, empty state, and asynchronously added section.
           className="thin-scrollbar [scrollbar-gutter:stable] h-104 max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))] scroll-py-9 overflow-x-hidden overflow-y-auto pr-0.5 pb-1.5 pl-1.5"
         >
           {totalShown === 0 && prEmpty && <PrModeEmpty state={prEmpty} needle={query.needle} />}
@@ -1460,11 +1283,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
             />
           )}
 
-          {/* Groups that change place (themes and commands move to the top
-              for some queries) render as keyed siblings of one array, so a
-              reorder moves their items instead of remounting them. A remount
-              lets cmdk reset the selection, so a highlighted command could be
-              swapped for a workspace when the inbox finishes loading. */}
           {[
             themeResultsFirst && hasThemeResults && <Fragment key="themes">{themeResults}</Fragment>,
             commandsFirst && <Fragment key="commands">{commandResults}</Fragment>,
@@ -1551,10 +1369,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
         <ScrollEdgeFade edge="bottom" visible={edges.bottom} />
       </div>
 
-      {/* Footer — while a theme is previewing it explains the preview instead
-          of the palette, because that is the only moment Esc does something
-          other than close. Narrow screens wrap whole hints onto a second
-          row instead of squeezing a label or pushing the count out. */}
       {mobile ? (
         <div role="group" aria-label="Search scope" className="mobile-search-scopes">
           {([
@@ -1604,9 +1418,6 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   );
 }
 
-// ── Row primitives ───────────────────────────────────────────────────────
-
-/** The mode the query prefix switched into, in front of the input. */
 function ModeChip({ children }: { children: React.ReactNode }) {
   return (
     <span className="flex h-5.5 flex-none items-center rounded-sm bg-line-strong px-2 text-label font-medium text-foreground">
@@ -1615,7 +1426,6 @@ function ModeChip({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** A typed query echoed back in an empty state: code-like, so mono. */
 function Needle({ children }: { children: React.ReactNode }) {
   return <span className="font-mono text-label text-foreground">{children}</span>;
 }
@@ -1655,9 +1465,6 @@ function GroupHeader({
   );
 }
 
-/** Shared row chrome: the 32px selectable line every group renders. The
- *  highlighted row takes the soft selection fill and its title the heavier
- *  weight (`pal-title`); the inks stay as they are. */
 function PaletteItem({
   value,
   onSelect,
@@ -1683,12 +1490,8 @@ function PaletteItem({
   );
 }
 
-/** A row's title: semibold while the row is highlighted. */
 const TITLE_CLASS = "truncate group-data-selected/pal-row:font-semibold";
 
-/** The "press enter" key on the highlighted row. Reserves its slot on every
- *  row (invisible, not hidden) so the status column doesn't jump sideways as
- *  the selection moves. */
 function EnterBadge() {
   return (
     <Kbd aria-hidden className="invisible w-3.5 justify-end group-data-selected/pal-row:visible">
@@ -1697,13 +1500,10 @@ function EnterBadge() {
   );
 }
 
-/** A bare row icon in quiet ink. */
 function RowIcon({ icon: Icon }: { icon: React.ComponentType<{ className?: string }> }) {
   return <Icon className="size-3.5 flex-none text-subtle-foreground" />;
 }
 
-/** Project tags need a per-project hook, so each row owns its own component
- *  rather than the parent looping hooks (same pattern as the inbox rail). */
 function RowProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
   return <ProjectTag name={name} color={appearance.customColor} />;
@@ -1717,12 +1517,9 @@ function WorkspaceItem({
 }: {
   row: WorkspaceRow;
   now: number;
-  /** The workspace already on screen, tagged like the applied theme row. */
   current: boolean;
   onSelect: () => void;
 }) {
-  // Formatted here rather than baked into the row so the coarse clock can't
-  // invalidate the whole ranked list on every render.
   const idleFor =
     row.status || row.activityAt === undefined
       ? null
@@ -1863,13 +1660,6 @@ function HighlightedSearchText({ text, query }: { text: string; query: string })
   );
 }
 
-/**
- * A theme row. Everything on it is evidence rather than decoration: the two
- * discs are the theme's own surface and accent, the four squares are the ANSI
- * hues the terminal and code blocks will pick up, and the badge says whether
- * the app comes back light or dark — the one property of a theme you can't
- * read off a 22px disc.
- */
 function ThemeItemRow({
   row,
   applied,
@@ -1933,14 +1723,12 @@ function CommandItemRow({ row, onSelect }: { row: CommandRow; onSelect: () => vo
   );
 }
 
-/** What a pull request's checks are doing, in the status vocabulary. */
 const PR_CHECKS_STATUS = {
   failing: { status: "failed", label: "Checks failing" },
   pending: { status: "working", label: "Checks running" },
   passing: { status: "done", label: "Checks passing" },
 } as const;
 
-/** A pull request in `pr ` mode: number, title, repository, checks. */
 function PrPaletteItem({ row, onSelect }: { row: PrRow; onSelect: () => void }) {
   const checks = row.checks ? PR_CHECKS_STATUS[row.checks as keyof typeof PR_CHECKS_STATUS] : undefined;
   return (
@@ -1971,8 +1759,6 @@ function PrPaletteItem({ row, onSelect }: { row: PrRow; onSelect: () => void }) 
   );
 }
 
-/** The `pr ` empty state: says whether the list is still loading or could
- *  not be fetched, rather than implying the pull request does not exist. */
 function PrModeEmpty({ state, needle }: { state: PrModeEmptyState; needle: string }) {
   const headline =
     state.kind === "loading" ? (

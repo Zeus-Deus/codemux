@@ -15,10 +15,8 @@ fn desktop_rejects_an_unpreserved_layout_before_setup() {
     let layout = root.join("layout.json");
     let original = b"{\"workspaces\":[";
     fs::write(&layout, original).unwrap();
-    // A marker that cannot be replaced leaves the layout as its only copy.
     fs::create_dir(root.join("layout.json.recovery-pending")).unwrap();
 
-    // If startup proceeds unexpectedly, keep browser cleanup in the fixture.
     let fixture_pid = crate::agent_browser::session_pid_path("layout-test").unwrap();
     assert!(fixture_pid.starts_with(&root));
     fs::write(fixture_pid, b"invalid fixture PID").unwrap();

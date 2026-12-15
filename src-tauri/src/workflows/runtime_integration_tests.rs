@@ -1,7 +1,3 @@
-//! Behavioral integration tests: deterministic providers exercise the real
-//! scheduler, live executor, scoped tools, artifacts and durable database.
-//! These providers never create a model session, subprocess or network call.
-
 use super::*;
 use crate::agent_provider::{
     managed::{lookup_session, ManagedCapabilities, ManagedSession},
@@ -255,9 +251,6 @@ impl AgentProvider for ScriptedProvider {
                 .await;
             }
             "coordinator" => {
-                // The previous yield waited only for the repaired child. A
-                // fresh ready observation must grant access to the older
-                // successful sibling as well, within this parent's scope.
                 assert!(!dispatch
                     .dependency_results
                     .iter()

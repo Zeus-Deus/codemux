@@ -57,7 +57,6 @@ class InboxPointerSensor extends PointerSensor {
       eventName: "onPointerDown" as const,
       handler: (event: ReactPointerEvent, options: PointerSensorOptions) => {
         const target = event.target;
-        // React portal events bubble through the card even outside its DOM.
         if (!(target instanceof Node) || !event.currentTarget.contains(target))
           return false;
         if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)
@@ -76,8 +75,6 @@ class InboxPointerSensor extends PointerSensor {
   ];
 }
 
-// Memoize the drag hooks as well as the card. A fresh JSX child would
-// otherwise wake every sortable in the list on each workspace update.
 export const SortableInboxCard = memo(function SortableInboxCard(
   props: ComponentProps<typeof SidebarInboxCard>,
 ) {
@@ -253,8 +250,6 @@ export function InboxDragList(props: Props) {
   const saving = useSidebarInboxStore((state) => state.pendingDrop);
   const systemReducedMotion = useReducedMotion();
   const settingReducedMotion = useSettingsStore(selectReduceMotion);
-  // dnd-kit broadcasts new sensors, strategies and item arrays to every
-  // sortable. Keep the idle contexts stable across selection/status changes.
   const coordinateGetter: KeyboardCoordinateGetter = useEvent(keyboardCoordinates);
   const keyboardOptions = useMemo(
     () => ({ coordinateGetter, scrollBehavior: "auto" as const }),
@@ -311,7 +306,6 @@ export function InboxDragList(props: Props) {
     };
   };
   function cancel() {
-    // Cancel the active sensor too, including its capture-phase click guard.
     document.dispatchEvent(
       new KeyboardEvent("keydown", {
         code: "Escape",
@@ -359,7 +353,6 @@ export function InboxDragList(props: Props) {
       id === ACTIVE
     )
       return;
-    // Realize offscreen cards once, then freeze their measured geometry.
     container.current.classList.add("inbox-dragging");
     const measurements = new Map<string, Measurement>();
     for (const row of container.current.querySelectorAll<HTMLElement>(
@@ -397,8 +390,6 @@ export function InboxDragList(props: Props) {
       filter: props.filter,
       wraps: props.wraps.has(id),
     });
-    // The move that exceeds the activation threshold can also be the last
-    // move before release. Preview it even before the sensor emits a delta.
     if (pointer && lastPointer.current)
       move({ active: event.active, delta: { x: 0, y: 0 } });
   }
@@ -425,8 +416,6 @@ export function InboxDragList(props: Props) {
       point.x >= bounds.left &&
       point.x <= bounds.right &&
       point.y >= Math.max(bounds.top, viewport?.top ?? bounds.top) &&
-      // A wrapping card lands in the shelf below this list. Its entire
-      // sidebar lane stays a valid destination, including that shelf's slot.
       point.y <=
         (props.wraps.has(current.id) && viewport
           ? viewport.bottom
@@ -610,9 +599,6 @@ export function InboxDragList(props: Props) {
     >
       <SidebarDragContext.Provider value={Boolean(drag)}>
         <DragDisabledContext.Provider value={!loaded || saving}>
-          {/* Rows always register their handles and targets. Only a drag
-              needs the sort order: use the same snapshot as its geometry,
-              so a move to Wrapping up doesn't wake every idle handle. */}
           <SortableContext items={drag?.items ?? idleItems} strategy={drag ? strategy : idleStrategy}>
             <div
               ref={container}

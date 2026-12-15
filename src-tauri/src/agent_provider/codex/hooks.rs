@@ -1,5 +1,3 @@
-//! Native hook discovery and the same config writes used by Codex's /hooks UI.
-
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -76,8 +74,6 @@ pub fn update_params(catalogue: &HooksList, update: &HookUpdate) -> Result<Value
             json!({"enabled": enabled})
         }
     };
-    // Upsert the literal key as an object member; keys contain paths/dots.
-    // Never turn it into a dotted config key or replace the whole state table.
     Ok(json!({
         "edits": [{"keyPath": "hooks.state", "value": {key: state}, "mergeStrategy": "upsert"}],
         "reloadUserConfig": true,

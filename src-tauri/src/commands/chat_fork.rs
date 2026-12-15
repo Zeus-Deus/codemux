@@ -39,17 +39,10 @@ use super::side_chat::{codex_initialize, codex_mcp_servers, spawn_claude_sidecar
 
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Where the fork goes and from which point, validated against the source.
-/// Holds the source still (see [`fork_dispatch_guard`]) until it drops, so
-/// the provider's copy and the transcript copy see the same conversation.
 struct ForkPlan {
     _source_guards: (OwnedMutexGuard<()>, OwnedMutexGuard<()>),
     live: Arc<dyn AgentProvider>,
-    /// Whether the provider held a session for the source when planned.
-    /// With dispatch held none can start, so this never goes stale towards
-    /// "no session" (see [`source_busy`]).
     session_live: bool,
-    /// The source's newest user message when the fork was planned.
     user_head: Option<i64>,
     source: AgentChatSessionRecord,
     provider: ProviderKind,
@@ -59,8 +52,6 @@ struct ForkPlan {
     workspace_id: String,
     target_cwd: PathBuf,
     cut: Cut,
-    /// Points the fork's CLI at the source chat's provider account, which
-    /// holds its native session (empty for the CLI's own login).
     env: HashMap<String, String>,
 }
 
@@ -87,8 +78,6 @@ pub struct ForkDestination {
     model: Option<String>,
 }
 
-/// Validate a fork before anything is started. Cheap: database and state
-/// reads plus the provider's turn flag.
 async fn plan_fork<R: Runtime>(
     app: &AppHandle<R>,
     source_thread_id: &str,
@@ -98,8 +87,6 @@ async fn plan_fork<R: Runtime>(
 ) -> Result<ForkPlan, String> {
     let observability: State<'_, ObservabilityStore> = app.state();
     feature_flag_on(&observability)?;
-    // Hold the source still before reading it: no send, restart or handoff
-    // can change it between these checks and the transcript copy.
     let dispatch = fork_dispatch_guard(app, source_thread_id).await;
     super::provider_switch::refuse_while_switching(source_thread_id)?;
     let db: State<'_, DatabaseStore> = app.state();
@@ -162,9 +149,6 @@ async fn plan_fork<R: Runtime>(
     // for the timeline.
     let session_live = live.has_session(&ThreadId(source_thread_id.to_string())).await;
     let timeline = fork_timeline_guard(source_thread_id).await;
-    // Baseline first, then idle: a queued turn the provider starts on its
-    // own after this point either still runs or has moved the head when
-    // `settled_bound` looks again.
     let (_, user_head) = db.agent_chat_fork_heads(source_thread_id);
     let subagents: State<'_, SubagentTracker> = app.state();
     if let Some(busy) = source_busy(&*live, session_live, &db, &subagents, source_thread_id).await? {
@@ -180,7 +164,6 @@ async fn plan_fork<R: Runtime>(
     let crosses_copied_history = before_message_id
         .zip(db.copied_history_boundary(source_thread_id))
         .is_some_and(|(before, boundary)| before <= boundary);
-    // App-owned plan connections cannot be opened by the dedicated native fork process.
     let uses_managed_connection = crate::provider_accounts::on_chatgpt_route(
         provider,
         &env,
@@ -236,25 +219,18 @@ async fn plan_fork<R: Runtime>(
     })
 }
 
-/// What a fork or provider switch has to wait for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Busy {
-    /// A turn running, a compaction, or queued messages still to send.
     Turn,
-    /// The parent turn yielded, but subagents it started still work on
-    /// the conversation.
     Subagents,
 }
 
 impl Busy {
-    /// The refusal, ending in what to do once it's over (`then`).
     pub(crate) fn refusal(self, then: &str) -> String {
         match self {
             Busy::Turn => {
                 format!("Wait for the current turn and any queued messages to finish, then {then}.")
             }
-            // A subagent cancelled without reporting it would hold forever;
-            // closing the chat clears the hold (see `agent_chat_close_pane`).
             Busy::Subagents => format!(
                 "Wait for the chat's subagents to finish, then {then}. \
                  If none are running, close and reopen the chat."
@@ -263,15 +239,6 @@ impl Busy {
     }
 }
 
-/// What the source is busy with, if anything.
-/// A queued turn can finish before its dispatch is acknowledged (and its
-/// user message written), so the queue journal counts too, but only while
-/// the provider holds a session (`session_live`): entries a crash left
-/// behind can't dispatch and must not block forks forever. `turn_active`
-/// and `runtime_status` read session state only, never the outbound lock,
-/// so they are safe under the timeline guard. A provider can end its turn
-/// while work it delegated still runs (Claude yields to wait on a `Task`),
-/// so the subagent tracker counts as well.
 pub(crate) async fn source_busy(
     live: &dyn AgentProvider,
     session_live: bool,
@@ -281,8 +248,6 @@ pub(crate) async fn source_busy(
 ) -> Result<Option<Busy>, String> {
     let id = ThreadId(thread.to_string());
     if live.turn_active(&id).await
-        // A provider can be dispatching a queued turn or rewriting its
-        // native history before turn_active reports an active turn.
         || live.runtime_status(&id).await.is_some_and(|status| status.busy || status.compacting)
         || (session_live && !db.control_unresolved_queued_ids(thread)?.is_empty())
     {
@@ -293,11 +258,6 @@ pub(crate) async fn source_busy(
 
 const FORK: &str = "fork the chat";
 
-/// After the provider forked, confirm the source is still where the plan
-/// saw it and return the transcript bound to copy before. The guards stop
-/// sends and reverts, but a provider starts a queued turn on its own once
-/// the previous one ends; a fork that raced one is refused rather than
-/// pairing the provider's copy with a different transcript.
 async fn settled_bound(
     plan: &ForkPlan,
     db: &DatabaseStore,
@@ -312,14 +272,10 @@ async fn settled_bound(
     }
     Ok(match plan.cut.before() {
         Some(before) => Some(before),
-        // Freeze the latest copy here, so nothing the source writes after
-        // this check can slip into the fork.
         None => head.map(|head| head + 1),
     })
 }
 
-/// Check that a fork would be accepted, without starting it. The renderer
-/// calls this before it creates a worktree for the fork.
 #[tauri::command]
 pub async fn agent_chat_fork_check<R: Runtime>(
     app: AppHandle<R>,
@@ -346,10 +302,6 @@ pub async fn agent_chat_fork_check<R: Runtime>(
     Ok(())
 }
 
-/// Fork `source_thread_id` into a new thread. `before_message_id` is the
-/// source row of the user message that starts the first turn left out
-/// (`None` keeps every turn); `workspace_id` is where the fork runs (`None`
-/// is the source's own workspace and folder).
 #[tauri::command]
 pub async fn agent_chat_fork_thread<R: Runtime>(
     app: AppHandle<R>,
@@ -378,8 +330,6 @@ pub async fn agent_chat_fork_thread<R: Runtime>(
     let thread_id = uuid::Uuid::new_v4().to_string();
     let title = fork_title(plan.source.title.as_deref());
     let cwd = plan.target_cwd.to_string_lossy().into_owned();
-    // Let the source's linked-image copies land first, so the fork copies
-    // them like any other image instead of racing their temp files.
     super::reply_images::settle_thread(&app, &plan.source.thread_id).await;
     let fork_images = chat_images_dir_pub(&thread_id);
     let image_roots = fork_images
@@ -421,13 +371,9 @@ pub async fn agent_chat_fork_thread<R: Runtime>(
             },
         )?
     };
-    // Still holding the source: a revert or delete waiting on it would
-    // remove the images this copies.
     copy_inherited_images(images).await;
-    // Inherited replies still copying their linked images finish in the fork.
     super::reply_images::resume_pending(&app);
     drop(plan);
-    // The fork may have inherited open questions.
     super::async_questions::publish_attention(&app);
     Ok(ChatForkCreated {
         thread_id,
@@ -438,8 +384,6 @@ pub async fn agent_chat_fork_thread<R: Runtime>(
     })
 }
 
-/// Copy the fork's inherited images into its own folder. Best effort: the
-/// fork is already written, and a missing image only shows as broken.
 async fn copy_inherited_images(images: Vec<ForkedImage>) {
     if images.is_empty() {
         return;
@@ -464,7 +408,6 @@ async fn copy_inherited_images(images: Vec<ForkedImage>) {
     }
 }
 
-/// Where a chat was forked from, or `None` for a chat that isn't a fork.
 #[tauri::command]
 pub async fn agent_chat_fork_origin(
     db: State<'_, DatabaseStore>,
@@ -472,8 +415,6 @@ pub async fn agent_chat_fork_origin(
 ) -> Result<Option<ChatForkOrigin>, String> {
     Ok(db.agent_chat_fork_origin(&thread_id))
 }
-
-// ── Claude ──────────────────────────────────────────────────────────────
 
 async fn fork_claude(plan: &ForkPlan) -> Result<String, String> {
     let cut = match &plan.cut {
@@ -505,8 +446,6 @@ pub(super) struct ClaudeRewind {
     pub prompt_ids: HashMap<uuid::Uuid, uuid::Uuid>,
 }
 
-/// Stage a truncated, resumable transcript using the account that owns it.
-/// The caller can still resume the original history until it commits the cut.
 pub(super) async fn rewind_claude<R: Runtime>(
     app: &AppHandle<R>,
     session: &AgentChatSessionRecord,
@@ -542,8 +481,6 @@ pub(super) async fn rewind_claude<R: Runtime>(
     serde_json::from_value(reply).map_err(|error| format!("Invalid Claude rewind result: {error}"))
 }
 
-// ── Codex ───────────────────────────────────────────────────────────────
-
 async fn fork_codex(plan: &ForkPlan) -> Result<String, String> {
     let rollback = match plan.cut {
         Cut::Codex { rollback, .. } => Some(rollback),
@@ -566,8 +503,6 @@ async fn codex_fork_in(
     codex_initialize(child)
         .await
         .map_err(|error| format!("Couldn't fork this chat: {error}"))?;
-    // The fork is only written here; its MCP servers start when the new
-    // chat resumes it.
     let mcp_servers = codex_mcp_servers(child, cwd).await?;
     let fork = child
         .request(
@@ -584,7 +519,6 @@ async fn codex_fork_in(
         })
         .map_err(|error| error.to_string())?;
         if let Err(error) = child.request("thread/rollback", params).await {
-            // Don't leave a full-length fork behind in Codex's thread list.
             let _ = child
                 .request_with_timeout("thread/archive", json!({ "threadId": fork_id }), CLEANUP_TIMEOUT)
                 .await;
@@ -635,15 +569,12 @@ mod tests {
         }
     }
 
-    /// A live Claude chat whose parent turn yielded while a subagent it
-    /// spawned keeps running.
     async fn parent_waiting_on_subagent(thread: &str) -> (
         tauri::App<tauri::test::MockRuntime>,
         Arc<MockAgentProvider>,
         tempfile::TempDir,
     ) {
         let (app, provider, root) = parent_running_subagent(thread).await;
-        // Claude yields to wait on the Task it spawned.
         forward_event(app.handle(), ProviderRuntimeEvent::TurnCompleted {
             thread_id: ThreadId(thread.into()),
             turn_id: TurnId("parent-turn".into()),
@@ -653,8 +584,6 @@ mod tests {
         (app, provider, root)
     }
 
-    /// A live Claude chat with a running subagent and no turn of its own:
-    /// the provider has cleared it, but its end hasn't been forwarded yet.
     async fn parent_running_subagent(thread: &str) -> (
         tauri::App<tauri::test::MockRuntime>,
         Arc<MockAgentProvider>,
@@ -793,15 +722,11 @@ mod tests {
         );
         assert_eq!(stops(&provider), 0, "the source session keeps running");
         finish_subagent(&app, THREAD);
-        // Past the busy check the switch stops the source; no Codex is
-        // registered here, so it fails after that.
         let error = switch().await.unwrap_err();
         assert!(!error.starts_with("provider_switch_refused: "), "{error}");
         assert_eq!(stops(&provider), 1);
     }
 
-    /// Claude clears its turn before its end reaches the app: in between,
-    /// the provider is idle but the subagent already runs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_subagent_blocks_fork_and_switch_before_the_parent_turn_end_arrives() {
         const THREAD: &str = "handoff-parent";
@@ -820,9 +745,6 @@ mod tests {
         assert_eq!(stops(&provider), 0);
     }
 
-    /// A child outlives its parent's turn: the user's follow-up runs and
-    /// ends while it keeps working, so forks and switches still wait for
-    /// it. A Stop releases them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_subagent_still_blocks_fork_and_switch_after_a_follow_up_turn() {
         const THREAD: &str = "follow-up-parent";
@@ -858,8 +780,6 @@ mod tests {
             .unwrap();
     }
 
-    /// The stall watchdog settles the pane of a subagent silent for ten
-    /// minutes, but can't tell it's dead: forks and switches keep waiting.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_quiet_subagent_the_watchdog_settled_still_blocks_fork_and_switch() {
         const THREAD: &str = "quiet-parent";
@@ -880,7 +800,6 @@ mod tests {
         );
         assert!(switched.await.unwrap_err().starts_with("provider_switch_refused: Wait for the chat's subagents"));
         assert_eq!(stops(&provider), 0);
-        // Its late terminal snapshot releases them.
         finish_subagent(&app, THREAD);
         agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None)
             .await

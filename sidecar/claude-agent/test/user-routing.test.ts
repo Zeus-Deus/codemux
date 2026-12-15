@@ -1,6 +1,3 @@
-// Tests for `src/user-routing.ts`: which settings.json entries reach an
-// isolated helper query, and how they combine with the inherited env.
-
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -55,8 +52,6 @@ describe("userRouting", () => {
       API_TIMEOUT_MS: "60000",
       CLAUDE_CODE_USE_BEDROCK: "true",
     });
-    // Only the command name goes to `settings` (argv); no secrets, and no
-    // output style, permissions, plugins, hooks or model.
     expect(routing.settings).toEqual({ apiKeyHelper: "/usr/local/bin/print-key" });
   });
 
@@ -117,7 +112,6 @@ describe("userRouting", () => {
     expect(proxy.settings).toBeUndefined();
     const helper = routedOptions({ CLAUDE_CONFIG_DIR: homeWith({ apiKeyHelper: "key-cmd" }) });
     expect(helper.settings).toEqual({ apiKeyHelper: "key-cmd" });
-    // Bedrock/Vertex credential commands travel without any apiKeyHelper.
     const cloud = routedOptions({
       CLAUDE_CONFIG_DIR: homeWith({
         env: { CLAUDE_CODE_USE_BEDROCK: "1" },

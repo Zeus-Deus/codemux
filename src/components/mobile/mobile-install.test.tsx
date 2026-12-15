@@ -20,7 +20,10 @@ function deferred<T>() {
   return { promise, resolve };
 }
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@/remote/push", () => ({ ...push, defaultCategories: { attention: true, complete: true, failure: true } }));
+vi.mock("@/remote/push", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/remote/push")>()),
+  ...push,
+}));
 
 beforeEach(() => {
   vi.clearAllMocks();

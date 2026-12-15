@@ -19,7 +19,6 @@ export function FileTypeIcon({ filename, className }: FileTypeIconProps) {
   );
 }
 
-/** Whether `filename` resolves to a real language/file icon rather than the generic page. */
 export function hasSpecificFileTypeIcon(filename: string): boolean {
   return getIcon(filename).name !== defaultIcon.name;
 }

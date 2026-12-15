@@ -22,10 +22,8 @@ describe("getDiskSeverity", () => {
   });
 
   it("scales the warning with 5% of the volume, up to 20 GB", () => {
-    // 5% of 300 GB = 15 GB.
     expect(getDiskSeverity(14 * GB, 300 * GB)).toBe("elevated");
     expect(getDiskSeverity(16 * GB, 300 * GB)).toBe("normal");
-    // 5% of 4 TB is ~205 GB; the 20 GB cap keeps that from warning.
     expect(getDiskSeverity(19 * GB, 4 * TB)).toBe("elevated");
     expect(getDiskSeverity(100 * GB, 4 * TB)).toBe("normal");
   });

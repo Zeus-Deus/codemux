@@ -53,12 +53,6 @@ const GUIDES: Partial<Record<string, string>> = {
   opencode: "https://opencode.ai/docs/cli/",
 };
 
-/**
- * Settings → Updates. Codemux and every coding agent, on this computer and
- * on each device, with one button that updates everything through the
- * installer that owns each tool. The app updates last: installing it
- * restarts Codemux.
- */
 export function UpdatesSection() {
   const remote = isRemoteClient();
   const hosts = useHosts();
@@ -127,7 +121,6 @@ export function UpdatesSection() {
         description: restartNotice(useUpdateAll.getState().machines),
       });
     }
-    // Last, because it restarts the app.
     if (appPending) app.advance();
   };
 
@@ -346,7 +339,6 @@ function providerDetail(report: ProviderUpdateReport, item: ItemState | undefine
   const how = report.manager ? ` · ${report.manager}` : "";
   if (item?.phase === "updated") return { text: `${version}${how}`, tone: "done" };
   if (!report.installed_version && report.message) return { text: report.message, tone: "muted" };
-  // Hermes reports its configured channel rather than a version number.
   const latest = report.latest_version && /\d/.test(report.latest_version) ? report.latest_version : null;
   if (report.available) {
     return { text: latest ? `${version} → ${latest}${how}` : `${version} · update available${how}`, tone: "available" };
@@ -444,19 +436,14 @@ function HelperRow({ machine, state }: { machine: MachineKey; state: MachineStat
 interface AppUpdate {
   version: string | null;
   current: string | null;
-  /** A newer release exists. */
   newer: boolean;
-  /** …and Codemux can install it itself (AppImage, Windows installer, or
-   *  the desktop when asked from a paired browser). */
   available: boolean;
   state: string;
   progress: number;
-  /** Move the app's own update one step: download, then restart. */
   advance: () => void;
   canAutoUpdate: boolean;
 }
 
-/** The desktop app's own update, driven by the single update checker. */
 function useAppUpdate(): AppUpdate {
   const state = useUpdateStatusStore((s) => s.state);
   const version = useUpdateStatusStore((s) => s.updateVersion);

@@ -9,13 +9,11 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        // A soft neutral chip; the ink says what matters, not the fill.
         default: "bg-sel text-foreground [a]:hover:text-foreground",
         secondary:
           "bg-sel text-muted-foreground [a]:hover:text-foreground",
         destructive:
           "bg-bad-soft text-bad focus-visible:ring-bad/30",
-        // A neutral chip that must read as a chip on any surface: a 1px ring.
         outline:
           "border-line-strong text-muted-foreground [a]:hover:bg-sel [a]:hover:text-foreground",
         ghost:

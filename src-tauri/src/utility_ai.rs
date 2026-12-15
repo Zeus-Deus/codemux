@@ -27,8 +27,6 @@ struct UtilityInvocation {
     output_file: Option<PathBuf>,
 }
 
-/// Every provider receives the prompt on stdin, so the argv stays small
-/// enough for Windows' ~32k command-line limit regardless of transcript size.
 fn build_invocation(
     selection: &UtilityModelSelection,
     temp_dir: &Path,
@@ -54,8 +52,6 @@ fn build_invocation(
                 "--model".into(),
                 selection.model.clone(),
             ];
-            // Keep provider routing, but not hooks, MCP servers, tools or
-            // instructions from the user's full agent configuration.
             args.extend(codex_provider_overrides(codex_config));
             if let Some(effort) = selection.effort.as_deref().filter(|v| !v.is_empty()) {
                 args.extend([
@@ -111,7 +107,6 @@ fn build_invocation(
             }
             let mut env =
                 crate::agent_provider::claude::auth::settings_routing_env(claude_settings);
-            // Keep provider routing alongside the Codemux entrypoint.
             env.push((
                 "CLAUDE_CODE_ENTRYPOINT".into(),
                 crate::claude_env::claude_entrypoint(temp_dir),
@@ -222,8 +217,6 @@ fn codex_provider_overrides(config: Option<&toml::Value>) -> Vec<String> {
     args
 }
 
-/// Whether a query parameter name reads as a credential (`api-key`, `sig`,
-/// `token`), as opposed to routing such as `api-version`.
 fn names_a_credential(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["key", "token", "secret", "sig", "auth", "password"]
@@ -568,7 +561,6 @@ SessionStart = []
         assert!(inv.args.iter().any(|arg| arg == "--ignore-user-config"));
     }
 
-    /// Dummy credentials and a loopback server; never reads the user's auth.
     #[tokio::test]
     #[ignore = "requires the installed Claude Code CLI"]
     async fn proxy_readiness_live_claude_utility_isolated_routing() {

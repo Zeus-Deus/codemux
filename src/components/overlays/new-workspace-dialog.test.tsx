@@ -12,8 +12,6 @@ import type {
   ProviderChatCapabilities,
 } from "@/tauri/types";
 
-// ── Mock Tauri commands ──
-
 vi.mock("@/tauri/commands", () => ({
   listBranches: vi.fn().mockResolvedValue([]),
   listBranchesDetailed: vi.fn().mockResolvedValue([]),
@@ -87,7 +85,6 @@ vi.mock("@/tauri/commands", () => ({
     url: "https://github.com/u/r/issues/92",
     body: "Implement the backend endpoints.",
   }),
-  // The ProjectPicker groups projects through the shared hosts store.
   hostsList: vi.fn().mockResolvedValue([]),
   // Added when the dialog started seeding `baseBranch` from
   // `useDefaultBranch(projectDir)`. The hook calls `getDefaultBranch`
@@ -95,10 +92,6 @@ vi.mock("@/tauri/commands", () => ({
   // module-level promise rejects with the Tauri `invoke` bridge being
   // undefined under jsdom and crashes every dialog test.
   getDefaultBranch: vi.fn().mockResolvedValue("main"),
-  // The dialog calls this on mount via the Gemini lazy-init hook.
-  // Resolved to an empty array so the store sees a successful response
-  // but the dialog (using GEMINI_MODELS as a paper backstop) is
-  // unaffected for tests that don't exercise the Gemini path.
   listLaunchGeminiModels: vi.fn().mockResolvedValue([]),
   listChatProviderCapabilities: vi.fn().mockResolvedValue({
     models: [],
@@ -190,8 +183,6 @@ function makeCaps(
   };
 }
 
-// ── Helpers ──
-
 interface WsOverrides {
   workspace_id?: string;
   cwd?: string;
@@ -263,11 +254,6 @@ function renderDialog(open: boolean, onOpenChange = vi.fn()) {
   );
 }
 
-// ── Tests ──
-
-// Vitest globals are off, so Testing Library's auto-cleanup never runs.
-// Without this, every earlier test's dialog stays mounted and keeps
-// reacting to shared mocks, which made later tests slow and flaky on CI.
 afterEach(cleanup);
 
 beforeEach(() => {
@@ -305,10 +291,6 @@ beforeEach(() => {
     adopted: false,
     initialTabId: "tab-default",
   });
-  // useDefaultBranch keeps a module-level cache so the same project_root
-  // only fetches once per session. Clear it between tests so a previous
-  // case's resolved value doesn't pre-populate the next dialog and
-  // short-circuit the auto-adoption effect we want to exercise.
   _defaultBranchCache.clear();
   _defaultBranchInFlight.clear();
   useUIStore.setState({
@@ -334,8 +316,6 @@ describe("NewWorkspaceDialog", () => {
     const keycap = within(dialog).getByText("Ctrl+Enter");
     expect(keycap.tagName).toBe("KBD");
     expect(keycap.nextElementSibling).toBe(within(dialog).getByRole("button", { name: "Create" }));
-    // Picking a device here used to only label a local workspace as
-    // remote; threads on a device start from the new-thread composer.
     expect(within(dialog).queryByRole("button", { name: /^Device:/ })).toBeNull();
   });
 
@@ -349,7 +329,6 @@ describe("NewWorkspaceDialog", () => {
       </TooltipProvider>,
     );
 
-    // Local + remote listing right away, then again after the fetch lands.
     await waitFor(() => {
       expect(listBranches).toHaveBeenCalledTimes(4);
     });
@@ -377,8 +356,6 @@ describe("NewWorkspaceDialog", () => {
 });
 
 describe("Provider capability intent", () => {
-  // This legacy suite retains Radix portals between cases, so select the most
-  // recently mounted dialog explicitly while exercising a deferred catalog.
   it("paints a cached model catalog while refreshing it on launch intent", async () => {
     useProviderCapabilities.setState({ claude: makeCaps("claude-cached") });
     useUIStore.setState({
@@ -451,8 +428,6 @@ describe("Submit flow", () => {
         "/path/to/project",
       ]);
     });
-    // The backend titles a worktree workspace with its branch slug; the
-    // prompt replaces that with a readable title, leaving the branch as is.
     await waitFor(() => {
       expect(renameWorkspace).toHaveBeenCalledWith(expect.any(String), "Fix Login Bug");
     });
@@ -462,15 +437,10 @@ describe("Submit flow", () => {
     ));
     expect(applyPreset).toHaveBeenCalledTimes(1);
     expect(activateWorkspace).toHaveBeenCalledWith("ws-new");
-    // No adoption notice for a freshly created workspace.
     expect(toast.info).not.toHaveBeenCalled();
   });
 
   it("applies the typed workspace name to the created workspace", async () => {
-    // Regression: the "Workspace name (optional)" input used to feed
-    // only the optimistic pending row, so the name was silently dropped
-    // the moment the real workspace landed and it kept the
-    // backend-assigned title.
     setAppState("/path/to/project");
     renderDialog(true);
 
@@ -482,7 +452,6 @@ describe("Submit flow", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /Create/i }));
 
     await waitFor(() => {
-      // Trimmed, and applied to whatever workspace the create path made.
       expect(renameWorkspace).toHaveBeenCalledWith(
         "ws-new",
         "Payments rewrite",
@@ -607,8 +576,6 @@ describe("Submit flow", () => {
   });
 
   it("threads a remembered model selection through to the confirmed preset launch", async () => {
-    // A remembered pick for the Claude family — including a reasoning
-    // level, which must survive capability refresh and launch resolution.
     useUIStore.setState({
       lastModelSelections: {
         claude: { model: "claude-sonnet-4-6", reasoning: "high", context: null },
@@ -626,8 +593,6 @@ describe("Submit flow", () => {
     await waitFor(() => {
       expect(createWorktreeWorkspaceResult).toHaveBeenCalled();
     });
-    // Workspace creation starts only the terminal. The confirmed preset
-    // write receives the remembered model pick, even without a prompt.
     const call = (createWorktreeWorkspaceResult as Mock).mock.calls[0];
     expect(call[6]).toBeNull();
     expect(call[8]).toBeNull();
@@ -636,7 +601,6 @@ describe("Submit flow", () => {
       { model: "claude-sonnet-4-6", reasoning: "high", context: null },
       true, "tab-default",
     ));
-    // And the stored preference is not corrupted by the launch.
     expect(useUIStore.getState().lastModelSelections.claude).toEqual({
       model: "claude-sonnet-4-6",
       reasoning: "high",
@@ -669,8 +633,6 @@ describe("Submit flow", () => {
     });
 
     expect(createWorktreeWorkspaceResult).not.toHaveBeenCalled();
-    // The dedup must not be silent — that's what made re-linking an issue
-    // look like "nothing happened" and quietly dropped the typed message.
     expect(toast.success).toHaveBeenCalledWith(
       expect.stringContaining("prompt. It is saved"),
       expect.objectContaining({ action: expect.objectContaining({ label: "Copy prompt" }) }),
@@ -691,11 +653,8 @@ describe("Submit flow", () => {
 
     const dialog = await screen.findByRole("dialog");
     const branchInput = within(dialog).getByPlaceholderText("branch name");
-    // Mirrors what linking an issue does: auto-fill a branch that already
-    // belongs to a workspace.
     fireEvent.change(branchInput, { target: { value: "my-feature" } });
 
-    // Proactive notice + action appear without submitting.
     const openBtn = await within(dialog).findByRole("button", {
       name: /Open it/i,
     });
@@ -713,10 +672,6 @@ describe("Submit flow", () => {
   });
 
   it("tells the user their prompt wasn't sent when the backend adopts an existing workspace", async () => {
-    // The backend's adopt-existing guard: a live workspace already claims
-    // the worktree path, so instead of creating a duplicate it focuses the
-    // existing one and DROPS the typed prompt (injecting into an in-flight
-    // session would be worse). That must not be silent.
     (createWorktreeWorkspaceResult as Mock).mockResolvedValueOnce({
       workspaceId: "ws-existing",
       cwd: "/path/to/wt",
@@ -746,10 +701,6 @@ describe("Submit flow", () => {
   });
 
   it("does not rename an adopted workspace to the typed name", async () => {
-    // An adopted workspace belongs to a session someone is already using.
-    // The typed name is meant for the workspace this dialog CREATES — the
-    // dialog never creates one here, so retitling the adoptee would rename
-    // another workspace out from under its owner.
     (createWorktreeWorkspaceResult as Mock).mockResolvedValueOnce({
       workspaceId: "ws-existing",
       cwd: "/path/to/wt",
@@ -816,7 +767,6 @@ describe("buildPromptWithIssueContext", () => {
     expect(result).toContain("Labels: enhancement, backend");
     expect(result).toContain("Full issue description here.");
     expect(result).toContain("fix the bug");
-    // Context comes before user prompt
     expect(result.indexOf("Issue #92")).toBeLessThan(result.indexOf("fix the bug"));
   });
 
@@ -837,7 +787,6 @@ describe("buildPromptWithIssueContext", () => {
     const longBody = "x".repeat(15000);
     const result = buildPromptWithIssueContext("task", issue, longBody);
     expect(result).toContain("...[truncated]");
-    // The body portion should be at most 10000 chars + marker
     expect(result).not.toContain("x".repeat(10001));
   });
 
@@ -848,13 +797,10 @@ describe("buildPromptWithIssueContext", () => {
   });
 });
 
-// ── Fetch before branch listing tests ──
-
 describe("Fetch before branch listing", () => {
   it("lists local branches without waiting for the network fetch", async () => {
     setAppState("/path/to/project");
     (listBranches as Mock).mockResolvedValue(["main"]);
-    // A fetch that never finishes (slow VPN, offline with a long timeout).
     (gitFetchPrune as Mock).mockReturnValue(new Promise(() => {}));
 
     renderDialog(true);
@@ -908,22 +854,16 @@ describe("Default base branch", () => {
 
     renderDialog(true);
 
-    // Wait for branch data to load
     await waitFor(() => {
       expect(getGitBranchInfo).toHaveBeenCalledWith("/path/to/project");
     });
 
-    // The branch picker button should show "main", not the repo's current branch
     const dialog = await screen.findByRole("dialog");
     const branchPicker = within(dialog).getByText("main");
     expect(branchPicker).toBeInTheDocument();
     expect(within(dialog).queryByText("feature-pr-branch")).not.toBeInTheDocument();
   });
 
-  // Regression: opening the dialog on a repo whose default branch is
-  // `master` (or `develop`, `trunk`…) still showed `main` in the pill and
-  // then errored out on create. The pill must adopt whatever the backend
-  // detection returns.
   it.each(["master", "develop"])("seeds the base-branch pill from getDefaultBranch (%s, not hardcoded main)", async (detected) => {
     setAppState("/path/to/project");
     (getDefaultBranch as Mock).mockResolvedValue(detected);
@@ -937,13 +877,8 @@ describe("Default base branch", () => {
     expect(within(dialog).queryByText("main")).not.toBeInTheDocument();
   });
 
-  // Regression: the detected default must not override an explicit user
-  // pick. If the user clicks the pill and picks `feature-x`, then the
-  // useDefaultBranch fetch resolves later, the picker should NOT clobber
-  // their pick back to the detected default.
   it("does not override the pill once the user has manually picked a branch", async () => {
     setAppState("/path/to/project");
-    // Make getDefaultBranch resolve slowly so we can pick first
     let resolveDefault!: (v: string) => void;
     (getDefaultBranch as Mock).mockReturnValue(
       new Promise<string>((resolve) => {
@@ -951,7 +886,6 @@ describe("Default base branch", () => {
       }),
     );
     (listBranches as Mock).mockResolvedValue(["main", "master", "feature-x"]);
-    // Also seed the detailed list so the BranchPicker popover has options
     const { listBranchesDetailed } = await import("@/tauri/commands");
     (listBranchesDetailed as Mock).mockResolvedValue([
       { name: "main", last_commit_unix: 1, is_local: true, is_remote: true, is_head: true },
@@ -969,29 +903,22 @@ describe("Default base branch", () => {
 
     const dialog = await screen.findByRole("dialog");
 
-    // The dialog focuses the prompt on a 100ms timer, and that focus move
-    // dismisses an open popover. Wait for it so it can't close the picker
-    // between opening it and clicking a row on a slow runner.
     await waitFor(() => {
       expect(
         within(dialog).getByPlaceholderText("What do you want to do?"),
       ).toHaveFocus();
     });
 
-    // Open the pill and pick `feature-x`
     const pillButton = within(dialog).getByText("main").closest("button")!;
     fireEvent.click(pillButton);
     const featureRow = await screen.findByText("feature-x");
     fireEvent.click(featureRow);
 
-    // Confirm the pill switched to feature-x
     await waitFor(() => {
       expect(within(dialog).getByText("feature-x")).toBeInTheDocument();
     });
 
-    // NOW let the detected default resolve. It must NOT clobber the user's pick.
     resolveDefault("master");
-    // Give React a tick to settle any pending effects.
     await new Promise((r) => setTimeout(r, 50));
 
     expect(within(dialog).getByText("feature-x")).toBeInTheDocument();
@@ -999,20 +926,8 @@ describe("Default base branch", () => {
   });
 });
 
-// ── Clipboard image paste ─────────────────────────────────────────
-//
-// The dialog delegates the entire paste flow to a single Rust
-// command (`paste_clipboard_image_to_file`) so the image bytes
-// never cross the JS IPC boundary. These tests verify the wiring:
-// the command returns a path, the path lands as an attachment chip,
-// and a clipboard miss (no image) is silent so plain-text paste
-// still works through the default browser path.
-
 describe("Clipboard image paste", () => {
   function firePaste(textarea: Element) {
-    // The handler ignores clipboardData entirely — the Rust command
-    // does the read. We still need to dispatch a real `paste` event
-    // so React's synthetic event fires; the payload doesn't matter.
     fireEvent.paste(textarea, {
       clipboardData: {
         items: [],
@@ -1024,9 +939,6 @@ describe("Clipboard image paste", () => {
   }
 
   it("stays silent when the OS clipboard has no image", async () => {
-    // The Rust command rejects when the clipboard does not hold an
-    // image. The handler must treat that as "let default paste
-    // behaviour run" — no chip, no error toast, no crash.
     setAppState("/path/to/project");
     (pasteClipboardImageToFile as Mock).mockRejectedValue(
       new Error("clipboard read_image failed"),
@@ -1044,8 +956,6 @@ describe("Clipboard image paste", () => {
       expect(pasteClipboardImageToFile).toHaveBeenCalled();
     });
 
-    // No chip should appear. Probe by the friendly pasted-image label
-    // so the test isn't sensitive to other chip text.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(within(dialog).queryByText("Pasted image")).toBeNull();
   });
@@ -1073,14 +983,10 @@ describe("Clipboard image paste", () => {
       },
       { timeout: 4000 },
     );
-    // Pasted clipboard images carry a `paste-<uuid>` temp filename that's
-    // noise to the user, so the chip shows a friendly label and keeps the
-    // real path in the hover title (which the submit flow consumes).
     expect(
       within(dialog).getByText("Pasted image").closest("[title]")?.getAttribute("title"),
     ).toContain("paste-dupe.png");
 
-    // The same image landing at the same path must not add a second chip.
     firePaste(textarea);
     await waitFor(() => {
       expect(pasteClipboardImageToFile).toHaveBeenCalledTimes(2);
@@ -1089,10 +995,6 @@ describe("Clipboard image paste", () => {
   });
 });
 
-// ── Failure recovery, validation, non-git and default-branch routing ──
-
-/** The dialog wired to the store the way the sidebar mounts it, so a
- *  "Reopen" from a failed create can open it again. */
 function StoreDrivenDialog() {
   const open = useUIStore((s) => s.showNewWorkspaceDialog);
   const setOpen = useUIStore((s) => s.setShowNewWorkspaceDialog);
@@ -1167,7 +1069,6 @@ describe("Failure recovery", () => {
     expect(within(reopened).getByPlaceholderText("branch name")).toHaveValue(
       "my-feature",
     );
-    // The failed row stays while the reopened dialog is up.
     expect(useUIStore.getState().pendingWorkspaces).toHaveLength(1);
   });
 
@@ -1191,7 +1092,6 @@ describe("Failure recovery", () => {
     const failedId = useUIStore.getState().pendingWorkspaces[0].id;
     const [, opts] = (toast.error as Mock).mock.calls[0];
 
-    // Reopen, then close without resubmitting.
     act(() => opts.action.onClick());
     await screen.findByRole("dialog");
     act(() => useUIStore.getState().setShowNewWorkspaceDialog(false));
@@ -1202,7 +1102,6 @@ describe("Failure recovery", () => {
       failedId,
     ]);
 
-    // The toast's Reopen still works, and a retry replaces the old row.
     act(() => opts.action.onClick());
     const reopened = await screen.findByRole("dialog");
     expect(
@@ -1270,7 +1169,6 @@ describe("Failure recovery", () => {
     expect(savedPrompt).toContain("Attached files:\n- /tmp/shot.png");
     expect(savedPrompt).toContain("#92");
     expect(savedPrompt).toContain("Implement the backend endpoints.");
-    // The retry replaced the failed row.
     await waitFor(() =>
       expect(
         useUIStore.getState().pendingWorkspaces.some((p) => p.id === "pending-i"),
@@ -1278,9 +1176,6 @@ describe("Failure recovery", () => {
     );
   });
 
-  // Regression: reopening a draft for a different project than the dialog
-  // last held used to read as a mid-dialog project switch, which re-armed
-  // default-branch adoption and replaced the draft's base with "main".
   it("keeps the draft's base branch when Reopen switches project", async () => {
     setAppState("/proj-b");
     useUIStore.setState({ showNewWorkspaceDialog: true });
@@ -1409,7 +1304,6 @@ describe("Branch picker shortcuts", () => {
 
   async function openPicker() {
     const dialog = await screen.findByRole("dialog");
-    // The prompt grabs focus on a 100ms timer and would dismiss the popover.
     await waitFor(() => {
       expect(
         within(dialog).getByPlaceholderText("What do you want to do?"),
@@ -1431,7 +1325,6 @@ describe("Branch picker shortcuts", () => {
     renderDialog(true);
 
     await openPicker();
-    // Local refs are listed while the fetch is still running.
     expect(await screen.findByText("feat-wt")).toBeInTheDocument();
     expect(screen.getByText("Syncing")).toBeInTheDocument();
 

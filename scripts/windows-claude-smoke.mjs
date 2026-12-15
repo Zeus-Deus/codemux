@@ -21,7 +21,6 @@ function start(program, args, env = process.env, options = {}) {
   let output = '';
   child.stdout.on('data', data => { output = (output + data).slice(-20000); });
   child.stderr.on('data', data => { output = (output + data).slice(-20000); });
-  // `close`, not `exit`: only then has all of the output been read.
   child.done = new Promise((done, fail) => {
     child.once('error', fail);
     child.once('close', code => done({ code, output }));
@@ -58,9 +57,6 @@ const exists = file => stat(file).then(() => true, error => {
   if (error.code === 'ENOENT') return false;
   throw error;
 });
-// Holds `file` open with no sharing, as a still-running old sidecar holds its
-// .exe, until the returned function releases it. Resolves only once the
-// handle is open: a failed open stops the script before it prints `held`.
 async function holdOpen(file) {
   const holder = start('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     "$ErrorActionPreference = 'Stop'; $f = [System.IO.File]::Open($env:CODEMUX_HELD_FILE, 'Open', 'Read', 'None'); [Console]::Out.WriteLine('held'); [void][Console]::In.ReadLine(); $f.Close()"],
@@ -107,8 +103,6 @@ function rpc(program, env) {
     },
   };
 }
-// Preserve the runner's toolchain, but deliberately remove every Claude install
-// entry. This is the environment an already-running desktop keeps after install.
 const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path');
 assert.ok(pathKey);
 const stalePath = process.env[pathKey].split(';').filter(entry => {
@@ -117,7 +111,6 @@ const stalePath = process.env[pathKey].split(';').filter(entry => {
 }).join(';');
 const staleEnv = { ...process.env, [pathKey]: stalePath };
 const repairedEnv = { ...staleEnv, [pathKey]: `${dirname(install.cli)};${stalePath}` };
-// The bundled multi-role sidecar runs Claude when started without a role.
 const sidecar = resolve('sidecar/dist/codemux-sidecar-x86_64-pc-windows-msvc.exe');
 const stagedSidecar = resolve('src-tauri/binaries/codemux-sidecar-x86_64-pc-windows-msvc.exe');
 let debugPolicy = false;
@@ -136,8 +129,6 @@ try {
       const models = await client.request('list-models', { cwd: process.env.RUNNER_TEMP, pathToClaudeCodeExecutable: install.cli });
       assert.ok(models.models.length > 0, 'Real SDK initialization must return models without inference');
       if (label === 'repaired') {
-        // Exercise the same bare executable name the agent GUI passes. Session
-        // initialization exchanges control messages only; never submit a turn.
         await client.request('start-session', {
           threadId: 'windows-install-smoke', cwd: process.env.RUNNER_TEMP,
           pathToClaudeCodeExecutable: 'claude',
@@ -167,20 +158,15 @@ try {
   let releaseRetried = await holdOpen(releasedDuringRetries);
   let releaseHeld = await holdOpen(heldThroughout);
   try {
-    // NSIS requires /D= to be the final, unquoted argument, including spaces.
     const installing = start(installer, ['/S', '/UPDATE', `/D=${appDir}`], undefined, { windowsVerbatimArguments: true });
     const timer = setTimeout(() => { void stop(installing); }, 300000);
     let exited = false;
     installing.done.then(() => { exited = true; });
     try {
-      // The first file's deletion means the hook has just started retrying
-      // the second. Release that one about 1 s into its retries: deleted only
-      // if the hook tries again.
       await until('Install hook deletes the unlocked retired sidecar', async () => exited || !(await exists(unlocked)), 300000, 50);
       await delay(1000);
       await releaseRetried(); releaseRetried = undefined;
       const result = await installing.done;
-      // A file in use throughout must not fail the update.
       assert.equal(result.code, 0, `${installer}: ${result.output}`);
     } finally { clearTimeout(timer); }
     assert.equal(await exists(unlocked), false, `${unlocked} survived the update install`);
@@ -193,8 +179,6 @@ try {
   const bundledSidecar = join(appDir, 'binaries', 'codemux-sidecar-x86_64-pc-windows-msvc.exe');
   assert.ok((await stat(bundledSidecar)).size > 0, 'Installer must ship the Claude sidecar');
   evidence.bundledSidecar = bundledSidecar;
-  // A debug app can fall back to the checkout's staged sidecar. Hide that
-  // copy so GUI checks prove the installed resource actually works.
   await rename(stagedSidecar, `${stagedSidecar}.smoke-backup`);
   hiddenSidecar = `${stagedSidecar}.smoke-backup`;
   await run('powershell.exe', ['-NoProfile', '-File', 'scripts/windows-webview-debug.ps1', '-Mode', 'enable']);
@@ -268,8 +252,6 @@ try {
     }
   }
 
-  // The uninstaller only knows the current resource list; the hook covers the
-  // retired files. `_?=` runs it in place and waits for it to finish.
   await seedRetiredSidecars();
   await run(join(appDir, 'uninstall.exe'), ['/S', `_?=${appDir}`], undefined, { windowsVerbatimArguments: true });
   for (const file of retiredSidecars) {

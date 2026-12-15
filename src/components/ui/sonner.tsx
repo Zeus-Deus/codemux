@@ -11,12 +11,8 @@ function subscribeVisibility(onChange: () => void) {
 }
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  // Sonner's own stylesheet keys description, close and cancel colours off
-  // this, so it has to follow the active theme rather than assume dark.
   const scheme = useAppTheme().theme.scheme
   const mobile = useMobileLayout()
-  // Sonner holds its dismiss timer while the window is hidden; this class lets
-  // the undo bar in globals.css hold with it.
   const hidden = useSyncExternalStore(subscribeVisibility, () => document.hidden, () => false)
   return (
     <Sonner

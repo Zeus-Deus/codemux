@@ -1,31 +1,3 @@
-//! Live capability harvest for the Codex provider.
-//!
-//! Stage 9 replaces the static fallback model list with a real
-//! `model/list` JSON-RPC call against the `codex app-server` binary.
-//! Mirrors the OpenCode harvest pattern (see
-//! [`crate::agent_provider::opencode::capabilities`]) but over JSON-RPC
-//! stdio instead of HTTP.
-//!
-//! # Lifecycle
-//!
-//! Each call spawns a short-lived `codex app-server` child, runs the
-//! `initialize` → `account/read` → `model/list` handshake, and returns
-//! the resulting [`ProviderChatCapabilities`]. The Tauri command layer
-//! caches the result in memory so the picker does not pay this cost on
-//! every render — see
-//! [`commands::agent_chat::list_chat_provider_capabilities`].
-//!
-//! # Failure modes
-//!
-//! * Binary missing → [`HarvestError::NotInstalled`]; the picker shows
-//!   an install hint, mirroring the OpenCode empty state.
-//! * `account/read` reports no account while the active provider requires
-//!   OpenAI auth → [`HarvestError::NotAuthenticated`]; picker shows a "run
-//!   codex login" hint instead of an empty model list.
-//! * Any other RPC failure → [`HarvestError::HarvestFailed`] with the
-//!   underlying message — no static fallback, since drifting silently to
-//!   a stale model list is what Stage 8 already burned us with.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,29 +15,16 @@ use super::protocol::{
     AccountReadResponse, Capabilities, ClientInfo, InitializeParams, ModelEntry,
 };
 
-/// Hard cap on the harvest. Tuned to fit comfortably under the picker's
-/// initial-render budget — the user is staring at a spinner the whole
-/// time.
 const HARVEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Error variants surfaced to the picker. Each one maps to a distinct
-/// empty-state UX so the user knows whether to install Codex, log in, or
-/// report a bug.
 #[derive(Debug, Clone)]
 pub enum HarvestError {
-    /// `codex` binary not on PATH.
     NotInstalled { hint: String },
-    /// Binary present but the user has not signed in.
     NotAuthenticated { hint: String },
-    /// Spawn or RPC failure during harvest. Keep the original message
-    /// so the picker error toast carries enough detail to diagnose.
     HarvestFailed { message: String },
 }
 
 impl HarvestError {
-    /// One-line string the Tauri command surface can return verbatim to
-    /// the frontend. The frontend pattern-matches the prefix so each
-    /// failure type can render distinct UI.
     pub fn to_command_string(&self) -> String {
         match self {
             Self::NotInstalled { hint } => format!("codex_not_installed: {hint}"),
@@ -75,16 +34,11 @@ impl HarvestError {
     }
 }
 
-/// Process-wide cache for the harvested capabilities. Populated on the
-/// first call and reused for the rest of the app's lifetime; the user
-/// can force a refresh via the eventual settings-panel button.
 #[derive(Default)]
 pub struct CodexCapabilityCache {
     inner: Mutex<Option<ProviderChatCapabilities>>,
     generation: std::sync::atomic::AtomicU64,
     key: Mutex<Option<String>>,
-    /// Extra accounts' catalogs by account id, with the login each was read
-    /// under: each account signs in on its own.
     accounts: Mutex<HashMap<String, (Option<LoginRevision>, ProviderChatCapabilities)>>,
 }
 
@@ -98,10 +52,6 @@ impl CodexCapabilityCache {
         }
     }
 
-    /// An extra account's catalog, harvested from its own home (its own
-    /// sign-in) and cached per account until that home signs in again. A
-    /// login that leaves no file to compare (keyring storage) is asked every
-    /// time, as is any request with `force`.
     pub async fn get_or_harvest_account(
         &self,
         binary_path: &std::path::Path,
@@ -122,8 +72,6 @@ impl CodexCapabilityCache {
         Ok(fresh)
     }
 
-    /// Return the cached value if present; otherwise run the live
-    /// harvest, cache it, and return.
     pub async fn get_or_harvest(
         &self,
         binary_path: &std::path::Path,
@@ -156,8 +104,6 @@ impl CodexCapabilityCache {
         *guard=Some(fresh.clone());Ok(fresh)
     }
 
-    /// An extra account's cached catalog while its home holds the same login.
-    /// Never harvests.
     pub async fn cached_account(
         &self,
         account_id: &str,
@@ -169,8 +115,6 @@ impl CodexCapabilityCache {
         (read_under.is_some() && *read_under == login).then(|| cached.clone())
     }
 
-    /// The default catalog cached under `owner`'s current credentials. Never
-    /// harvests or refreshes a login.
     pub(crate) async fn cached_owned(
         &self,
         owner: &Arc<super::chatgpt::Owner>,
@@ -182,7 +126,6 @@ impl CodexCapabilityCache {
         (stored.as_ref() == Some(&key)).then(|| guard.clone()).flatten()
     }
 
-    /// Drop any cached value. The next call will re-harvest.
     pub async fn invalidate(&self) {
         let mut guard = self.inner.lock().await;
         self.generation.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
@@ -191,9 +134,6 @@ impl CodexCapabilityCache {
     }
 }
 
-/// Which login a Codex home holds: its `auth.json`'s size and mtime, which
-/// a new sign-in rewrites. A keyring sign-in writes no file and reads as
-/// `None`.
 type LoginRevision = (u64, std::time::SystemTime);
 
 fn login_revision(home: &std::path::Path) -> Option<LoginRevision> {
@@ -201,13 +141,6 @@ fn login_revision(home: &std::path::Path) -> Option<LoginRevision> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
-/// Run the live harvest. Spawns a short-lived `codex app-server`,
-/// performs `initialize` → `account/read` → `model/list`, and shapes the
-/// result into the picker's [`ProviderChatCapabilities`].
-///
-/// `binary_path` is resolved by the caller (typically via
-/// `which::which("codex")`); passing the path explicitly keeps the
-/// harvest testable against fake binaries.
 pub async fn harvest_codex_capabilities(
     binary_path: &std::path::Path,
     codex_home: Option<&std::path::Path>,
@@ -221,7 +154,6 @@ async fn harvest_codex_capabilities_with_grant(binary_path:&std::path::Path,code
     let owned=lease.is_some();let child=match lease{Some(lease)=>JsonRpcChild::spawn_owned(config,grant.is_some(),lease).await,None=>if grant.is_some(){JsonRpcChild::spawn_isolated(config).await}else{JsonRpcChild::spawn(config).await}}.map_err(|e|HarvestError::HarvestFailed{message:format!("Codex catalog child failed: {e}")})?;
     let child=Arc::new(child);
     let harvested=async {
-    // Initialize handshake.
     let init_params = serde_json::to_value(InitializeParams {
         client_info: ClientInfo {
             name: "codemux".into(),
@@ -280,10 +212,6 @@ async fn harvest_codex_capabilities_with_grant(binary_path:&std::path::Path,code
     harvested
 }
 
-/// Pure transformer — turn the SDK's `model/list` payload into the
-/// picker's [`ProviderChatCapabilities`]. Pulled out so it's
-/// independently testable against fixture data lifted from a real
-/// harvest.
 pub fn build_capabilities(entries: Vec<ModelEntry>) -> ProviderChatCapabilities {
     let models: Vec<ChatModelInfo> = entries
         .into_iter()
@@ -347,11 +275,6 @@ fn model_entry_to_chat_info(entry: ModelEntry) -> ChatModelInfo {
         .map(|opt| opt.reasoning_effort.clone())
         .filter(|level| level != "none")
         .collect();
-    // The catalog ships a blurb per effort level; carry it through so the
-    // picker can render the provider's own wording instead of a frontend
-    // guess. Entries with an empty description are skipped rather than
-    // mapped to "" — the picker's built-in fallback reads better than a
-    // blank second line.
     let effort_descriptions: HashMap<String, String> = entry
         .supported_reasoning_efforts
         .iter()
@@ -392,19 +315,10 @@ fn model_entry_to_chat_info(entry: ModelEntry) -> ChatModelInfo {
         supports_images,
         sub_provider: None,
         is_free: false,
-        // The app-server's model catalogue does not carry a context
-        // window, so there is nothing to seed the meter with here. The
-        // live figure arrives instead on `thread/tokenUsage/updated`
-        // (`modelContextWindow`), which the adapter stamps onto every
-        // context-usage snapshot. Guessing a static number would render
-        // a wrong percentage until the first turn ends.
         max_context_tokens: None,
     }
 }
 
-/// Canonical labels for Codex reasoning-effort strings. Static — the
-/// SDK's vocabulary only ever grows at the top end, so unknown levels
-/// fall through to the raw id rather than being dropped.
 pub fn codex_effort_label_map() -> HashMap<String, String> {
     let pairs = [
         ("none", "None"),
@@ -413,9 +327,6 @@ pub fn codex_effort_label_map() -> HashMap<String, String> {
         ("medium", "Medium"),
         ("high", "High"),
         ("xhigh", "Extra High"),
-        // Catalog-advertised levels on newer models. Without these the
-        // picker fell through to the raw lowercase id while every other
-        // row rendered Title Case.
         ("max", "Max"),
         ("ultra", "Ultra"),
     ];
@@ -425,12 +336,6 @@ pub fn codex_effort_label_map() -> HashMap<String, String> {
         .collect()
 }
 
-/// Codex sandbox-policy / permission-mode list. The SDK does not
-/// expose these as a queryable list (they're enforced by the codex
-/// CLI's runtime config), so this stays as a static catalog. The Rust
-/// adapter converts each value to the
-/// `(approval_policy, sandbox)` pair the RPC expects via
-/// [`super::session::codex_permission_mode_to_policy_pair`].
 pub fn codex_permission_modes() -> Vec<PermissionModeOption> {
     vec![
         PermissionModeOption {
@@ -524,7 +429,6 @@ mod tests {
         e.default_reasoning_effort = "made-up-effort".into();
         let caps = build_capabilities(vec![e]);
         let m = &caps.models[0];
-        // Falls back to the first supported level.
         assert!(m.default_effort.is_some());
         assert!(m.effort_levels.contains(m.default_effort.as_ref().unwrap()));
     }
@@ -565,10 +469,7 @@ mod tests {
     #[tokio::test]
     async fn capability_cache_serves_cached_value_until_invalidated() {
         let cache = CodexCapabilityCache::new();
-        // Manually pre-populate so we don't depend on a live binary.
         *cache.inner.lock().await = Some(build_capabilities(vec![entry("test", false, vec!["text"])]));
-        // Pass a guaranteed-bogus path; if the cache works, it never
-        // gets touched.
         let bogus = std::path::Path::new("/no/such/codex");
         let result = cache.get_or_harvest(bogus, None).await.expect("cached value returned");
         assert_eq!(result.models.len(), 1);
@@ -583,8 +484,6 @@ mod tests {
         let bogus = std::path::Path::new("/no/such/codex");
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
-        // The CLI sign-in's catalog is never served for an extra account:
-        // an uncached account harvests from its own home.
         assert!(cache.get_or_harvest_account(bogus, "work", home, false).await.is_err());
         std::fs::write(home.join("auth.json"), "{}").unwrap();
         cache.accounts.lock().await.insert(
@@ -594,7 +493,6 @@ mod tests {
         let work = cache.get_or_harvest_account(bogus, "work", home, false).await.unwrap();
         assert_eq!(work.models[0].id, "work-model");
         assert!(cache.get_or_harvest_account(bogus, "side", home, false).await.is_err());
-        // A keyring login leaves nothing to compare, so it is asked each time.
         cache.accounts.lock().await.insert(
             "keyring".into(),
             (None, build_capabilities(vec![entry("old-login", false, vec!["text"])])),
@@ -602,19 +500,13 @@ mod tests {
         let keyring_home = home.join("keyring");
         std::fs::create_dir_all(&keyring_home).unwrap();
         assert!(cache.get_or_harvest_account(bogus, "keyring", &keyring_home, false).await.is_err());
-        // A forced refresh asks that account's login again.
         assert!(cache.get_or_harvest_account(bogus, "work", home, true).await.is_err());
-        // So does signing that home in again (another login, another plan).
         std::fs::write(home.join("auth.json"), "{\"another\":\"login\"}").unwrap();
         assert!(cache.get_or_harvest_account(bogus, "work", home, false).await.is_err());
     }
 
-    // ── Effort labels & descriptions ──
-
     #[test]
     fn effort_label_map_titlecases_every_catalog_level() {
-        // Regression: `max` and `ultra` used to be missing, so the
-        // picker rendered the raw lowercase id next to Title Case rows.
         let map = codex_effort_label_map();
         for (level, expected) in [
             ("minimal", "Minimal"),
@@ -660,22 +552,13 @@ mod tests {
 
     #[test]
     fn efforts_without_a_description_produce_no_entry() {
-        // The fixture builder leaves every description empty. Mapping
-        // those to "" would blank out the picker's second line instead
-        // of letting its built-in fallback text through.
         let info = model_entry_to_chat_info(entry("m", false, vec!["text"]));
         assert!(!info.effort_levels.is_empty());
         assert!(info.effort_descriptions.is_empty());
     }
 
-    // ── Numeric context window ──
-
     #[test]
     fn model_entries_state_no_context_window() {
-        // The app-server's model catalogue carries no window size, so
-        // the registry asserts none. The live figure arrives instead on
-        // `thread/tokenUsage/updated` (`modelContextWindow`) and is
-        // stamped onto every context-usage snapshot from there.
         let info = model_entry_to_chat_info(entry("gpt-5", false, vec!["text"]));
         assert!(info.max_context_tokens.is_none());
         assert!(info.context_window_options.is_empty());

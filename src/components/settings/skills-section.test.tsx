@@ -240,7 +240,6 @@ describe("SkillsSection", () => {
 
   it.each([
     ["the first detected editor with no default IDE", null, ["code"], "code"],
-    // Cursor wins even though VS Code is detected first.
     ["the configured default IDE", "cursor", ["code", "cursor"], "cursor"],
     ["the first detected editor when the default is no longer installed", "uninstalled-editor", ["code"], "code"],
   ])("Open file uses %s", async (_label, preferred, detected, expected) => {
@@ -304,7 +303,6 @@ describe("SkillsSection", () => {
     expect(versions).toHaveTextContent("/codemux:user:release");
     expect(versions).toHaveTextContent("/codemux/release/SKILL.md");
 
-    // Each version keeps its own switch.
     fireEvent.click(
       screen.getByRole("switch", {
         name: "Remove /codemux:user:release from Codemux",
@@ -312,7 +310,6 @@ describe("SkillsSection", () => {
     );
     expect(useSkillsStore.getState().disabledIds).toEqual(["stale"]);
 
-    // The fresh version is still offered, so the row still reads as on.
     expect(screen.getByTestId("skill-row-switch-fresh")).toBeChecked();
     expect(
       screen.queryByTestId("skill-row-disabled-badge"),
@@ -321,7 +318,6 @@ describe("SkillsSection", () => {
       selectActiveSkills(useSkillsStore.getState()).map((s) => s.id),
     ).toEqual(["fresh", "fresh"]);
 
-    // Switching the row off then disables every version.
     fireEvent.click(screen.getByTestId("skill-row-switch-fresh"));
     expect(useSkillsStore.getState().disabledIds).toEqual(["fresh", "stale"]);
     expect(screen.getByTestId("skill-row-disabled-badge")).toBeInTheDocument();
@@ -344,7 +340,6 @@ describe("SkillsSection", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Plugin" }));
     expect(screen.queryByText("claude-skill")).not.toBeInTheDocument();
 
-    // Excluding plugin skills reloads an inventory without that source.
     listSkillsMock.mockResolvedValue([claude]);
     fireEvent.click(screen.getByTestId("include-plugins-switch"));
     await waitFor(() => {
@@ -378,7 +373,6 @@ describe("SkillsSection", () => {
         "demo-copy",
       ]);
     });
-    // Row stays rendered, just visually disabled.
     expect(screen.getByText("demo-skill")).toBeInTheDocument();
     expect(screen.getByTestId("skill-row-disabled-badge")).toBeInTheDocument();
   });
@@ -398,8 +392,6 @@ describe("SkillsSection", () => {
       expect(capturedHandler).not.toBeNull();
     });
 
-    // Initial mount load + the includePlugins-triggered load happen on
-    // first render. Reset so we can isolate the watcher-driven refresh.
     const callsBefore = listSkillsMock.mock.calls.length;
 
     capturedHandler!({ payload: undefined });

@@ -1,13 +1,3 @@
-// Tests for the JSON-RPC `respond-to-request` method handler in
-// `src/methods/index.ts`. This handler has a hand-written branch
-// that copies `updatedPermissions` from the raw RPC params onto the
-// `ApprovalDecision` it hands to the session — Stage 5's "Allow
-// always" feature depends on that copy being correct.
-//
-// Drives the handler through `buildMethods()` and injects a fake
-// session via the existing `_peekSessionsForTests()` hook so the
-// test doesn't need to spin up a real Claude SDK query.
-
 import { afterEach, describe, expect, test } from "bun:test";
 
 import type { ApprovalDecision } from "../src/permissions.ts";
@@ -37,7 +27,6 @@ function makeFakeSession(): {
   return { session, recordedDecisions };
 }
 
-/** Answer `req-1` on a fake `thr-1` session; returns what it was handed. */
 async function respond(decision: unknown) {
   const { session, recordedDecisions } = makeFakeSession();
   _peekSessionsForTests().set("thr-1", session);
@@ -70,9 +59,6 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
 
     expect(decision.behavior).toBe("allow");
     if (decision.behavior === "allow") {
-      // Locks the contract that the handler does NOT mutate the
-      // array (e.g. shallow-copy then drop fields). Reference-eq
-      // would also be acceptable, but deep-eq is sufficient.
       expect(decision.updatedPermissions).toEqual(ruleArray);
       expect(decision.updatedInput).toEqual({ command: "ls" });
     }
@@ -81,11 +67,6 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
   test("omits updatedPermissions when the param is absent (one-shot allow)", async () => {
     const recorded = await respond({ behavior: "allow", updatedInput: { command: "ls" } });
     if (recorded.behavior === "allow") {
-      // Locks the `if (decisionRaw["updatedPermissions"] !== undefined)`
-      // branch — the handler must NOT inject `undefined` either,
-      // since some downstream code distinguishes "field present and
-      // undefined" from "field absent" (TypeScript narrowing
-      // notwithstanding).
       expect("updatedPermissions" in recorded).toBe(false);
     } else {
       throw new Error("expected allow");
@@ -99,8 +80,6 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
       updatedPermissions: [],
     });
     if (recorded.behavior === "allow") {
-      // The empty-array form is meaningful — it scopes a session-only
-      // rule. Must not get coerced to `undefined`.
       expect(recorded.updatedPermissions).toEqual([]);
     } else {
       throw new Error("expected allow");
@@ -109,7 +88,6 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
 
   test("rejects an unknown thread id with a clear error (does not silently drop the decision)", async () => {
     const handler = buildMethods(emit)["respond-to-request"]!;
-    // No session registered under "thr-missing".
     await expect(
       handler({
         threadId: "thr-missing",
@@ -143,7 +121,6 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
     if (recorded.behavior === "deny") {
       expect(recorded.message).toBe("no thanks");
       expect(recorded.interrupt).toBe(true);
-      // No allow-branch fields leaked.
       expect("updatedPermissions" in recorded).toBe(false);
       expect("updatedInput" in recorded).toBe(false);
     }

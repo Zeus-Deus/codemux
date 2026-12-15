@@ -7,8 +7,6 @@ import type { PresetStoreSnapshot, TerminalPreset } from "@/tauri/types";
 const mockGetPresets = vi.fn();
 const mockApplyPreset = vi.fn();
 const mockSetPresetBarVisible = vi.fn().mockResolvedValue(undefined);
-// RunButton reaches for these. Return null/empty so the child renders its
-// "Set Run" empty state without hitting any real IPC.
 const mockGetProjectScripts = vi.fn().mockResolvedValue(null);
 const mockGetWorkspaceConfig = vi.fn().mockResolvedValue(null);
 const mockRunProjectDevCommand = vi.fn().mockResolvedValue(undefined);
@@ -52,13 +50,6 @@ vi.mock("@/stores/ui-store", () => ({
   ),
 }));
 
-// Keep the real app store for launchDraftWithPreset's directory lookup,
-// while pinning RunButton's workspace selectors to a stable fixture.
-//
-// RunButton now subscribes via the focused primitive
-// `useActiveWorkspaceProjectRoot` (perf fix — full-workspace selector
-// churns on every backend tick). Both exports must be mocked so tests
-// that reach for either get a consistent stub.
 vi.mock("@/stores/app-store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/stores/app-store")>(),
   useActiveWorkspace: () => ({
@@ -118,9 +109,6 @@ function renderPresetBar(workspaceId = "ws-1") {
 beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
-  // Step 13 — preset bar hides chat_agent presets when the master
-  // Beta toggle is off. These tests assert behavior of the chat_agent
-  // affordances directly, so set the flag on for the suite.
   useFeatureFlags.setState({
     enableAgentChat: true,
     enableLazyWorkspaceCreation: true,
@@ -130,11 +118,8 @@ beforeEach(() => {
 
 describe("PresetBar — preset failure feedback", () => {
   it.each([
-    // The exact shape the Rust backend returns: a plain string from
-    // `Err(format!("{} is not installed", binary))`.
     ["a backend string", "claude is not installed", "Claude Code: claude is not installed"],
     ["an Error object", new Error("claude is not installed"), "Claude Code: claude is not installed"],
-    // Not a string, not an Error: still one toast, prefixed with the preset.
     ["an unknown shape", { weird: "shape" }, expect.stringMatching(/^Claude Code: /)],
   ])("shows one error toast when applyPreset rejects with %s", async (_label, rejection, message) => {
     mockGetPresets.mockResolvedValue(makeSnapshot([makePreset()]));
@@ -158,10 +143,6 @@ describe("PresetBar — preset failure feedback", () => {
     renderPresetBar();
     await flushPromises();
 
-    // userEvent v14's shift-modifier syntax (`{Shift>}...{/Shift}`) does not
-    // reliably set `MouseEvent.shiftKey` on the synthetic click event, so we
-    // use `fireEvent.click` with an explicit `shiftKey: true` init to match
-    // what the real user interaction produces in the browser.
     const button = screen.getByRole("button", { name: /claude code/i });
     fireEvent.click(button, { shiftKey: true });
     await flushPromises();
@@ -170,8 +151,6 @@ describe("PresetBar — preset failure feedback", () => {
     expect(mockToast.error).not.toHaveBeenCalled();
   });
 });
-
-// ── Draft mode + CLI-on-Home gating (Task 7 + Task 7b) ──
 
 function resetDraftStore() {
   useChatDraftStore.setState({
@@ -188,10 +167,6 @@ function renderDraftPresetBar(options: {
   disabled?: boolean;
 }) {
   return render(
-    // `delayDuration={0}` short-circuits Radix's default hover delay
-    // so `userEvent.hover` + `findByText` can settle within the test
-    // timeout. Matches the pattern used elsewhere in the app-shell
-    // overlay tests.
     <TooltipProvider delayDuration={0}>
       <PresetBar
         workspaceId={null}
@@ -246,10 +221,8 @@ describe("PresetBar — draft mode dispatch", () => {
     expect(passedDraft.draftId).toBe(draft.draftId);
     expect(passedPreset.id).toBe("builtin-chat-agent");
     expect(passedPrompt).toBe("type this");
-    // Workspace-mode dispatch must not fire in draft mode.
     expect(mockApplyPreset).not.toHaveBeenCalled();
     expect(mockAgentChatCreatePane).not.toHaveBeenCalled();
-    // On a successful materialize the active draft is cleared.
     expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   });
 
@@ -296,9 +269,6 @@ describe("PresetBar — Home-draft full gating (Task 7b revised)", () => {
     });
   });
 
-  // No stray disabled bar — the component returns null outright for a Home
-  // draft: there's no project to launch CLI presets against, and the user is
-  // already in a chat draft (a Chat Agent launch would duplicate it).
   it.each(["cli", "chat_agent"] as const)(
     "Home draft + %s preset → the bar does not render at all",
     async (kind) => {
@@ -369,7 +339,6 @@ describe("PresetBar — Home-draft full gating (Task 7b revised)", () => {
 
     const cliButton = screen.getByRole("button", { name: /claude code/i });
     expect(cliButton).toBeDisabled();
-    // The wrapper still takes the hover, so the reason shows.
     await userEvent.hover(cliButton.parentElement!);
     expect(
       (await screen.findAllByText("Terminal presets can't run on a device yet."))
@@ -430,15 +399,12 @@ describe("PresetBar — ChatAgent on a real workspace", () => {
     await userEvent.click(screen.getByRole("button", { name: /chat agent/i }));
     await flushPromises();
 
-    // Plain click → new tab (matches CLI preset semantics).
-    // Shift-click would pass `"split_pane"` instead.
     expect(mockAgentChatCreatePane).toHaveBeenCalledWith(
       "ws-real",
       "claude",
       null,
       "new_tab",
     );
-    // The CLI dispatch path must not fire for a ChatAgent preset.
     expect(mockApplyPreset).not.toHaveBeenCalled();
   });
 });
@@ -451,8 +417,6 @@ describe("PresetBar — Chat Agent pinned leftmost", () => {
       loaded: true,
     });
 
-    // Store order deliberately puts Chat Agent LAST — the bar must
-    // still hoist it to the leftmost slot.
     const claude = makePreset({ id: "builtin-claude", name: "Claude Code", kind: "cli" });
     const codex = makePreset({ id: "builtin-codex", name: "Codex", kind: "cli", commands: ["codex"] });
     const chatAgent = makePreset({
@@ -470,9 +434,6 @@ describe("PresetBar — Chat Agent pinned leftmost", () => {
     const claudeBtn = screen.getByRole("button", { name: /claude code/i });
     const codexBtn = screen.getByRole("button", { name: /codex/i });
 
-    // Chat Agent precedes both CLI presets in DOM order (leftmost).
-    // DOCUMENT_POSITION_FOLLOWING (4) is set when the argument follows
-    // the reference node.
     expect(
       chatBtn.compareDocumentPosition(claudeBtn) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -503,7 +464,6 @@ describe("PresetBar — Chat Agent pinned leftmost", () => {
     renderPresetBar();
     await flushPromises();
 
-    // Chat Agent hidden entirely; CLI order unchanged (Claude first).
     expect(screen.queryByRole("button", { name: /chat agent/i })).toBeNull();
     const claudeBtn = screen.getByRole("button", { name: /claude code/i });
     const codexBtn = screen.getByRole("button", { name: /codex/i });

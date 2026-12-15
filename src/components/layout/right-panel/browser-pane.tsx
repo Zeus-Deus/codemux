@@ -26,15 +26,6 @@ import type { AgentBrowserSession } from "@/tauri/types";
 
 import { PaneActionButton } from "./pane-actions";
 
-/**
- * Back / forward / reload for the tab row's pane-action slot.
- *
- * The same three verbs the main-area pane's `BrowserToolbar` shows, routed
- * through the same `runBrowserNav` helper — a click here and a click there
- * are indistinguishable to the daemon. There is no URL field: an address
- * cannot sit honestly in a 36px row it shares with the tabs, so the deck's
- * status foot carries it instead (see `pane-status.ts`).
- */
 export function BrowserPaneActions({ sessionName }: { sessionName: string }) {
   return (
     <>
@@ -62,12 +53,6 @@ export function BrowserPaneActions({ sessionName }: { sessionName: string }) {
   );
 }
 
-/**
- * The pane body. `session` is null for the beat between opening the tab and
- * `dock_browser_in_right_panel` returning — the session name is minted by
- * the backend (it is derived from the workspace cwd so Chromium storage
- * survives restarts), so there is nothing to connect to until it lands.
- */
 export function RightPanelBrowserPane({
   session,
   workspaceId,

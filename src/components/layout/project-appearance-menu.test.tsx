@@ -2,8 +2,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 
-// Persisted UI state, keyed exactly as the store writes it. Tests seed this
-// before render to simulate an install that already has a saved avatar.
 let persisted: Record<string, string> = {};
 
 vi.mock("@/tauri/commands", () => ({
@@ -14,10 +12,6 @@ vi.mock("@/tauri/commands", () => ({
   }),
 }));
 
-// Radix's context menu portals through the body and is pointer-driven, which
-// jsdom handles poorly. Render the primitives inline — the items and their
-// handlers are what this suite is about. (Same approach as
-// sidebar-workspace-row.test.tsx.)
 vi.mock("@/components/ui/context-menu", () => {
   const passthrough = ({ children }: { children?: React.ReactNode }) => (
     <>{children}</>
@@ -36,8 +30,6 @@ vi.mock("@/components/ui/context-menu", () => {
       children?: React.ReactNode;
       onClick?: () => void;
     } & React.HTMLAttributes<HTMLButtonElement>) => (
-      // Props are forwarded because the colour swatches are label-only
-      // menuitems — their accessible name comes from `aria-label`, not text.
       <button type="button" role="menuitem" onClick={onClick} {...rest}>
         {children}
       </button>
@@ -54,7 +46,6 @@ vi.mock("@/components/ui/context-menu", () => {
   };
 });
 
-// Late imports so the mocks above apply.
 import { ProjectAppearanceMenu } from "./project-appearance-menu";
 import { useProjectAppearance } from "./use-project-appearance";
 import {
@@ -65,8 +56,6 @@ import { dbGetUiState, dbSetUiState } from "@/tauri/commands";
 
 const PATH = "/home/u/projects/codemux";
 
-/** A stand-in for the avatar surfaces (inbox card, settled row, rail, filter
- *  dropdown) — renders whatever appearance the shared store currently holds. */
 function AppearanceProbe({ testId }: { testId: string }) {
   const { customColor, imageUrl, imageVersion } = useProjectAppearance(PATH);
   return (
@@ -89,7 +78,6 @@ function renderMenu(onRequestImageDialog = () => {}) {
   );
 }
 
-/** Flush the store's async load so assertions see persisted values. */
 async function flushLoad() {
   await act(async () => {
     await Promise.resolve();
@@ -140,9 +128,6 @@ describe("ProjectAppearanceMenu", () => {
     persisted[`project.color:${PATH}`] = "#14b8a6";
     renderMenu();
     await flushLoad();
-    // The grid marks the chosen swatch with a ring rather than a check glyph
-    // (a check has no colour that reads on all thirteen tiles), so selection
-    // is carried by the data attribute the ring is keyed off.
     expect(screen.getByRole("menuitem", { name: "Teal" })).toHaveAttribute(
       "data-selected",
       "true",
@@ -150,7 +135,6 @@ describe("ProjectAppearanceMenu", () => {
     expect(screen.getByRole("menuitem", { name: "Cyan" })).not.toHaveAttribute(
       "data-selected",
     );
-    // The current colour is also named in prose under the grid.
     expect(screen.getByText("Teal")).toBeInTheDocument();
   });
 });
@@ -175,8 +159,6 @@ describe("project appearance propagation", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: /Purple/ }));
 
-    // Both surfaces update immediately — this is the regression the old
-    // per-component hook had: a write only showed up on the next remount.
     expect(screen.getByTestId("card")).toHaveAttribute("data-color", "#a855f7");
     expect(screen.getByTestId("rail")).toHaveAttribute("data-color", "#a855f7");
     expect(dbSetUiState).toHaveBeenCalledWith(`project.color:${PATH}`, "#a855f7");
@@ -191,7 +173,6 @@ describe("project appearance propagation", () => {
       </>,
     );
     await flushLoad();
-    // Three keys (color, image, image version) — once, not once per avatar.
     expect(vi.mocked(dbGetUiState)).toHaveBeenCalledTimes(3);
   });
 
@@ -209,8 +190,6 @@ describe("project appearance propagation", () => {
 
     const card = screen.getByTestId("card");
     expect(card).toHaveAttribute("data-image", "codemux.com");
-    // A token must accompany the image so a changed favicon re-fetches
-    // instead of the WebView serving the same cached bytes forever.
     expect(card.getAttribute("data-version")).toMatch(/^\d+$/);
     expect(dbSetUiState).toHaveBeenCalledWith(
       `project.image:${PATH}`,
@@ -237,10 +216,6 @@ describe("project appearance propagation", () => {
   });
 
   it("keeps a color picked during the initial load, and the persisted image", async () => {
-    // The in-flight read must not clobber the user's pick. Only the color
-    // was written while the read was in flight — the untouched persisted
-    // image (and its cache-bust token) must still come through, not be
-    // dropped because "an entry already exists".
     persisted[`project.color:${PATH}`] = "#ef4444";
     persisted[`project.image:${PATH}`] = "codemux.com";
     persisted[`project.image.v:${PATH}`] = "123";
@@ -258,8 +233,6 @@ describe("project appearance propagation", () => {
   });
 
   it("keeps the persisted color when an image change races the initial load", async () => {
-    // Inverse direction: the image (and token) were written mid-load; the
-    // untouched persisted color must still be restored.
     persisted[`project.color:${PATH}`] = "#14b8a6";
     persisted[`project.image:${PATH}`] = "old.example";
     persisted[`project.image.v:${PATH}`] = "123";
@@ -272,7 +245,6 @@ describe("project appearance propagation", () => {
 
     const card = screen.getByTestId("card");
     expect(card).toHaveAttribute("data-image", "new.example");
-    // The fresh token from the write wins over the stale persisted one.
     expect(card.getAttribute("data-version")).toMatch(/^\d+$/);
     expect(card.getAttribute("data-version")).not.toBe("123");
     expect(card).toHaveAttribute("data-color", "#14b8a6");

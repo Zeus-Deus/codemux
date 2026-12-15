@@ -12,7 +12,6 @@ export interface MobileHistorySource {
   entries: () => TrailEntry[];
   jump: (messageId: string) => Promise<void>;
 }
-// Ephemeral view bindings only; never persist transcript text or list instances.
 const sources = new Set<MobileHistorySource>();
 export function registerMobileHistory(source: MobileHistorySource) {
   sources.add(source);
@@ -56,7 +55,6 @@ export function useMobileHistory({
     return registerMobileHistory({
       workspaceId,
       viewport: () => listRef.current?.getScrollableNode(),
-      // Read on demand, not on each streaming character.
       entries: () => buildTrailEntries(current.current.slots),
       jump: async (messageId) => {
         const entry = buildTrailEntries(current.current.slots).find(

@@ -22,6 +22,8 @@ Make Codemux performant, reliable, and easy to use. Do not preserve complexity j
 
 ## UI Verification
 
+Run `npm run verify:feature` to list mock journeys. Use `npm run verify:feature -- chat` for the mapped tests or `npm run verify:feature -- chat --browser` for an isolated browser run. Substitute the relevant feature name.
+
 When `$CODEMUX` is set, use `codemux browser` instead of a system browser. For UI changes, run `npm run dev`, inspect `http://localhost:1420`, and capture visual evidence with `codemux browser screenshot`. The development server uses the Tauri mock; use `npm run tauri:dev` when real IPC is required. Stop the development server when finished. Run `codemux browser --help` to discover commands.
 
 ## Process Safety

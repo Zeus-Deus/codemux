@@ -99,8 +99,6 @@ describe("SkillRow", () => {
     expect(icon).toHaveAttribute("aria-label", "Symlinked skill");
   });
 
-  // ── Stage 5: disable toggle ──────────────────────────────────────
-
   it("renders disabled state: line-through name + badge + greyed row", () => {
     renderRow({ skill: makeSkill({ id: "demo" }), enabled: false });
     const row = screen.getByTestId("skill-row-demo");

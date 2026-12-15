@@ -66,7 +66,6 @@ describe("PermissionsSection", () => {
     expect(screen.getByText("User-wide")).toBeInTheDocument();
     expect(screen.getByText("This project (gitignored)")).toBeInTheDocument();
     expect(screen.getByText("This project (shared)")).toBeInTheDocument();
-    // The shared scope has no rules — it should explicitly say so.
     expect(
       screen.getAllByText(/no rules in this scope/i).length,
     ).toBeGreaterThan(0);
@@ -136,7 +135,6 @@ describe("PermissionsSection", () => {
     await waitFor(() => expect(screen.getByText("Bash")).toBeInTheDocument());
     expect(listToolPermissions).toHaveBeenCalledTimes(1);
 
-    // The first remove button belongs to the first user-wide rule, Bash.
     await user.click(screen.getAllByLabelText("Remove rule")[0]!);
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^Cancel$/i }));
@@ -168,9 +166,6 @@ describe("PermissionsSection", () => {
   });
 
   it("toasts, keeps the rule and closes the dialog when removal fails", async () => {
-    // I2 regression: prior behavior left the dialog open with no inline
-    // error feedback, and the user typically tried again and hit a
-    // confusing "rule not found" on the second attempt.
     vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
     vi.mocked(removeToolPermission).mockRejectedValue("disk full");
     const user = userEvent.setup();
@@ -193,8 +188,6 @@ describe("PermissionsSection", () => {
     expect(screen.getByText("Bash")).toBeInTheDocument();
   });
 
-  // ----- Edge cases ----------------------------------------------------
-
   it("renders the error banner when listToolPermissions rejects (does not crash)", async () => {
     vi.mocked(listToolPermissions).mockRejectedValue("backend exploded");
     render(<PermissionsSection projectRoot="/work/proj" />);
@@ -204,9 +197,7 @@ describe("PermissionsSection", () => {
       ).toBeInTheDocument(),
     );
     expect(screen.getByText(/backend exploded/)).toBeInTheDocument();
-    // The "Loading rules…" spinner is gone — we have an empty list.
     expect(screen.queryByText(/Loading rules/)).not.toBeInTheDocument();
-    // Group headings still render (with "No rules in this scope").
     expect(screen.getByText("User-wide")).toBeInTheDocument();
   });
 
@@ -215,8 +206,6 @@ describe("PermissionsSection", () => {
       tool_name: "Mystery",
       rule_content: null,
       behavior: "allow",
-      // Intentionally invalid — must be cast through unknown so the
-      // structural type-check accepts the broken shape.
       scope: "from-mars" as unknown as PermissionRule["scope"],
       source_path: "/oops",
     } as PermissionRule;
@@ -225,8 +214,6 @@ describe("PermissionsSection", () => {
     await waitFor(() =>
       expect(screen.getByText("Bash")).toBeInTheDocument(),
     );
-    // The rule with the bogus scope drops on the floor; the other
-    // rule still renders.
     expect(screen.queryByText("Mystery")).not.toBeInTheDocument();
   });
 
@@ -243,18 +230,11 @@ describe("PermissionsSection", () => {
     expect(trash.className).toContain("focus-visible:opacity-100");
     expect(trash.className).toContain("group-focus-within:opacity-100");
 
-    // Programmatic focus is the closest jsdom analogue of `userEvent.tab()`
-    // for our purposes — it activates `:focus-within` on the parent
-    // <li>, which the group-focus-within selector targets.
     trash.focus();
     expect(trash).toHaveFocus();
   });
 
   it("switching projectRoot closes an open dialog and re-fetches with the new root", async () => {
-    // I3 regression: a user who opened the confirm dialog and then
-    // switched workspaces would otherwise commit the removal against
-    // the new project's path with the old rule's `scope`, which
-    // resolves to a different file.
     vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
     const user = userEvent.setup();
 

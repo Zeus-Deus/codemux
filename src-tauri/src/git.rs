@@ -35,8 +35,6 @@ pub struct BaseBranchDiff {
     pub merge_base_commit: String,
 }
 
-/// One file's diff for the diff pane. `truncated` means `diff` holds only
-/// the first lines, see [`MAX_FILE_DIFF_LINES`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDiff {
     pub diff: String,
@@ -59,8 +57,6 @@ pub struct GitBranchInfo {
     pub has_upstream: bool,
 }
 
-/// One commit as the create-pull-request form reads it: what it says,
-/// and what it said at length. `body` is empty when the commit had none.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitSummary {
     pub short_hash: String,
@@ -95,8 +91,6 @@ pub(crate) fn sanitize_branch_for_worktree_path(branch: &str) -> String {
         .collect()
 }
 
-/// The agent-process kind on every git Codemux starts. Diagnostic only, like
-/// every `CODEMUX_AGENT_PROCESS` value.
 pub(crate) const GIT_PROCESS_KIND: &str = "git-hook";
 
 /// Builds every git command Codemux runs, in the app, the CLI and
@@ -143,12 +137,7 @@ fn add_git_environment(cmd: &mut Command) {
     cmd.envs(fsmonitor_off_env(std::env::var_os("GIT_CONFIG_COUNT").as_deref()));
 }
 
-/// `GIT_CONFIG_*` entries that turn `core.fsmonitor` off, numbered after
-/// `inherited` entries. A malformed inherited count already makes git
-/// refuse to run, so it is left as it is.
 fn fsmonitor_off_env(inherited: Option<&std::ffi::OsStr>) -> Vec<(String, String)> {
-    // Git reads the count with `strtoul`: leading spaces are skipped and an
-    // empty value means none.
     let index = match inherited.map(|count| count.to_str().map(str::trim_start)) {
         None | Some(Some("")) => 0,
         Some(Some(count)) => match count.parse::<usize>() {
@@ -167,14 +156,12 @@ fn fsmonitor_off_env(inherited: Option<&std::ffi::OsStr>) -> Vec<(String, String
 pub(crate) fn git_command_with_args(args: &[&str]) -> Command {
     let mut cmd = git_command();
     if args.starts_with(&["--literal-pathspecs"]) {
-        // Git rejects both of these inherited pathspec modes in literal mode.
         cmd.env_remove("GIT_GLOB_PATHSPECS").env_remove("GIT_ICASE_PATHSPECS");
     }
     cmd.args(args);
     cmd
 }
 
-/// Tokio form of [`git_command`].
 pub(crate) fn git_command_tokio() -> tokio::process::Command {
     git_command().into()
 }
@@ -196,23 +183,12 @@ pub(crate) fn source_control_cli_command(program: &str) -> Command {
 #[path = "git_command_tests.rs"]
 mod command_tests;
 
-/// Deadline for git that only reads or writes the local repository. Healthy
-/// commands finish in well under a second even on large checkouts; this only
-/// stops git that is stuck on something it ran, such as a hung
-/// `core.fsmonitor` or textconv driver.
 const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// Deadline for git that talks to a remote or runs repository hooks (a
-/// pre-commit or post-checkout hook may run a whole test suite or install).
-/// Generous enough for a slow first push; it only bounds a hang.
 const GIT_LONG_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// Global options before the subcommand that take their value as the next
-/// argument.
 const GIT_GLOBAL_OPTIONS_WITH_VALUE: &[&str] =
     &["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"];
 
-/// The subcommand of a git command line, skipping global options, and the
-/// argument after it.
 fn git_subcommand(cmd: &Command) -> (Option<String>, Option<String>) {
     let mut args = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned());
     while let Some(arg) = args.next() {
@@ -225,7 +201,6 @@ fn git_subcommand(cmd: &Command) -> (Option<String>, Option<String>) {
     (None, None)
 }
 
-/// Picks the deadline for a fully configured git command from its subcommand.
 fn git_timeout(cmd: &Command) -> Duration {
     let long = match git_subcommand(cmd) {
         (Some(sub), next) => match sub.as_str() {
@@ -240,9 +215,6 @@ fn git_timeout(cmd: &Command) -> Duration {
     if long { GIT_LONG_TIMEOUT } else { GIT_LOCAL_TIMEOUT }
 }
 
-/// Runs a fully configured git command like `Command::output`, but with
-/// stdin closed and a deadline chosen by [`git_timeout`]. Git still running
-/// at the deadline is killed and reported as timed out.
 fn git_output(cmd: Command) -> Result<std::process::Output, String> {
     let timeout = git_timeout(&cmd);
     git_output_within(cmd, timeout)
@@ -257,7 +229,6 @@ fn git_output_within(cmd: Command, timeout: Duration) -> Result<std::process::Ou
             "git {subcommand} did not finish within {} and was stopped",
             describe_duration(timeout)
         ),
-        // `output_timed` keeps all output, so it never reports this.
         TimedFailure::OutputTooLarge { stream, .. } => format!("git {subcommand} {stream} was too large"),
     })
 }
@@ -287,7 +258,6 @@ fn run_git(repo_path: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
 }
 
-/// Run git and return stdout even on non-zero exit (for commands where failure is expected).
 fn run_git_permissive(repo_path: &Path, args: &[&str]) -> String {
     let mut cmd = git_command();
     cmd.args(args).current_dir(repo_path);
@@ -298,8 +268,6 @@ fn run_git_permissive(repo_path: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// The branch checked out at `repo_path`, or `None` when HEAD is detached
-/// or the path isn't a git checkout.
 pub fn current_branch(repo_path: &Path) -> Option<String> {
     Some(run_git_permissive(repo_path, &["branch", "--show-current"])).filter(|b| !b.is_empty())
 }
@@ -328,7 +296,6 @@ pub fn git_clone(remote_url: &str, target_dir: &Path) -> Result<String, String> 
         return Err("git_clone: remote_url cannot start with '-'".into());
     }
     if target_dir.exists() {
-        // Don't clobber — caller should have picked a fresh path.
         return Err(format!(
             "git_clone: target directory already exists: {}",
             target_dir.display()
@@ -336,9 +303,6 @@ pub fn git_clone(remote_url: &str, target_dir: &Path) -> Result<String, String> 
     }
     #[cfg(test)]
     {
-        // Test hook — short-circuit BEFORE spawning git so unit
-        // tests don't need network or git installed. Real callers
-        // never hit this because they pass non-test markers.
         if remote_url.starts_with("test://") {
             return Ok(target_dir.to_string_lossy().to_string());
         }
@@ -353,24 +317,18 @@ pub fn git_clone(remote_url: &str, target_dir: &Path) -> Result<String, String> 
         format!("git_clone: failed to create parent {}: {e}", parent.display())
     })?;
     let target_str = target_dir.to_string_lossy().to_string();
-    // Use `--no-checkout` so the worktree-add we'll do next chooses
-    // the right branch — clone's default checkout of the remote's
-    // HEAD branch is wasted work for our flow.
     let mut cmd = git_command();
     cmd.args(["clone", "--no-checkout", "--", remote_url, &target_str])
         .current_dir(parent);
     let output = match git_output(cmd) {
         Ok(output) => output,
         Err(e) => {
-            // A clone stopped at its deadline leaves a partial directory.
             let _ = std::fs::remove_dir_all(target_dir);
             return Err(format!("git_clone: {e}"));
         }
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        // Best-effort cleanup so a half-cloned dir doesn't poison
-        // the next attempt.
         let _ = std::fs::remove_dir_all(target_dir);
         return Err(format!(
             "git clone failed: {}",
@@ -401,8 +359,6 @@ mod git_clone_input_validation {
 
     #[test]
     fn target_dir_must_not_exist() {
-        // `test://` short-circuits after the precondition checks, so no git
-        // or network is needed.
         let tmp = tempfile::tempdir().unwrap();
         let err = git_clone("test://foo", tmp.path()).unwrap_err();
         assert!(err.contains("already exists"), "got: {err}");
@@ -411,7 +367,6 @@ mod git_clone_input_validation {
     }
 }
 
-/// Run git and return (stdout, stderr, success) regardless of exit code.
 fn run_git_full(repo_path: &Path, args: &[&str]) -> Result<(String, String, bool), String> {
     let mut cmd = git_command();
     cmd.args(args).current_dir(repo_path);
@@ -443,7 +398,6 @@ fn run_git_full(repo_path: &Path, args: &[&str]) -> Result<(String, String, bool
 /// conventional default and what `git push` targets when no remote is
 /// specified.
 fn resolve_upstream_ref(repo_path: &Path) -> Option<String> {
-    // Preferred path: branch.<name>.{remote,merge} is configured.
     let upstream = run_git_permissive(
         repo_path,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
@@ -452,8 +406,6 @@ fn resolve_upstream_ref(repo_path: &Path) -> Option<String> {
         return Some(upstream);
     }
 
-    // Fallback path: look for a same-named remote-tracking ref. Empty branch
-    // name means detached HEAD — nothing to resolve.
     let branch = run_git_permissive(repo_path, &["branch", "--show-current"]);
     if branch.is_empty() {
         return None;
@@ -461,8 +413,6 @@ fn resolve_upstream_ref(repo_path: &Path) -> Option<String> {
 
     let remotes_raw = run_git_permissive(repo_path, &["remote"]);
     let mut remotes: Vec<&str> = remotes_raw.lines().filter(|r| !r.is_empty()).collect();
-    // Probe origin first; it's the conventional default and avoids
-    // surprising the user when multiple remotes have the same branch.
     remotes.sort_by_key(|r| if *r == "origin" { 0 } else { 1 });
 
     for remote in remotes {
@@ -499,8 +449,6 @@ fn staged_numstat(repo_path: &Path) -> Result<String, String> {
         if run_git(repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
             return Err(head_error);
         }
-        // Without `-w` nothing is written; the id follows the repository's
-        // hash algorithm.
         let empty_tree = run_git(repo_path, &["hash-object", "-t", "tree", "--stdin"])?;
         run_git(repo_path, &[&DIFF[..], &["-z", &empty_tree, "--"]].concat())
     })
@@ -517,7 +465,6 @@ pub fn git_status(repo_path: &Path) -> Result<Vec<GitFileStatus>, String> {
     let output = run_git(repo_path, &["status", "--porcelain=v1", "-z"])?;
     let mut files = parse_porcelain_status(&output);
 
-    // Merge per-file diff stats
     let unstaged_stats = unstaged_numstat(repo_path).unwrap_or_default();
     let staged_stats = staged_numstat(repo_path).unwrap_or_default();
     let per_file = parse_numstat_per_file(&unstaged_stats, &staged_stats);
@@ -530,13 +477,8 @@ pub fn git_status(repo_path: &Path) -> Result<Vec<GitFileStatus>, String> {
     Ok(files)
 }
 
-/// The diff pane renders every line it gets and re-reads the open file every
-/// few seconds, so a regenerated lockfile or a minified bundle would freeze
-/// it. A file's diff stops at whichever of these comes first, on a line
-/// boundary. The byte limit matches the per-file limit of turn diffs.
 const MAX_FILE_DIFF_LINES: usize = 5_000;
 const MAX_FILE_DIFF_BYTES: usize = 512 * 1024;
-/// How much of git's stderr a failed diff reports.
 const MAX_DIFF_STDERR_BYTES: u64 = 16 * 1024;
 
 /// Runs a single-file `git diff` and keeps at most [`MAX_FILE_DIFF_LINES`]
@@ -561,10 +503,6 @@ fn run_git_diff_capped_to(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to run git: {e}"))?;
-    // Drained alongside stdout: an external diff or textconv driver that
-    // writes a lot to stderr would otherwise block on a full pipe before it
-    // closes stdout, and the read below would wait forever. Only the start
-    // is kept, for the error message.
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let stderr_reader = std::thread::spawn(move || {
         let mut head = Vec::new();
@@ -575,7 +513,6 @@ fn run_git_diff_capped_to(
     let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout is piped"));
     let read = read_lines_capped(&mut stdout, max_lines, max_bytes);
     drop(stdout);
-    // Anything but a complete read leaves git with output nobody will read.
     if !matches!(read, Ok((_, false))) {
         let _ = child.kill();
     }
@@ -583,19 +520,13 @@ fn run_git_diff_capped_to(
     let (kept, truncated) = read.map_err(|e| format!("Failed to read git diff: {e}"))?;
     let status = status.map_err(|e| format!("Failed to run git: {e}"))?;
     if !truncated && !status.success() {
-        // Git has exited, so its stderr is closed unless a helper it
-        // started still holds it.
         let stderr = stderr_reader.join().unwrap_or_default();
         let stderr = String::from_utf8_lossy(&stderr);
         return Err(format!("git {} failed: {}", args.first().unwrap_or(&""), stderr.trim()));
     }
-    // Otherwise the drain thread finishes on its own when the pipe closes.
     Ok(FileDiff { diff: String::from_utf8_lossy(&kept).trim_end().to_string(), truncated })
 }
 
-/// Reads whole lines until EOF or until the next line would pass
-/// `max_lines` or `max_bytes`. Returns the lines and whether it stopped
-/// early.
 fn read_lines_capped(
     reader: &mut impl std::io::BufRead,
     max_lines: usize,
@@ -607,8 +538,6 @@ fn read_lines_capped(
     let mut lines = 0;
     loop {
         line.clear();
-        // One byte past the budget is enough to tell that a line won't fit,
-        // without reading the whole of a minified one-line file.
         let budget = (max_bytes - kept.len() + 1) as u64;
         let read = reader.by_ref().take(budget).read_until(b'\n', &mut line)?;
         if read == 0 {
@@ -660,7 +589,6 @@ pub fn git_unstage(repo_path: &Path, files: &[String]) -> Result<(), String> {
     let mut args: Vec<&str> = vec!["--literal-pathspecs", "restore", "--staged", "--"];
     args.extend(files.iter().map(|f| f.as_str()));
     if run_git(repo_path, &args).is_err() {
-        // Fallback for newly added files on older git versions
         let mut rm_args: Vec<&str> = vec!["--literal-pathspecs", "rm", "--cached", "--"];
         rm_args.extend(files.iter().map(|f| f.as_str()));
         run_git(repo_path, &rm_args)?;
@@ -724,58 +652,20 @@ pub fn git_stash_pop(repo_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// ── Run checkpoints (issue #80) ─────────────────────────────────────
-//
-// Non-destructive working-tree snapshots taken in the background when
-// an agent-chat run starts, so the user can roll back everything the
-// run changed. Three invariants drive the implementation:
-//
-//   1. Creating a checkpoint must NOT disturb the user's index,
-//      worktree, or stash list. `git stash create` would qualify but
-//      ignores untracked files, so we instead build a snapshot commit
-//      through a temporary index (`GIT_INDEX_FILE`), which git treats
-//      as a fully independent staging area.
-//   2. The snapshot must survive `git gc` — it is anchored on a
-//      dedicated shadow ref under `refs/codemux/`.
-//   3. No hooks may fire (the user's `pre-commit` must not run on a
-//      background snapshot) — `git commit-tree` is plumbing and runs
-//      none.
-
-/// Ref namespace for run-start checkpoints.
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/codemux/checkpoints";
-/// Ref namespace for the safety snapshots taken right before a restore.
 pub const PRE_RESTORE_REF_PREFIX: &str = "refs/codemux/pre-restore";
-/// Ref namespace for the safety snapshots taken before compensating a
-/// revert whose provider rollback failed. A SIBLING of
-/// [`PRE_RESTORE_REF_PREFIX`] rather than a child of the per-thread ref:
-/// `refs/codemux/pre-restore/<thread>` is a loose ref (a file), so any
-/// `refs/codemux/pre-restore/<thread>/…` name is a directory/file conflict
-/// git refuses to create.
 pub const PRE_RESTORE_FAILED_REF_PREFIX: &str = "refs/codemux/pre-restore-failed";
-/// Namespace for exact pre-dispatch checkpoints, one ref per accepted turn.
 pub const TURN_CHECKPOINT_REF_PREFIX: &str = "refs/codemux/turn-checkpoints";
-/// How many refs to keep per namespace when pruning.
 pub const CHECKPOINT_KEEP_PER_NAMESPACE: usize = 20;
 
-/// A created working-tree snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCheckpoint {
-    /// Fully-qualified ref anchoring the snapshot (gc protection).
     pub ref_name: String,
-    /// Commit object whose tree is the full worktree content
-    /// (tracked changes + untracked non-ignored files).
     pub snapshot_commit: String,
-    /// `HEAD` at snapshot time. Restore moves the branch back here,
-    /// undoing any commits the run made.
     pub head_commit: String,
-    /// Checked-out branch at snapshot time (`None` when detached).
     pub branch: Option<String>,
 }
 
-/// Sanitize an arbitrary id (e.g. an agent-chat thread id) into a
-/// single safe ref component. Conservative: anything outside
-/// `[A-Za-z0-9_-]` becomes `-`, which sidesteps every
-/// `git check-ref-format` rule (`..`, `@{`, leading `.`, `*.lock`, …).
 pub fn sanitize_ref_component(raw: &str) -> String {
     let mut out: String = raw
         .chars()
@@ -796,12 +686,10 @@ pub fn sanitize_ref_component(raw: &str) -> String {
     }
 }
 
-/// Full checkpoint ref for a thread id.
 pub fn checkpoint_ref_name(thread_id: &str) -> String {
     format!("{CHECKPOINT_REF_PREFIX}/{}", sanitize_ref_component(thread_id))
 }
 
-/// Full checkpoint ref for a particular accepted turn.
 pub fn turn_checkpoint_ref_name(thread_id: &str, turn_index: i64) -> String {
     format!(
         "{TURN_CHECKPOINT_REF_PREFIX}/{}/{turn_index}",
@@ -809,13 +697,10 @@ pub fn turn_checkpoint_ref_name(thread_id: &str, turn_index: i64) -> String {
     )
 }
 
-/// Full pre-restore safety ref for a thread id.
 pub fn pre_restore_ref_name(thread_id: &str) -> String {
     format!("{PRE_RESTORE_REF_PREFIX}/{}", sanitize_ref_component(thread_id))
 }
 
-/// Full safety ref for the compensating restore after a failed provider
-/// rollback.
 pub fn pre_restore_failed_ref_name(thread_id: &str) -> String {
     format!(
         "{PRE_RESTORE_FAILED_REF_PREFIX}/{}",
@@ -823,14 +708,10 @@ pub fn pre_restore_failed_ref_name(thread_id: &str) -> String {
     )
 }
 
-/// Drop one fully-qualified checkpoint ref. Deleting a missing ref is a
-/// successful no-op in git, which makes cleanup naturally idempotent.
 pub fn git_checkpoint_delete_ref(repo_path: &Path, ref_name: &str) -> Result<(), String> {
     run_git(repo_path, &["update-ref", "-d", ref_name]).map(|_| ())
 }
 
-/// Run git with a private index file so staging operations never touch
-/// the user's real index.
 fn run_git_with_index(
     repo_path: &Path,
     index_file: &Path,
@@ -850,7 +731,6 @@ fn run_git_with_index(
     Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
 }
 
-/// Stamp `dest` with `src`'s modification time. Returns whether it worked.
 fn copy_mtime(src: &Path, dest: &Path) -> bool {
     let Ok(mtime) = std::fs::metadata(src).and_then(|m| m.modified()) else {
         return false;
@@ -862,26 +742,15 @@ fn copy_mtime(src: &Path, dest: &Path) -> bool {
         .is_ok()
 }
 
-/// Snapshot the full working-tree state (staged + unstaged + untracked,
-/// `.gitignore` respected) into a commit anchored at `full_ref`,
-/// without touching the user's index, worktree, or stash list.
-///
-/// Returns `Ok(None)` when there is nothing snapshottable — the path
-/// is not inside a git repo, or the repo has an unborn HEAD (no
-/// commits yet). Callers treat `None` as "checkpoint skipped".
 pub fn git_checkpoint_create(
     repo_path: &Path,
     full_ref: &str,
     message: &str,
 ) -> Result<Option<GitCheckpoint>, String> {
-    // Resolve the worktree root; failure means "not a git repo" and
-    // also covers bare repos (no toplevel → nothing to snapshot).
     let Ok(toplevel) = run_git(repo_path, &["rev-parse", "--show-toplevel"]) else {
         return Ok(None);
     };
     let repo = Path::new(&toplevel);
-    // Unborn HEAD (fresh `git init`, zero commits): there is no parent
-    // to anchor the snapshot to and no baseline to roll back to.
     let Ok(head) = run_git(repo, &["rev-parse", "HEAD"]) else {
         return Ok(None);
     };
@@ -898,10 +767,6 @@ pub fn git_checkpoint_create(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    // Per-call monotonic suffix so two concurrent checkpoint operations
-    // in the same process never share a temp-index path (and thus never
-    // collide on its `.lock`). `nanos` alone is insufficient under a
-    // coarse/contended clock — two threads can read the same value.
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_index = std::env::temp_dir().join(format!(
@@ -910,11 +775,6 @@ pub fn git_checkpoint_create(
     ));
 
     let result = (|| -> Result<String, String> {
-        // Seed the temp index from the real one when possible: the
-        // copied stat cache means the following `add -A` only rehashes
-        // files that actually changed, instead of the whole repo.
-        // Index writes are atomic (write + rename), so a concurrent
-        // git process can't hand us a torn file.
         let index_rel = run_git(repo, &["rev-parse", "--git-path", "index"])?;
         let real_index = {
             let p = PathBuf::from(&index_rel);
@@ -927,30 +787,15 @@ pub fn git_checkpoint_create(
         if real_index.exists() {
             std::fs::copy(&real_index, &tmp_index)
                 .map_err(|e| format!("Failed to copy index for checkpoint: {e}"))?;
-            // Carry the real index's mtime onto the copy. Git only trusts a
-            // cached stat when the entry is older than the index that
-            // recorded it; an entry at or after the index mtime is "racily
-            // clean" and gets rehashed. `fs::copy` stamps the copy with
-            // *now*, which silently promotes every racily-clean entry to
-            // trusted — so a file rewritten in the same second as the real
-            // index write, at the same size, would stat as unchanged and the
-            // checkpoint would snapshot its stale content. A revert would
-            // then restore the wrong bytes.
             if !copy_mtime(&real_index, &tmp_index) {
-                // Can't reproduce the mtime, so the stat cache can't be
-                // trusted: start from a cache-less index and rehash instead.
                 let _ = std::fs::remove_file(&tmp_index);
                 run_git_with_index(repo, &tmp_index, &["read-tree", "HEAD"])?;
             }
         } else {
             run_git_with_index(repo, &tmp_index, &["read-tree", "HEAD"])?;
         }
-        // Stage everything (tracked modifications, deletions, and
-        // untracked files) into the PRIVATE index only.
         run_git_with_index(repo, &tmp_index, &["add", "-A"])?;
         let tree = run_git_with_index(repo, &tmp_index, &["write-tree"])?;
-        // Plumbing commit: no hooks, forced identity so a machine
-        // without user.name/email configured still checkpoints.
         let snapshot = run_git(
             repo,
             &[
@@ -969,7 +814,6 @@ pub fn git_checkpoint_create(
         run_git(repo, &["update-ref", full_ref, &snapshot])?;
         Ok(snapshot)
     })();
-    // Always clean up the temp index, success or failure.
     let _ = std::fs::remove_file(&tmp_index);
     let snapshot_commit = result?;
 
@@ -981,19 +825,6 @@ pub fn git_checkpoint_create(
     }))
 }
 
-/// Roll the working tree back to a checkpoint created by
-/// [`git_checkpoint_create`].
-///
-/// Effect: worktree content == snapshot, run-created files deleted
-/// (ignored files spared), run-made commits undone (branch reset to
-/// `head_commit`), and the restored pre-run dirty state shown as
-/// unstaged changes / untracked files. The pre-run staged-vs-unstaged
-/// split is flattened to unstaged — the snapshot records one tree,
-/// not the index.
-///
-/// Before mutating anything, the CURRENT state is snapshotted to
-/// `safety_ref` (parented on the run's last commit), so a restore is
-/// itself recoverable.
 pub fn git_checkpoint_restore(
     repo_path: &Path,
     snapshot_commit: &str,
@@ -1010,9 +841,6 @@ pub fn git_checkpoint_restore(
     )
 }
 
-/// Restore when the caller has already created and verified its safety
-/// snapshot. Keeping this separate prevents the per-turn revert path from
-/// scanning and snapshotting a large worktree twice before provider rollback.
 pub(crate) fn git_checkpoint_restore_with_existing_safety(
     repo_path: &Path,
     snapshot_commit: &str,
@@ -1033,8 +861,6 @@ fn git_checkpoint_restore_inner(
         .map_err(|_| "Cannot restore: not a git repository".to_string())?;
     let repo = Path::new(&toplevel);
 
-    // Both commits must still exist (a pruned checkpoint after `git gc`
-    // would otherwise fail halfway through the restore).
     for (label, commit) in [("snapshot", snapshot_commit), ("base", head_commit)] {
         run_git(repo, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).map_err(|_| {
             format!(
@@ -1043,8 +869,6 @@ fn git_checkpoint_restore_inner(
         })?;
     }
 
-    // Same-branch guard: restoring a snapshot from branch A while B is
-    // checked out would silently reset B to A-era content.
     let current = run_git_permissive(repo, &["branch", "--show-current"]);
     let expected = branch.unwrap_or("");
     if current != expected {
@@ -1055,9 +879,6 @@ fn git_checkpoint_restore_inner(
         ));
     }
 
-    // Safety net: snapshot the CURRENT state (including any commits the
-    // run made — they stay reachable through this ref's parent chain)
-    // before we start rewriting the worktree. Best-effort.
     if let Some(safety_ref) = safety_ref {
         if let Err(error) =
             git_checkpoint_create(repo, safety_ref, "codemux pre-restore safety snapshot")
@@ -1066,27 +887,12 @@ fn git_checkpoint_restore_inner(
         }
     }
 
-    // 1. Worktree + index → snapshot tree. `read-tree --reset -u` is
-    //    the plumbing behind `reset --hard`: it overwrites local
-    //    modifications and deletes files tracked in the old index that
-    //    are absent from the snapshot.
     run_git(repo, &["read-tree", "--reset", "-u", snapshot_commit])?;
-    // 2. Delete run-created files. After step 1 the index == snapshot
-    //    tree, so anything untracked now did not exist at checkpoint
-    //    time. No `-x`: ignored files (node_modules, build dirs, …)
-    //    are spared.
     run_git(repo, &["clean", "-fd"])?;
-    // 3. Move the branch back to the pre-run commit and reset the
-    //    index to it, leaving the snapshot content in the worktree as
-    //    unstaged changes. Formerly-untracked files fall out of the
-    //    index here and show as untracked again.
     run_git(repo, &["reset", "--mixed", head_commit])?;
     Ok(())
 }
 
-/// Delete all but the newest `keep` refs under `namespace` (ordered by
-/// committer date, newest first). Returns the deleted ref names so the
-/// caller can drop matching bookkeeping rows.
 pub fn git_checkpoint_prune(
     repo_path: &Path,
     namespace: &str,
@@ -1110,37 +916,19 @@ pub fn git_checkpoint_prune(
 }
 
 pub fn git_discard_file(repo_path: &Path, file: &str) -> Result<(), String> {
-    // Try git restore first (works for tracked files)
     let restore = run_git(repo_path, &["--literal-pathspecs", "restore", "--", file]);
     if restore.is_ok() {
         return Ok(());
     }
-    // For untracked files, try clean
     run_git(repo_path, &["--literal-pathspecs", "clean", "-f", "--", file])?;
     Ok(())
 }
 
-/// The commits this branch has that `base` does not, newest first.
-///
-/// The create-pull-request form needs the set bounded by the base branch
-/// (not the last N commits, which on a one-commit branch is mostly
-/// someone else's history), and each commit's body as well as its
-/// subject (the form drafts a description out of them).
-///
-/// Fields are joined with US (`\x1f`) and records with RS (`\x1e`),
-/// because a commit body contains newlines and very often contains every
-/// other separator a person would reach for.
 pub fn git_commits_ahead(
     repo_path: &Path,
     base: &str,
     limit: usize,
 ) -> Result<Vec<CommitSummary>, String> {
-    // `resolve_base_ref` prefers `origin/<base>`: the pull request will be
-    // opened against the remote's branch, and a local `main` that hasn't
-    // been pulled in a week would report commits as "ahead" that the base
-    // already has. A base that resolves to neither is not an error the
-    // user can act on here — the form simply drafts from the branch name
-    // instead, so an empty set is the honest answer.
     let Ok(base_ref) = resolve_base_ref(repo_path, base) else {
         return Ok(Vec::new());
     };
@@ -1178,9 +966,6 @@ pub fn git_commits_ahead(
     Ok(commits)
 }
 
-/// What a pull request from HEAD against `base` would contain, as text
-/// an agent can read: the commit messages, the per-file stat and the
-/// patch. Measured from the merge base, the same range the host shows.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BranchChangeText {
     pub log: String,
@@ -1235,8 +1020,6 @@ pub fn git_branch_info(repo_path: &Path) -> Result<GitBranchInfo, String> {
     })
 }
 
-// ---- Parsing helpers ----
-
 fn parse_porcelain_status(output: &str) -> Vec<GitFileStatus> {
     let mut results = Vec::new();
     let mut records = output.split_terminator('\0');
@@ -1247,20 +1030,16 @@ fn parse_porcelain_status(output: &str) -> Vec<GitFileStatus> {
         let index_status = record.as_bytes()[0];
         let worktree_status = record.as_bytes()[1];
         let path = record[3..].to_string();
-        // In porcelain -z the destination is first, followed by a separate
-        // source record for a rename/copy. Literal arrows are ordinary names.
         if matches!(index_status, b'R' | b'C') || matches!(worktree_status, b'R' | b'C') {
             records.next();
         }
 
         let (status, conflict_type) = match (index_status, worktree_status) {
-            // Conflict codes — must be checked before single-letter matches
             (b'U', b'U') => (FileStatus::Conflicted, Some("both_modified".to_string())),
             (b'A', b'A') => (FileStatus::Conflicted, Some("both_added".to_string())),
             (b'D', b'D') => (FileStatus::Conflicted, Some("both_deleted".to_string())),
             (b'U', b'D') | (b'D', b'U') => (FileStatus::Conflicted, Some("deleted_by_them".to_string())),
             (b'U', b'A') | (b'A', b'U') => (FileStatus::Conflicted, Some("added_by_them".to_string())),
-            // Normal status codes
             (b'?', b'?') => (FileStatus::Untracked, None),
             (b'A', _) => (FileStatus::Added, None),
             (b'R', _) | (_, b'R') => (FileStatus::Renamed, None),
@@ -1270,13 +1049,10 @@ fn parse_porcelain_status(output: &str) -> Vec<GitFileStatus> {
             _ => (FileStatus::Modified, None),
         };
 
-        // Conflicted files belong to neither staged nor unstaged — they have their own section
         let (is_staged, is_unstaged) = if status == FileStatus::Conflicted {
             (false, false)
         } else {
-            // X column: staged status (anything except ' ' and '?' means staged)
             let staged = index_status != b' ' && index_status != b'?';
-            // Y column: unstaged status (anything except ' ' means unstaged; '?' = untracked = unstaged)
             let unstaged = worktree_status != b' ';
             (staged, unstaged)
         };
@@ -1286,8 +1062,6 @@ fn parse_porcelain_status(output: &str) -> Vec<GitFileStatus> {
     results
 }
 
-/// Parse `git diff --numstat -z`, whose rename/copy records contain an
-/// empty path field followed by separate old and new path records.
 fn parse_numstat_per_file(unstaged: &str, staged: &str) -> std::collections::HashMap<String, (u32, u32)> {
     let mut map = std::collections::HashMap::new();
     for output in [unstaged, staged] {
@@ -1308,7 +1082,6 @@ fn parse_numstat_per_file(unstaged: &str, staged: &str) -> std::collections::Has
                 path
             };
             let entry = map.entry(path.to_string()).or_insert((0u32, 0u32));
-            // Binary files report "-" for both counts.
             entry.0 += additions.parse::<u32>().unwrap_or(0);
             entry.1 += deletions.parse::<u32>().unwrap_or(0);
         }
@@ -1316,14 +1089,12 @@ fn parse_numstat_per_file(unstaged: &str, staged: &str) -> std::collections::Has
     map
 }
 
-/// Total additions and deletions in `--numstat -z` output.
 fn numstat_totals(output: &str) -> (u32, u32) {
     parse_numstat_per_file(output, "")
         .values()
         .fold((0, 0), |(adds, dels), (a, d)| (adds + a, dels + d))
 }
 
-/// Parse `git diff --name-status -z` (also used by `diff-tree`).
 fn parse_name_status(output: &str) -> Vec<GitFileStatus> {
     let mut files = Vec::new();
     let mut records = output.split_terminator('\0');
@@ -1358,7 +1129,6 @@ fn parse_name_status(output: &str) -> Vec<GitFileStatus> {
     files
 }
 
-/// Resolve a base branch ref, trying origin/<branch> first, then local.
 fn resolve_base_ref(repo_path: &Path, base_branch: &str) -> Result<String, String> {
     check_refs(&[("base", base_branch)])?;
     let remote_ref = format!("origin/{}", base_branch);
@@ -1411,7 +1181,6 @@ pub fn git_diff_base_branch_file(repo_path: &Path, base_branch: &str, file_path:
 }
 
 pub fn git_default_branch(repo_path: &Path) -> Result<String, String> {
-    // Try symbolic-ref first
     let (stdout, _, ok) = run_git_full(repo_path, &["symbolic-ref", "refs/remotes/origin/HEAD"])?;
     if ok && !stdout.is_empty() {
         if let Some(branch) = stdout.strip_prefix("refs/remotes/origin/") {
@@ -1421,7 +1190,6 @@ pub fn git_default_branch(repo_path: &Path) -> Result<String, String> {
             }
         }
     }
-    // Fallback: check which common branches exist
     let branches = git_list_branches(repo_path, false).unwrap_or_default();
     if branches.iter().any(|b| b == "main") {
         return Ok("main".to_string());
@@ -1431,8 +1199,6 @@ pub fn git_default_branch(repo_path: &Path) -> Result<String, String> {
     }
     Ok("main".to_string())
 }
-
-// ---- Merge conflict operations ----
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConflictFile {
@@ -1448,7 +1214,6 @@ pub struct MergeState {
     pub conflicted_files: Vec<ConflictFile>,
 }
 
-/// Get the actual git directory (handles worktrees where .git is a file).
 fn resolve_git_dir(repo_path: &Path) -> Result<PathBuf, String> {
     git_path(repo_path, "--git-dir").ok_or_else(|| "could not locate checkout git directory".to_string())
 }
@@ -1483,10 +1248,6 @@ pub fn get_merge_state(repo_path: &Path) -> Result<MergeState, String> {
     Ok(MergeState { is_merging, is_rebasing, merge_head, conflicted_files })
 }
 
-/// Branch names that come from a picker or a remote's branch list pass
-/// [`check_ref_text`] before git sees them, so none is read as an option.
-///
-/// [`check_ref_text`]: crate::workspace_service::check_ref_text
 fn check_refs(refs: &[(&str, &str)]) -> Result<(), String> {
     refs.iter().try_for_each(|(field, value)| crate::workspace_service::check_ref_text(field, value))
 }
@@ -1504,10 +1265,8 @@ pub fn abort_merge(repo_path: &Path) -> Result<(), String> {
 pub fn continue_merge(repo_path: &Path, message: &str) -> Result<(), String> {
     let git_dir = resolve_git_dir(repo_path)?;
     if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
-        // For rebase, continue with the current state
         run_git(repo_path, &["rebase", "--continue"])?;
     } else {
-        // For merge, commit with the provided message
         run_git(repo_path, &["commit", "-m", message])?;
     }
     Ok(())
@@ -1577,10 +1336,6 @@ fn git_path(dir: &Path, flag: &str) -> Option<PathBuf> {
     path_from_git_bytes(git_line(dir, &["rev-parse", "--path-format=absolute", flag])?)
 }
 
-/// The single line a successful git command printed, as raw bytes. Only
-/// the final line terminator is removed — on Unix just the LF, since a path
-/// there may end in a CR — so whitespace, newlines and non-UTF-8 bytes in
-/// a path or ref name survive.
 fn git_line(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = git_command();
     cmd.args(args).current_dir(dir);
@@ -1598,18 +1353,12 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-// ---- Worktree operations ----
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BranchDetail {
     pub name: String,
     pub last_commit_unix: i64,
     pub is_local: bool,
     pub is_remote: bool,
-    /// True for the local branch currently checked out at the repo path
-    /// this list was built from. Detached HEAD leaves every entry false.
-    /// The composer's base-branch pill seeds from this so "current
-    /// checkout" shows the branch the user would actually work in.
     pub is_head: bool,
 }
 
@@ -1694,10 +1443,6 @@ pub fn git_list_branches(repo_path: &Path, remote: bool) -> Result<Vec<String>, 
 pub fn git_list_branches_detailed(repo_path: &Path) -> Result<Vec<BranchDetail>, String> {
     use std::collections::HashMap;
 
-    // Use full refnames so we can reliably detect and skip the
-    // `refs/remotes/origin/HEAD` symref. `%(refname:short)` collapses it to
-    // just `"origin"`, which silently leaks into the branch list and ends
-    // up as a worktree directory name if the user selects it.
     let output = run_git(
         repo_path,
         &[
@@ -1708,11 +1453,6 @@ pub fn git_list_branches_detailed(repo_path: &Path) -> Result<Vec<BranchDetail>,
         ],
     )?;
 
-    // The branch HEAD points at, if any. `symbolic-ref -q` exits non-zero
-    // on a detached HEAD (and on an unborn HEAD it still reports the
-    // branch name, which is fine — that ref just has no commit yet, so it
-    // won't appear in the list below). Errors are non-fatal: worst case no
-    // row is flagged.
     let head_branch: Option<String> = run_git(repo_path, &["symbolic-ref", "--short", "-q", "HEAD"])
         .ok()
         .map(|s| s.trim().to_string())
@@ -1731,20 +1471,15 @@ pub fn git_list_branches_detailed(repo_path: &Path) -> Result<Vec<BranchDetail>,
             None => continue,
         };
 
-        // Skip any `<remote>/HEAD` symref — they alias another branch and
-        // would otherwise dedupe-collide on an empty/short name.
         if refname.ends_with("/HEAD") {
             continue;
         }
 
-        // Classify as local or remote and strip the namespace prefix.
         let (name, is_remote) = if let Some(rest) = refname.strip_prefix("refs/heads/") {
             (rest, false)
         } else if let Some(rest) = refname.strip_prefix("refs/remotes/origin/") {
             (rest, true)
         } else {
-            // Anything outside refs/heads/ and refs/remotes/origin/ — the
-            // for-each-ref patterns shouldn't return these, but be defensive.
             continue;
         };
 
@@ -1752,12 +1487,10 @@ pub fn git_list_branches_detailed(repo_path: &Path) -> Result<Vec<BranchDetail>,
 
         match map.get_mut(name) {
             Some(existing) => {
-                // Merge: mark both flags, keep the newer timestamp
                 if is_remote {
                     existing.is_remote = true;
                 } else {
                     existing.is_local = true;
-                    // Only a local ref can be the checked-out branch.
                     if head_branch.as_deref() == Some(name) {
                         existing.is_head = true;
                     }
@@ -1805,13 +1538,11 @@ pub fn git_list_branches_detailed(repo_path: &Path) -> Result<Vec<BranchDetail>,
 /// real repo" form used to stamp the informational `default_branch` column, use
 /// [`resolve_default_branch`].
 pub fn find_default_branch(repo_path: &Path) -> Option<String> {
-    // Try origin/HEAD first
     if let Ok(output) = run_git(repo_path, &["symbolic-ref", "refs/remotes/origin/HEAD"]) {
         if let Some(branch) = output.trim().strip_prefix("refs/remotes/origin/") {
             return Some(branch.to_string());
         }
     }
-    // Fallback: try main, then master
     for candidate in &["main", "master"] {
         if run_git(repo_path, &["rev-parse", "--verify", *candidate]).is_ok() {
             return Some(candidate.to_string());
@@ -1820,20 +1551,6 @@ pub fn find_default_branch(repo_path: &Path) -> Option<String> {
     None
 }
 
-/// Best-effort default-branch resolution for *recording* a repo's default
-/// branch (the cross-device `default_branch` hint), as opposed to the strict
-/// [`find_default_branch`] used for protection/worktree decisions.
-///
-/// Order: `origin/HEAD` → `main`/`master` → the currently checked-out branch.
-/// The last step is what makes this work for **local-only repos whose default
-/// branch is neither `main` nor `master`** (no remote to read `origin/HEAD`
-/// from, e.g. a repo defaulting to `trunk`/`develop`). Returns `None` only for
-/// a detached/unborn HEAD on such a repo.
-///
-/// This value is advisory metadata. The authoritative protection decision is
-/// always recomputed locally via [`is_protected_repo_root`] against the
-/// materialized copy, so a slightly-off hint can never cause a wrong protected
-/// stamp.
 pub fn resolve_default_branch(repo_path: &Path) -> Option<String> {
     if let Some(b) = find_default_branch(repo_path) {
         return Some(b);
@@ -1864,16 +1581,6 @@ pub fn ensure_origin_head(repo_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Switch the repo to its default branch (main / master / whatever
-/// `origin/HEAD` points at). Returns:
-/// - `Ok(Some(branch_name))` on success, or if the repo is already on the
-///   default branch (no checkout actually runs in the already-on-default case).
-/// - `Ok(None)` if no default branch could be determined (unborn HEAD, no
-///   main/master, no `origin/HEAD` symref).
-/// - `Err(stderr)` if git refused the checkout — dirty working tree with
-///   conflicts, rebase/merge in progress, `index.lock` contention, etc. The
-///   error string is passed through verbatim so callers can surface git's
-///   own message. Never destructive: git's native refusal protects work.
 pub fn checkout_default_branch(repo_path: &Path) -> Result<Option<String>, String> {
     let default = match find_default_branch(repo_path) {
         Some(b) => b,
@@ -1887,10 +1594,7 @@ pub fn checkout_default_branch(repo_path: &Path) -> Result<Option<String>, Strin
     Ok(Some(default))
 }
 
-/// Returns `None` if no remote ref exists. Only checks `origin` remote
-/// (consistent with the rest of the codebase).
 pub fn find_remote_ref(repo_path: &Path, branch: &str) -> Option<String> {
-    // Already a remote or absolute ref — return as-is
     if branch.starts_with("origin/") || branch.starts_with("refs/") {
         return Some(branch.to_string());
     }
@@ -1913,15 +1617,10 @@ pub(crate) fn is_object_id(name: &str) -> bool {
     matches!(name.len(), 40 | 64) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Whether `name` is a full commit id that `repo_path` already holds.
 fn is_local_commit(repo_path: &Path, name: &str) -> bool {
     is_object_id(name) && run_git(repo_path, &["cat-file", "-e", &format!("{name}^{{commit}}")]).is_ok()
 }
 
-/// Wall-clock cap for the best-effort base fetch in
-/// [`fetch_origin_branch`]. Matches the 10s per-fetch timeout used by the
-/// background sidebar-divergence fetcher: long enough for a healthy remote,
-/// short enough that an unreachable one doesn't stall worktree creation.
 const BASE_FETCH_TIMEOUT_SECS: u64 = 10;
 
 /// Best-effort, scoped `git fetch origin <branch>` so
@@ -1949,8 +1648,6 @@ pub fn fetch_origin_branch(repo_path: &Path, branch: &str) -> bool {
         None if branch.starts_with("refs/") => return false,
         None => branch,
     };
-    // Checked after normalising: `origin/-x` passes a check on the input
-    // but leaves an option-shaped `-x` behind.
     if crate::workspace_service::check_ref_text("branch", branch).is_err() {
         return false;
     }
@@ -1986,7 +1683,6 @@ pub fn fetch_origin_branch(repo_path: &Path, branch: &str) -> bool {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(_) => {
-                // Can't observe the child any more; don't leak it.
                 let _ = child.kill();
                 let _ = child.wait();
                 return false;
@@ -2044,7 +1740,6 @@ fn existing_worktree_matches(repo_path: &Path, target_path: &str, branch: &str) 
     for raw in output.lines() {
         let line = raw.trim();
         if line.is_empty() {
-            // End of a record — evaluate before resetting.
             if path_matches(&current_path)
                 && current_branch.as_deref() == Some(&expected_branch_ref)
             {
@@ -2060,7 +1755,6 @@ fn existing_worktree_matches(repo_path: &Path, target_path: &str, branch: &str) 
             current_branch = Some(rest.to_string());
         }
     }
-    // Last record may not be terminated by a blank line.
     path_matches(&current_path) && current_branch.as_deref() == Some(&expected_branch_ref)
 }
 
@@ -2086,27 +1780,13 @@ fn existing_worktree_matches(repo_path: &Path, target_path: &str, branch: &str) 
 /// connected unit instead of independent folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoRoot {
-    /// Working-tree root (`git rev-parse --show-toplevel`). `None` for a
-    /// bare repository (no working tree).
     pub toplevel: Option<PathBuf>,
-    /// The shared git dir (`--git-common-dir`), absolute. For a linked
-    /// worktree this points at the parent repo's `.git`; for the main
-    /// checkout it is this repo's own `.git`.
     pub common_dir: PathBuf,
-    /// True when this path is a linked worktree — its per-worktree
-    /// `--git-dir` differs from the shared `--git-common-dir`.
     pub is_worktree: bool,
-    /// True for a bare repository.
     pub is_bare: bool,
 }
 
 impl RepoRoot {
-    /// The canonical repo root: the main working tree that owns the
-    /// shared object store. For a linked worktree this is the *parent*
-    /// repo (not the worktree dir); for the main checkout it is the
-    /// checkout itself. Derived from `common_dir` by stripping the
-    /// trailing `.git` leaf, falling back to `toplevel` for unusual /
-    /// bare layouts.
     pub fn canonical_root_path(&self) -> PathBuf {
         if self.common_dir.file_name().and_then(|n| n.to_str()) == Some(".git") {
             self.common_dir
@@ -2114,7 +1794,6 @@ impl RepoRoot {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| self.common_dir.clone())
         } else {
-            // Bare repo or non-standard layout: the common dir IS the repo.
             self.toplevel
                 .clone()
                 .unwrap_or_else(|| self.common_dir.clone())
@@ -2122,11 +1801,6 @@ impl RepoRoot {
     }
 }
 
-/// Resolve the canonical git identity of `path`. Returns `None` when the
-/// path is not inside a git repository. Uses one combined `rev-parse`
-/// for `--git-dir`/`--git-common-dir` (both valid in bare repos and
-/// linked worktrees), then a permissive `--show-toplevel` (which is empty
-/// for bare repos) and a permissive `--is-bare-repository`.
 pub fn git_canonical_root(path: &Path) -> Option<RepoRoot> {
     let combined = run_git(
         path,
@@ -2184,7 +1858,6 @@ pub fn is_divergent_copy(path: &Path) -> bool {
     is_divergent_copy_under(path, &home.join(".codemux").join("worktrees"))
 }
 
-/// Testable core of [`is_divergent_copy`] with the worktrees root injected.
 fn is_divergent_copy_under(path: &Path, worktrees_root: &Path) -> bool {
     path.join(".git").is_dir() && path.starts_with(worktrees_root)
 }
@@ -2217,17 +1890,6 @@ pub fn reconcile_copy_blocker(path: &Path) -> Option<String> {
     None
 }
 
-/// True when `checkout` is the repo's protected default-branch root —
-/// the entry the overview must not let you delete like a disposable
-/// worktree. It qualifies only when ALL hold:
-/// - it's a genuine main checkout (not a linked worktree, not bare),
-/// - it is NOT a divergent full copy living in the worktrees tree
-///   (those are reconciled, not protected — see [`is_divergent_copy`]),
-/// - and it is checked out on the repo's default branch.
-///
-/// Returns `false` (fail-open to "deletable") for non-repos, detached
-/// HEADs, or when the default branch can't be resolved — we only ever
-/// add protection when we're sure, never block deletion on a guess.
 pub fn is_protected_repo_root(checkout: &Path, git_branch: Option<&str>) -> bool {
     let Some(info) = git_canonical_root(checkout) else {
         return false;
@@ -2287,8 +1949,6 @@ mod repo_root_tests {
         }
     }
 
-    /// The text an agent drafts a PR description from covers exactly the
-    /// branch's own work: its commits, stat and patch, nothing from base.
     #[test]
     fn branch_change_text_covers_only_the_branch() {
         let tmp = TempDir::new().unwrap();
@@ -2336,13 +1996,11 @@ mod repo_root_tests {
         let wt = tmp.path().join("wt");
         run(&repo, &["worktree", "add", "-b", "feature", wt.to_str().unwrap()]);
 
-        // A real linked worktree has a `.git` FILE.
         assert!(wt.join(".git").is_file(), "linked worktree gitfile");
 
         let info = git_canonical_root(&wt).expect("worktree root");
         assert!(info.is_worktree, "linked worktree detected");
         assert!(same_path(&info.common_dir, &repo.join(".git")));
-        // The canonical root is the PARENT repo, not the worktree dir.
         assert!(same_path(&info.canonical_root_path(), &repo));
     }
 
@@ -2351,20 +2009,15 @@ mod repo_root_tests {
         let tmp = TempDir::new().unwrap();
         let worktrees = tmp.path().join(".codemux").join("worktrees");
 
-        // A whole-dir COPY: `.git` is a directory, living under the
-        // worktrees tree -> divergent copy (the bug signature).
         let copy = worktrees.join("passpage").join("main");
         std::fs::create_dir_all(copy.join(".git")).unwrap();
         assert!(is_divergent_copy_under(&copy, &worktrees));
 
-        // A genuine linked worktree: `.git` is a FILE -> not a copy.
         let real_wt = worktrees.join("passpage").join("feature");
         std::fs::create_dir_all(&real_wt).unwrap();
         std::fs::write(real_wt.join(".git"), "gitdir: /repo/.git/worktrees/feature\n").unwrap();
         assert!(!is_divergent_copy_under(&real_wt, &worktrees));
 
-        // A real repo root OUTSIDE the worktrees tree -> not a copy even
-        // though `.git` is a directory.
         let real_root = tmp.path().join("projects").join("passpage");
         std::fs::create_dir_all(real_root.join(".git")).unwrap();
         assert!(!is_divergent_copy_under(&real_root, &worktrees));
@@ -2379,17 +2032,13 @@ mod repo_root_tests {
         init_repo(&repo);
         assert!(is_protected_repo_root(&repo, Some("main")));
 
-        // A linked worktree is never the protected root.
         let wt = root.join("wt");
         run(&repo, &["worktree", "add", "-b", "feature", wt.to_str().unwrap()]);
         assert!(!is_protected_repo_root(&wt, Some("feature")));
 
-        // The root checked out on a NON-default branch is not protected
-        // (only the default-branch checkout is).
         run(&repo, &["checkout", "-b", "side"]);
         assert!(!is_protected_repo_root(&repo, Some("side")));
 
-        // Not a repo at all.
         let plain = root.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert!(!is_protected_repo_root(&plain, Some("main")));
@@ -2397,9 +2046,6 @@ mod repo_root_tests {
 
     #[test]
     fn resolve_default_branch_falls_back_to_current_for_nonstandard_local_repo() {
-        // A local-only repo whose default branch is neither `main` nor
-        // `master` and which has no remote — exactly the `passpage`-shaped
-        // case where `origin/HEAD` can't be read.
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -2410,10 +2056,7 @@ mod repo_root_tests {
         run(&repo, &["add", "."]);
         run(&repo, &["commit", "-m", "init"]);
 
-        // The strict resolver gives up (no origin/HEAD, no main, no master)…
         assert_eq!(find_default_branch(&repo), None);
-        // …but the record-stamping resolver falls back to the current branch,
-        // so the daemon still records a usable default for a local-only repo.
         assert_eq!(resolve_default_branch(&repo).as_deref(), Some("trunk"));
     }
 
@@ -2424,10 +2067,8 @@ mod repo_root_tests {
         std::fs::create_dir_all(&repo).unwrap();
         init_repo(&repo);
 
-        // Clean, no upstream → safe to reconcile (nothing blocks).
         assert!(reconcile_copy_blocker(&repo).is_none());
 
-        // Uncommitted change → blocked with guidance.
         std::fs::write(repo.join("README.md"), "changed").unwrap();
         let blocker = reconcile_copy_blocker(&repo).expect("dirty tree blocks");
         assert!(blocker.contains("uncommitted"), "got: {blocker}");
@@ -2439,8 +2080,6 @@ mod repo_root_tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_repo(&repo);
-        // No `origin` remote — must succeed (not error on "No such remote")
-        // and leave default-branch resolution working via the main fallback.
         assert!(ensure_origin_head(&repo).is_ok());
         assert_eq!(find_default_branch(&repo).as_deref(), Some("main"));
     }
@@ -2450,10 +2089,6 @@ pub fn git_recreate_worktree_for_adopted_repo(
     repo_path: &Path,
     branch: &str,
 ) -> Result<String, String> {
-    // Prune stale worktree registrations inherited from the source
-    // machine. Permissive: a fresh clone with no worktrees is a no-op,
-    // and any failure here shouldn't block the add (which will surface
-    // its own clear error if the state is genuinely broken).
     let _ = run_git_permissive(repo_path, &["worktree", "prune"]);
     git_create_worktree(repo_path, branch, false, None, None)
 }
@@ -2484,14 +2119,9 @@ fn path_is_registered_worktree(repo_path: &Path, target_path: &Path) -> bool {
 /// directory was left on disk: without reclaiming, `git worktree add`
 /// dies with `fatal: '<path>' already exists`.
 fn is_reclaimable_orphan_worktree(repo_path: &Path, path: &Path) -> bool {
-    // Never touch a path git still tracks as a worktree (for ANY branch):
-    // removing it would corrupt that worktree. A path collision against a
-    // different branch must keep failing loudly.
     if path_is_registered_worktree(repo_path, path) {
         return false;
     }
-    // A `.git` entry marks a real worktree checkout (possibly mid-teardown,
-    // or pruned-but-not-cleaned). Treat as user data — don't delete.
     if path.join(".git").exists() {
         return false;
     }
@@ -2554,10 +2184,6 @@ pub fn git_create_worktree(
     base: Option<&str>,
     pr_number: Option<u32>,
 ) -> Result<String, String> {
-    // Both names reach git's argv (`fetch origin <b>:<b>`, `worktree add`),
-    // and some callers take them from synced or remote data. A value
-    // starting with `-` would be read as an option — `--upload-pack=<cmd>`
-    // runs a command — so the shared plain-text rules apply to every caller.
     crate::workspace_service::check_ref_text("branch", branch)?;
     if let Some(base) = base {
         crate::workspace_service::check_ref_text("base", base)?;
@@ -2565,7 +2191,6 @@ pub fn git_create_worktree(
     let worktree_path = conventional_worktree_path(repo_path, branch)
         .ok_or_else(|| format!("Not a git repository: {}", repo_path.display()))?;
 
-    // Ensure parent directory exists
     if let Some(parent) = worktree_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create worktree directory: {e}"))?;
@@ -2593,20 +2218,10 @@ pub fn git_create_worktree(
         if existing_worktree_matches(repo_path, &path_str, branch) {
             return Ok(path_str);
         }
-        // Path exists but git doesn't register it as OUR worktree. If it's
-        // a safe-to-remove orphan — a leftover Codemux dir (e.g. from a
-        // previously-worked issue branch) whose registration is already
-        // gone — reclaim it so creation proceeds instead of dying with
-        // `fatal: '<path>' already exists`. Anything resembling user data,
-        // or a path git still tracks (a real collision against a different
-        // branch), is left untouched so git fails loudly as before.
         if is_reclaimable_orphan_worktree(repo_path, &worktree_path) {
             std::fs::remove_dir_all(&worktree_path).map_err(|e| {
                 format!("Failed to reclaim leftover worktree directory '{path_str}': {e}")
             })?;
-            // A registration may still claim this branch from a now-missing
-            // path; prune so `worktree add` starts clean. Permissive: a
-            // repo with no stale entries is a no-op.
             let _ = run_git_permissive(repo_path, &["worktree", "prune"]);
         }
     } else {
@@ -2623,18 +2238,6 @@ pub fn git_create_worktree(
     }
 
     if new_branch {
-        // Resolve base: prefer origin/<base> so new branches start from the
-        // latest remote commit, not a potentially stale local ref. Freshen
-        // `refs/remotes/origin/<base>` first — without the fetch it only
-        // reflects the remote as of the LAST fetch, so "latest remote
-        // commit" was previously aspirational. Best-effort: offline or
-        // no-remote repos fall through to the stale/local refs below.
-        // Callers run this whole function on a blocking pool
-        // (`spawn_blocking`), so the fetch never stalls the UI thread.
-        // A commit the repository already has is the base as it is: there is
-        // no origin branch to freshen, so no fetch (and no wait on an
-        // unreachable origin) runs. A commit only origin has, such as a SHA
-        // copied from a pull request page, is still fetched by id.
         if let Some(b) = base.filter(|b| !is_local_commit(repo_path, b)) {
             fetch_origin_branch(repo_path, b);
         }
@@ -2645,8 +2248,6 @@ pub fn git_create_worktree(
         }
         run_git(repo_path, &args)?;
     } else {
-        // If the branch is currently checked out in the main repo, switch the
-        // main repo to the default branch first so the worktree can claim it.
         let current = run_git_permissive(repo_path, &["branch", "--show-current"]);
         if current == branch {
             let default = find_default_branch(repo_path).ok_or_else(|| {
@@ -2657,20 +2258,8 @@ pub fn git_create_worktree(
             })?;
         }
 
-        // Open existing branch: if the branch has a remote counterpart, use -B
-        // to move the local branch to the remote tip, avoiding stale checkouts —
-        // but only when that cannot drop commits (no local branch yet, or the
-        // local tip is an ancestor of the remote). A local branch that is ahead
-        // or diverged is checked out as it is so unpushed work survives.
-        // If not found locally, fetch it from origin first (common for PR branches
-        // that were never pulled, or fork PRs that need pull/<n>/head).
         if find_remote_ref(repo_path, branch).is_none() {
-            // Try direct branch fetch (same-repo PRs / remote branches)
             if run_git(repo_path, &["fetch", "origin", &format!("{branch}:{branch}")]).is_err() {
-                // Fork PRs: the head lives under a provider-specific ref on
-                // the base repo's remote. A provider that exposes no such
-                // ref yields `None` and the fetch is simply skipped — the
-                // same outcome the ignored-error fetch had for those hosts.
                 if let Some(pr_num) = pr_number {
                     if let Some(refspec) = crate::git_provider::provider_for_path_or_default(repo_path)
                         .fork_pr_fetch_refspec(pr_num, branch)
@@ -2692,8 +2281,6 @@ pub fn git_create_worktree(
                 &["worktree", "add", "-B", branch, &path_str, &remote_ref],
             )?;
         } else {
-            // Branch exists locally after fetch (or was already local, or
-            // holds commits the remote lacks)
             run_git(repo_path, &["worktree", "add", &path_str, branch])?;
         }
     }
@@ -2722,13 +2309,6 @@ pub(crate) fn refresh_new_worktree_index(worktree: &Path) {
 /// /use force/i on the error message, so the "Use force to override."
 /// suffix in both errors is load-bearing. Do not reword it.
 pub(crate) fn ensure_worktree_removable(worktree_path: &Path) -> Result<(), String> {
-    // Check for uncommitted changes. Untracked files are listed explicitly:
-    // `status.showUntrackedFiles=no` would otherwise hide files that the
-    // forced removal goes on to delete.
-    //
-    // A status that fails cannot vouch for the tree, so it refuses rather
-    // than reading as "clean" and letting the forced removal go ahead. A
-    // checkout already gone has nothing left to lose.
     if !worktree_path.exists() {
         return Ok(());
     }
@@ -2778,7 +2358,6 @@ pub(crate) fn ensure_worktree_removable(worktree_path: &Path) -> Result<(), Stri
 /// remote-tracking ref that exists without a configured remote still
 /// counts, matching the previous suffix behavior for non-origin remotes.
 pub fn git_branch_exists(repo_path: &Path, branch: &str) -> bool {
-    // Local branch — exact ref path excludes tags.
     let mut cmd = git_command();
     cmd.args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
         .current_dir(repo_path);
@@ -2789,10 +2368,6 @@ pub fn git_branch_exists(repo_path: &Path, branch: &str) -> bool {
         return true;
     }
 
-    // Remote-tracking branch on ANY remote, matched by shortname. A
-    // refname refs/remotes/<remote>/<rest> maps to shortname <rest> once
-    // the two leading segments (remotes, <remote>) are stripped — so
-    // refs/remotes/upstream/feature/x matches shortname "feature/x".
     let Ok(refs) = run_git(
         repo_path,
         &["for-each-ref", "--format=%(refname)", "refs/remotes"],
@@ -2808,28 +2383,15 @@ pub fn git_branch_exists(repo_path: &Path, branch: &str) -> bool {
     })
 }
 
-/// Whether removing a worktree may lose commits that nothing else keeps:
-/// ones its detached HEAD made, and ones only the branch it deletes holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitLoss {
-    /// They go: the checkout with its HEAD, the branch with `git branch -D`.
-    /// The desktop close dialog, the legacy close tools and forced closes.
     Allow,
-    /// They stay. A close checks [`ensure_commits_kept`] before teardown, and
-    /// the removal checks again right before it deletes anything: see
-    /// [`remove_worktree`] and what it [`Kept`].
     Refuse,
 }
 
-/// What [`remove_worktree`] kept of what it was asked to remove, and why.
-/// Only [`CommitLoss::Refuse`] keeps anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kept {
-    /// The checkout, and any branch it was to delete: its detached HEAD holds
-    /// commits nothing else keeps.
     Checkout(String),
-    /// The branch: it holds commits no remote-tracking branch or the default
-    /// branch does. The checkout went.
     Branch(String),
 }
 
@@ -2841,8 +2403,6 @@ impl Kept {
     }
 }
 
-/// The repository a worktree belongs to: the main checkout its `.git` file
-/// points into, or `worktree_path` itself when that is the main checkout.
 fn main_checkout_of(worktree_path: &Path) -> Result<PathBuf, String> {
     let git_file = worktree_path.join(".git");
     if !git_file.is_file() {
@@ -2850,34 +2410,24 @@ fn main_checkout_of(worktree_path: &Path) -> Result<PathBuf, String> {
     }
     let content = std::fs::read_to_string(&git_file)
         .map_err(|e| format!("Failed to read .git file: {e}"))?;
-    // Content is "gitdir: /path/to/main/.git/worktrees/<name>"
     let gitdir = content
         .strip_prefix("gitdir: ")
         .unwrap_or(&content)
         .trim();
-    // Go up from .git/worktrees/<name> to the repo root
     Ok(PathBuf::from(gitdir)
-        .parent() // worktrees/
-        .and_then(|p| p.parent()) // .git/
-        .and_then(|p| p.parent()) // repo root
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
         .unwrap_or(worktree_path)
         .to_path_buf())
 }
 
-/// Whether a worktree removal deletes `branch` at all: never main or
-/// master, nor the branch the main checkout has checked out, nor one that
-/// does not exist.
 fn deletable_branch(repo_path: &Path, branch: &str) -> bool {
     !["main", "master"].contains(&branch)
         && run_git_permissive(repo_path, &["branch", "--show-current"]) != branch
         && run_git(repo_path, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
 }
 
-/// How many of `branch`'s commits neither a remote-tracking branch nor the
-/// repository's default branch holds. 0 means deleting the branch loses no
-/// commit. Another local branch does not count: a later close may delete
-/// that one too, and two closes each relying on the other's branch would
-/// lose the commits between them.
 fn commits_only_on(repo_path: &Path, branch: &str) -> Result<usize, String> {
     let mut args = vec![
         "rev-list".to_string(),
@@ -2886,8 +2436,6 @@ fn commits_only_on(repo_path: &Path, branch: &str) -> Result<usize, String> {
         "--not".into(),
         "--remotes".into(),
     ];
-    // A local-only repository's default may exist only locally; one read
-    // from origin/HEAD is among the remote-tracking branches already.
     if let Some(default) = resolve_default_branch(repo_path).filter(|default| default != branch) {
         let default = format!("refs/heads/{default}");
         if run_git(repo_path, &["rev-parse", "--verify", "--quiet", &default]).is_ok() {
@@ -2907,7 +2455,6 @@ fn commits_only_on(repo_path: &Path, branch: &str) -> Result<usize, String> {
 /// --detach`, a rebase stopped at an edit). Removing the checkout loses
 /// them. A HEAD on a branch holds none.
 fn commits_only_at_head(worktree_path: &Path) -> Result<usize, String> {
-    // Not `--all`: it counts every worktree's HEAD, this one's included.
     let count = run_git(
         worktree_path,
         &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags"],
@@ -2918,8 +2465,6 @@ fn commits_only_at_head(worktree_path: &Path) -> Result<usize, String> {
         .map_err(|e| format!("git rev-list gave {count:?}: {e}"))
 }
 
-/// Why removing the checkout at `worktree_path` would lose commits only its
-/// HEAD holds, or `None` when it would not. A check that cannot run says so.
 fn head_commits_unkept(worktree_path: &Path) -> Option<String> {
     match commits_only_at_head(worktree_path) {
         Ok(0) => None,
@@ -2932,9 +2477,6 @@ fn head_commits_unkept(worktree_path: &Path) -> Option<String> {
     }
 }
 
-/// Why deleting `branch` would lose commits only it holds (see
-/// [`commits_only_on`]), or `None` when it would not. A check that cannot
-/// run says so.
 fn branch_commits_unkept(repo_path: &Path, branch: &str) -> Option<String> {
     match commits_only_on(repo_path, branch) {
         Ok(0) => None,
@@ -2979,16 +2521,6 @@ pub fn git_remove_worktree(worktree_path: &Path, branch: Option<&str>, force: bo
     remove_worktree(worktree_path, branch, CommitLoss::Allow, force).map(drop)
 }
 
-/// [`git_remove_worktree`], losing commits only as `commits` allows.
-///
-/// Under [`CommitLoss::Refuse`] it checks again right before it deletes
-/// anything, as [`ensure_commits_kept`] did before a close's teardown:
-/// whatever ran in the checkout since, the teardown or an agent not yet
-/// stopped, may have committed. It then keeps what holds the only copy of a
-/// commit and says so:
-/// - a detached HEAD keeps the checkout, and any branch it was to delete;
-/// - a branch it was to delete stays; the checkout still goes, as another ref
-///   holds every commit its HEAD does.
 pub(crate) fn remove_worktree(
     worktree_path: &Path,
     branch: Option<&str>,
@@ -3000,8 +2532,6 @@ pub(crate) fn remove_worktree(
     if !force {
         ensure_worktree_removable(worktree_path)?;
     }
-    // A checkout already gone holds no HEAD to keep, and fails to remove as
-    // before.
     if commits == CommitLoss::Refuse && worktree_path.exists() {
         if let Some(unkept) = head_commits_unkept(worktree_path) {
             let with_branch = branch.map(|branch| format!(" and branch '{branch}'")).unwrap_or_default();
@@ -3024,11 +2554,8 @@ pub(crate) fn remove_worktree(
         )?;
     }
 
-    // Delete the branch if requested (skip main/master and the repo's current branch)
     if let Some(branch_name) = branch {
         if deletable_branch(&repo_path, branch_name) {
-            // Checked again now nothing works in the checkout: its agents
-            // and teardown may have committed since the pre-flight.
             if commits == CommitLoss::Refuse {
                 if let Some(unkept) = branch_commits_unkept(&repo_path, branch_name) {
                     return Ok(Some(Kept::Branch(format!("Kept branch '{branch_name}'. {unkept}"))));
@@ -3050,7 +2577,6 @@ pub fn git_list_worktrees(repo_path: &Path) -> Result<Vec<WorktreeInfo>, String>
 
     for line in output.lines() {
         if let Some(path) = line.strip_prefix("worktree ") {
-            // Save previous entry
             if let Some(p) = current_path.take() {
                 worktrees.push(WorktreeInfo {
                     path: p,
@@ -3067,7 +2593,6 @@ pub fn git_list_worktrees(repo_path: &Path) -> Result<Vec<WorktreeInfo>, String>
             is_bare = true;
         }
     }
-    // Save last entry
     if let Some(p) = current_path {
         worktrees.push(WorktreeInfo {
             path: p,
@@ -3090,16 +2615,6 @@ fn parse_ahead_behind(output: &str) -> (u32, u32) {
     }
 }
 
-/// Add `entry` to `.git/info/exclude` so git ignores it without modifying `.gitignore`.
-///
-/// Works for both normal repositories (`.git` is a directory) and worktrees
-/// (`.git` is a file containing `gitdir: ...`) by resolving to the main
-/// repo's `.git/info/exclude`.
-///
-/// Uses a process-wide cache to avoid repeated filesystem checks after the
-/// entry has been written once for a given (workspace, entry) pair.
-///
-/// Silently returns on any failure (not a git repo, parse error, I/O error).
 pub fn ensure_git_exclude(workspace_dir: &Path, entry: &str) {
     use std::collections::HashSet;
     use std::sync::Mutex;
@@ -3120,7 +2635,6 @@ pub fn ensure_git_exclude(workspace_dir: &Path, entry: &str) {
     let git_dir = if git_path.is_dir() {
         git_path
     } else if git_path.is_file() {
-        // Worktree: .git file contains "gitdir: /path/to/main/.git/worktrees/<name>"
         let content = match std::fs::read_to_string(&git_path) {
             Ok(c) => c,
             Err(_) => return,
@@ -3129,7 +2643,6 @@ pub fn ensure_git_exclude(workspace_dir: &Path, entry: &str) {
             Some(s) => s.trim(),
             None => return,
         };
-        // Navigate up from .git/worktrees/<name> to .git/
         match PathBuf::from(gitdir).parent().and_then(|p| p.parent()) {
             Some(dot_git) => dot_git.to_path_buf(),
             None => return,
@@ -3155,7 +2668,6 @@ pub fn ensure_git_exclude(workspace_dir: &Path, entry: &str) {
         false
     };
 
-    // Cache the result so concurrent/repeated calls skip filesystem I/O.
     let _ = already_present;
     let mut set = DONE.lock().unwrap_or_else(|e| e.into_inner());
     set.insert(key);
@@ -3165,19 +2677,8 @@ pub fn ensure_git_exclude(workspace_dir: &Path, entry: &str) {
 mod tests {
     use super::*;
 
-    // ── Branch name sanitization (cross-platform) ─────────────────────
-    //
-    // These tests are deliberately NOT cfg-gated. `sanitize_branch_for_worktree_path`
-    // applies the Windows-strict forbidden-character rule on every
-    // platform, so every CI matrix leg runs the same assertions. If the
-    // rule ever diverges per-OS, this test will fail on one leg and
-    // flag the drift.
-
     #[test]
     fn sanitize_branch_for_worktree_path_replaces_windows_forbidden_chars() {
-        // Windows-forbidden filename characters become dashes; everything
-        // else (alphanumerics, `-`, `_`, `.`) passes through unchanged.
-        // Reference: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
         for (input, expected) in [
             ("feat/my-feature", "feat-my-feature"),
             ("a<b", "a-b"),
@@ -3211,7 +2712,6 @@ mod tests {
             ("modified-both.txt", FileStatus::Modified, true, true),
             ("deleted.txt", FileStatus::Deleted, true, false),
             ("deleted-unstaged.txt", FileStatus::Deleted, false, true),
-            // Renames and copies report the destination path.
             ("new-name.txt", FileStatus::Renamed, true, false),
             ("copy.txt", FileStatus::Copied, true, false),
             ("path with spaces/file name.txt", FileStatus::Modified, true, false),
@@ -3270,8 +2770,6 @@ mod tests {
         }
     }
 
-    // ---- Integration tests (real git repos) ----
-
     use tempfile::TempDir;
 
     fn setup_test_repo() -> (TempDir, PathBuf) {
@@ -3284,7 +2782,6 @@ mod tests {
 
     #[test]
     fn selected_file_actions_with_inherited_pathspec_modes() {
-        // Each child runs the real file operations with a private environment.
         let test = "git::tests::selected_file_actions_preserve_edits_in_matching_sibling_names";
         for mode in ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"] {
             let output = Command::new(std::env::current_exe().unwrap())
@@ -3378,9 +2875,6 @@ mod tests {
         assert!(git_status(&repo).unwrap().is_empty());
     }
 
-    /// The plumbing reads count what porcelain `git diff` counts (modified,
-    /// staged, renamed, binary and untracked files), and leave the index
-    /// file alone even when a file's stat data is stale.
     #[test]
     fn diff_stats_match_porcelain_and_never_rewrite_the_index() {
         let (_dir, repo) = setup_test_repo();
@@ -3406,7 +2900,6 @@ mod tests {
         std::fs::write(repo.join("both.txt"), lines(40)).unwrap();
         std::fs::write(repo.join("bin.dat"), b"\0\x01\x03bin2").unwrap();
         std::fs::write(repo.join("untracked.txt"), "new\n").unwrap();
-        // Same content, newer mtime: porcelain diff would refresh the index.
         let touched = std::fs::File::options().write(true).open(repo.join("touched.txt")).unwrap();
         touched.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
         drop(touched);
@@ -3436,8 +2929,6 @@ mod tests {
         assert!(files.iter().all(|file| file.path != "touched.txt"), "{files:?}");
     }
 
-    /// The app's own diff and status reads never start a diff program named
-    /// in repository config: external diff and textconv drivers stay off.
     #[cfg(unix)]
     #[test]
     fn app_diff_reads_skip_repository_diff_programs() {
@@ -3473,13 +2964,10 @@ mod tests {
         git_branch_change_text(&repo, &base).unwrap();
         assert!(!ran.exists(), "an app diff read started the repository's diff program");
 
-        // The fixture's driver does run for a plain porcelain diff.
         run_git(&repo, &["diff"]).unwrap();
         assert!(ran.exists());
     }
 
-    /// A file diff past the line or byte limit is cut on a line boundary
-    /// and says so; one inside both comes back whole.
     #[test]
     fn file_diff_is_capped_on_a_line_boundary() {
         let (_dir, repo) = setup_test_repo();
@@ -3505,7 +2993,6 @@ mod tests {
         assert!(by_bytes.diff.len() <= 200);
         assert!(whole.diff.starts_with(&format!("{}\n", by_bytes.diff)), "cut mid-line: {:?}", by_bytes.diff);
 
-        // One line longer than the whole budget keeps nothing past it.
         std::fs::write(repo.join("big.txt"), "x".repeat(1000)).unwrap();
         let wide = run_git_diff_capped_to(&repo, &args, usize::MAX, 400).unwrap();
         assert!(wide.truncated);
@@ -3514,8 +3001,6 @@ mod tests {
         assert!(git_diff(&repo.join("missing"), "big.txt", false).is_err());
     }
 
-    /// An external diff that floods stderr before writing its diff must not
-    /// stall the read, and a failing one reports a bounded error.
     #[cfg(unix)]
     #[test]
     fn file_diff_survives_an_external_diff_that_floods_stderr() {
@@ -3537,9 +3022,6 @@ mod tests {
         };
         let (noisy, failing) = (tool("noisy-diff", 0), tool("failing-diff", 1));
 
-        // Off the test thread, so a regression fails instead of hanging.
-        // `git_diff` never runs an external diff; the capped reader is
-        // driven with one explicitly to exercise its stderr drain.
         let read = |external: String| {
             let repo = repo.clone();
             let (sent, received) = std::sync::mpsc::channel();
@@ -3613,19 +3095,14 @@ mod tests {
     #[test]
     fn test_create_worktree_recreates_after_dir_deleted() {
         let (_dir, repo) = setup_test_repo();
-        // First create at the conventional path.
         let wt_path = git_create_worktree(&repo, "survivor-branch", true, None, None)
             .expect("create worktree");
         let wt = PathBuf::from(&wt_path);
         assert!(wt.exists(), "worktree dir should exist after create");
 
-        // Hand-delete the directory WITHOUT telling git — the registration
-        // now points at a missing path.
         std::fs::remove_dir_all(&wt).expect("delete worktree dir");
         assert!(!wt.exists(), "worktree dir should be gone");
 
-        // Re-create for the same (surviving) branch: must prune the stale
-        // registration and re-add cleanly at the conventional path.
         let wt_path2 = git_create_worktree(&repo, "survivor-branch", false, None, None)
             .expect("recreate worktree after dir deleted");
         assert_eq!(wt_path2, wt_path, "should recreate at the conventional path");
@@ -3650,10 +3127,7 @@ mod tests {
         // branch then fails ("already used by worktree"). The recreate
         // helper must prune the stale entry and add a clean local one.
         let (_dir, repo) = setup_test_repo();
-        // A branch that "came over with the rsync".
         run_git(&repo, &["branch", "adopted-feature"]).expect("create branch");
-        // A worktree at a path we then delete → stale, prunable, and it
-        // holds the branch "checked out" until pruned.
         let ghost = _dir.path().join("ghost-host-worktree");
         run_git(
             &repo,
@@ -3662,18 +3136,15 @@ mod tests {
         .expect("add ghost worktree");
         std::fs::remove_dir_all(&ghost).expect("delete ghost worktree dir");
 
-        // Recreate: prunes the ghost, adds a clean local worktree.
         let wt_path = git_recreate_worktree_for_adopted_repo(&repo, "adopted-feature")
             .expect("recreate worktree for adopted repo");
         let wt = PathBuf::from(&wt_path);
         assert!(wt.exists(), "recreated worktree dir should exist");
         assert!(wt.join(".git").is_file(), "should be a linked worktree (.git file)");
 
-        // It's attached to the right branch.
         let current = run_git_permissive(&wt, &["branch", "--show-current"]);
         assert_eq!(current.trim(), "adopted-feature");
 
-        // Cleanup so we don't leave a worktree under the real ~/.codemux.
         let _ = git_remove_worktree(&wt, Some("adopted-feature"), true);
     }
 
@@ -3724,7 +3195,6 @@ mod tests {
         let branch = unique_branch("same");
         run_git(&repo, &["branch", &branch]).expect("create branch");
 
-        // First call materializes the worktree on disk.
         let first = git_create_worktree(&repo, &branch, false, None, None)
             .expect("first worktree create");
         assert!(PathBuf::from(&first).exists(), "worktree dir should exist after first call");
@@ -3745,10 +3215,6 @@ mod tests {
 
     #[test]
     fn worktree_create_does_not_reuse_path_for_different_branch() {
-        // Safety net: if a path collision somehow happened against the
-        // WRONG branch (e.g. stale dir from a half-deleted worktree),
-        // git_create_worktree must still error rather than silently
-        // attaching an agent to the wrong branch.
         let (_dir, repo) = setup_test_repo();
         let branch_a = unique_branch("wrong-a");
         let branch_b = unique_branch("wrong-b");
@@ -3758,12 +3224,6 @@ mod tests {
         let wt_a = git_create_worktree(&repo, &branch_a, false, None, None)
             .expect("worktree a");
 
-        // Path for branch_b would be different (different name), so this
-        // doesn't directly test path collision against wrong-branch.
-        // Instead, simulate the collision: create an empty dir at
-        // branch_a's path AFTER removing the worktree, then ask for
-        // branch_b at that exact path. Use the helper directly to
-        // verify the porcelain check refuses to match.
         assert!(
             !existing_worktree_matches(&repo, &wt_a, &branch_b),
             "porcelain check must refuse to match a path that's registered against a different branch"
@@ -3798,32 +3258,20 @@ mod tests {
 
     #[test]
     fn worktree_create_reclaims_orphan_leftover_dir() {
-        // Regression: a previous worktree for this branch was pruned from
-        // git's registry but its directory was left on disk (a stray
-        // `.codemux/` and nothing else). Re-creating the worktree must
-        // reclaim that orphan instead of dying with
-        // `fatal: '<path>' already exists` — the exact failure seen when
-        // spinning up a workspace from an already-worked (often closed)
-        // issue branch.
         let (_dir, repo) = setup_test_repo();
         let branch = unique_branch("orphan");
         run_git(&repo, &["branch", &branch]).expect("create branch");
 
-        // Materialize the worktree, then drop ONLY its registration + dir
-        // (the branch survives) — this is the exact path git will derive.
         let wt_path =
             git_create_worktree(&repo, &branch, false, None, None).expect("first create");
         run_git(&repo, &["worktree", "remove", "--force", &wt_path])
             .expect("remove worktree, keep branch");
         assert!(!PathBuf::from(&wt_path).exists(), "dir gone after remove");
 
-        // Recreate the orphan leftover: dir back on disk holding only
-        // Codemux metadata, with no git registration behind it.
         let orphan = PathBuf::from(&wt_path);
         std::fs::create_dir_all(orphan.join(".codemux")).expect("mk .codemux");
         std::fs::write(orphan.join(".codemux").join("index.json"), "{}").expect("write metadata");
 
-        // Create must now reclaim the orphan and produce a real worktree.
         let again = git_create_worktree(&repo, &branch, false, None, None)
             .expect("must reclaim orphan, not error with 'already exists'");
         assert_eq!(again, wt_path, "reclaimed path matches the original");
@@ -3840,12 +3288,10 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         let tmp = TempDir::new().expect("tmp");
 
-        // Empty dir → reclaimable.
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         assert!(is_reclaimable_orphan_worktree(&repo, &empty), "empty dir is reclaimable");
 
-        // Only Codemux metadata → reclaimable.
         let meta_only = tmp.path().join("meta");
         std::fs::create_dir_all(meta_only.join(".codemux")).unwrap();
         std::fs::write(meta_only.join(".codemux").join("index.json"), "{}").unwrap();
@@ -3854,7 +3300,6 @@ mod tests {
             "Codemux-metadata-only dir is reclaimable"
         );
 
-        // Contains user data → NOT reclaimable.
         let with_user = tmp.path().join("userdata");
         std::fs::create_dir_all(&with_user).unwrap();
         std::fs::write(with_user.join("main.rs"), "fn main() {}").unwrap();
@@ -3863,7 +3308,6 @@ mod tests {
             "a dir with user files must never be reclaimed"
         );
 
-        // Contains a `.git` → NOT reclaimable (looks like a real checkout).
         let with_git = tmp.path().join("hasgit");
         std::fs::create_dir_all(&with_git).unwrap();
         std::fs::write(with_git.join(".git"), "gitdir: /somewhere").unwrap();
@@ -3872,8 +3316,6 @@ mod tests {
             "a dir with a .git entry must never be reclaimed"
         );
 
-        // A live registered worktree → NOT reclaimable even though its
-        // only non-tracked content might look disposable.
         let branch = unique_branch("registered");
         run_git(&repo, &["branch", &branch]).unwrap();
         let wt = git_create_worktree(&repo, &branch, false, None, None).unwrap();
@@ -3887,7 +3329,6 @@ mod tests {
     #[test]
     fn test_create_worktree_with_base_branch() {
         let (_dir, repo) = setup_test_repo();
-        // Create develop branch with an extra commit
         run_git(&repo, &["checkout", "-b", "develop"]).expect("create develop");
         std::fs::write(repo.join("dev.txt"), "dev content").expect("write file");
         run_git(&repo, &["add", "dev.txt"]).expect("stage");
@@ -3895,31 +3336,21 @@ mod tests {
         let _ = run_git(&repo, &["checkout", "master"])
             .or_else(|_| run_git(&repo, &["checkout", "main"]));
 
-        // Create worktree based on develop
         let wt_path = git_create_worktree(&repo, "feature-from-dev", true, Some("develop"), None).expect("create worktree");
-        // The worktree should have dev.txt (inherited from develop)
         assert!(PathBuf::from(&wt_path).join("dev.txt").exists(), "should have develop's file");
 
         git_remove_worktree(Path::new(&wt_path), Some("feature-from-dev"), true).expect("cleanup");
     }
 
-    /// Build the stale-clone scenario behind issue #76: a bare "origin",
-    /// a `local-<tag>` clone (the repo Codemux operates on), and a
-    /// publisher clone that pushes one extra commit which `local` never
-    /// fetches. Returns `(tempdir, local_clone_path, true_remote_tip)`,
-    /// with `local`'s `refs/remotes/origin/main` guaranteed stale.
     fn setup_stale_clone_with_remote(tag: &str) -> (TempDir, PathBuf, String) {
         let dir = TempDir::new().expect("create temp dir");
         let root = dir.path().to_path_buf();
 
-        // Seed repo with one commit on main.
         let seed = root.join("seed");
         std::fs::create_dir_all(&seed).expect("mkdir seed");
         run_git(&seed, &["init", "--initial-branch=main"]).expect("init seed");
         run_git(&seed, &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "--allow-empty", "-m", "initial"]).expect("seed commit");
 
-        // Bare "origin" plus two clones: `local` (under test) and
-        // `publisher` (a teammate pushing while `local` doesn't fetch).
         let bare = root.join("origin.git");
         run_git(&root, &["clone", "--bare", seed.to_str().unwrap(), bare.to_str().unwrap()]).expect("clone bare");
         let local = root.join(format!("local-{tag}"));
@@ -3954,15 +3385,11 @@ mod tests {
         git_remove_worktree(Path::new(&wt_path), Some("fresh-base-test"), true).expect("cleanup");
     }
 
-    // Issue #76 fallback: when the remote is unreachable (offline), the
-    // best-effort fetch must NOT hard-fail worktree creation — the new
-    // branch falls back to the existing (stale) `origin/<base>` ref.
     #[test]
     fn test_new_branch_worktree_offline_falls_back_to_stale_origin_ref() {
         let (_dir, local, remote_tip) = setup_stale_clone_with_remote("offline");
         let stale = run_git(&local, &["rev-parse", "refs/remotes/origin/main"]).expect("stale ref");
 
-        // Sever the remote: origin now points at a path that doesn't exist.
         run_git(&local, &["remote", "set-url", "origin", "/nonexistent/codemux-test-origin.git"])
             .expect("set-url");
 
@@ -3977,8 +3404,6 @@ mod tests {
 
     #[test]
     fn create_worktree_from_commit_id_skips_origin_fetch() {
-        // Isolated, so the worktree lands in a private home rather than the
-        // developer's ~/.codemux/worktrees.
         if crate::test_isolation::isolated("git::tests::create_worktree_from_commit_id_skips_origin_fetch") {
             return;
         }
@@ -3993,7 +3418,6 @@ mod tests {
         let base = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
         run_git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "--allow-empty", "-m", "after the base"]).unwrap();
         run_git(&repo, &["remote", "add", "origin", "file:///nonexistent/codemux-origin.git"]).unwrap();
-        // Any `git fetch`, even one git answers locally, writes FETCH_HEAD.
         let fetch_head = repo.join(".git").join("FETCH_HEAD");
         assert!(!fetch_head.exists());
 
@@ -4053,7 +3477,6 @@ mod tests {
     #[test]
     fn fetch_origin_branch_updates_remote_tracking_ref() {
         let (_dir, local, remote_tip) = setup_stale_clone_with_remote("fetch");
-        // `origin/<b>` input is normalised to `<b>` before fetching.
         assert!(fetch_origin_branch(&local, "origin/main"), "fetch should succeed");
         let updated = run_git(&local, &["rev-parse", "refs/remotes/origin/main"]).expect("ref");
         assert_eq!(updated, remote_tip, "origin/main should now be at the true remote tip");
@@ -4068,7 +3491,6 @@ mod tests {
         assert!(!fetch_origin_branch(&local, &payload));
         assert!(!marker.exists(), "git must never have run the payload");
 
-        // The same name as a worktree base: refused or harmless, never run.
         let _ = git_create_worktree(&local, "inject-base", true, Some(&payload), None);
         assert!(!marker.exists(), "git must never have run the payload");
     }
@@ -4124,7 +3546,6 @@ mod tests {
         let flagged: Vec<&str> = branches.iter().filter(|b| b.is_head).map(|b| b.name.as_str()).collect();
         assert_eq!(flagged, vec![head.as_str()], "only the checked-out branch is head");
 
-        // Switching branches moves the flag with the checkout.
         run_git(&repo, &["checkout", "-b", "other"]).expect("create other");
         let branches = git_list_branches_detailed(&repo).expect("list detailed after checkout");
         let other = branches.iter().find(|b| b.name == "other").expect("other present");
@@ -4132,7 +3553,6 @@ mod tests {
         let previous = branches.iter().find(|b| b.name == head).expect("previous branch present");
         assert!(!previous.is_head, "{head} should no longer be head");
 
-        // Detached HEAD flags nothing.
         run_git(&repo, &["checkout", "--detach"]).expect("detach");
         let branches = git_list_branches_detailed(&repo).expect("list detailed detached");
         assert!(branches.iter().all(|b| !b.is_head), "detached HEAD flags no branch");
@@ -4142,7 +3562,6 @@ mod tests {
     fn test_list_branches_detailed_dedups_local_and_remote_and_keeps_remote_only() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
 
-        // Create a local branch, push it so it exists both locally and as remote tracking
         run_git(&local, &["checkout", "-b", "shared-branch"]).expect("create branch");
         std::fs::write(local.join("shared.txt"), "content").expect("write");
         run_git(&local, &["add", "shared.txt"]).expect("add");
@@ -4152,7 +3571,6 @@ mod tests {
         ).expect("commit");
         run_git(&local, &["push", "-u", "origin", "shared-branch"]).expect("push");
 
-        // A second pushed branch whose local copy is then deleted.
         run_git(&local, &["checkout", "-b", "remote-only"]).expect("create branch");
         run_git(
             &local,
@@ -4176,7 +3594,6 @@ mod tests {
     fn test_list_branches_detailed_sorted_by_recency() {
         let (_dir, repo) = setup_test_repo();
 
-        // Create branches with commits at different times
         run_git(&repo, &["checkout", "-b", "old-branch"]).expect("create old");
         std::fs::write(repo.join("old.txt"), "old").expect("write");
         run_git(&repo, &["add", "old.txt"]).expect("add");
@@ -4185,7 +3602,6 @@ mod tests {
             &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "old"],
         ).expect("commit old");
 
-        // Sleep briefly so timestamps differ
         std::thread::sleep(std::time::Duration::from_secs(1));
 
         run_git(&repo, &["checkout", "-b", "new-branch"]).expect("create new");
@@ -4202,15 +3618,6 @@ mod tests {
         assert!(new_idx < old_idx, "new-branch should come before old-branch (sorted by recency)");
     }
 
-    /// Regression: `git for-each-ref --format=%(refname:short)` and
-    /// `git branch -r --format=%(refname:short)` both collapse
-    /// `refs/remotes/origin/HEAD` to literally `"origin"` (the unambiguous
-    /// short form of the symref's target's namespace). The old
-    /// `!name.contains("HEAD")` filter let that through, so the New
-    /// Workspace branch picker showed a phantom "origin" branch — and
-    /// selecting it created a worktree directory named `origin/`. Make sure
-    /// the new full-refname filter on `/HEAD` suffix excludes it from both
-    /// branch listing functions.
     #[test]
     fn test_list_branches_skips_remote_head_symref() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
@@ -4221,7 +3628,6 @@ mod tests {
         run_git(&local, &["remote", "set-head", "origin", "--auto"])
             .expect("set origin/HEAD");
 
-        // Sanity: the symref should now exist.
         let head = run_git(&local, &["symbolic-ref", "refs/remotes/origin/HEAD"])
             .expect("origin/HEAD exists");
         assert!(
@@ -4229,7 +3635,6 @@ mod tests {
             "origin/HEAD should be a symref, got {head:?}"
         );
 
-        // git_list_branches (remote=true) must not include "origin".
         let remote_branches =
             git_list_branches(&local, true).expect("list remote branches");
         assert!(
@@ -4237,7 +3642,6 @@ mod tests {
             "remote branch list should not include phantom 'origin' entry, got {remote_branches:?}"
         );
 
-        // git_list_branches_detailed must not include a branch named "origin".
         let detailed =
             git_list_branches_detailed(&local).expect("list detailed");
         assert!(
@@ -4250,26 +3654,22 @@ mod tests {
     #[test]
     fn test_git_status_staged_vs_unstaged() {
         let (_dir, repo) = setup_test_repo();
-        // Create a tracked file first
         std::fs::write(repo.join("file.txt"), "original").expect("write");
         run_git(&repo, &["add", "file.txt"]).expect("add");
         run_git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "add file"]).expect("commit");
 
-        // Modify (unstaged)
         std::fs::write(repo.join("file.txt"), "modified").expect("modify");
         let status = git_status(&repo).expect("status");
         let f = status.iter().find(|s| s.path == "file.txt").expect("file in status");
         assert!(!f.is_staged, "should not be staged");
         assert!(f.is_unstaged, "should be unstaged");
 
-        // Stage it
         git_stage(&repo, &["file.txt".to_string()]).expect("stage");
         let status = git_status(&repo).expect("status");
         let f = status.iter().find(|s| s.path == "file.txt").expect("file in status");
         assert!(f.is_staged, "should be staged");
         assert!(!f.is_unstaged, "should not be unstaged");
 
-        // Modify again (both staged and unstaged)
         std::fs::write(repo.join("file.txt"), "modified again").expect("modify again");
         let status = git_status(&repo).expect("status");
         let f = status.iter().find(|s| s.path == "file.txt").expect("file in status");
@@ -4296,7 +3696,6 @@ mod tests {
         let status = git_status(&repo).expect("status after commit");
         assert!(status.is_empty(), "should be clean after commit");
 
-        // Verify commit exists in log
         let log = run_git(&repo, &["log", "--oneline", "-1"]).expect("log");
         assert!(log.contains("add new file"));
     }
@@ -4307,34 +3706,24 @@ mod tests {
         let wt_path = git_create_worktree(&repo, "temp-branch", true, None, None).expect("create worktree");
         git_remove_worktree(Path::new(&wt_path), Some("main"), true).expect("remove with main as branch arg");
 
-        // main should still exist (it was the branch arg but is protected)
         let branches = git_list_branches(&repo, false).expect("list branches");
-        // The default branch (main or master) should still be there
         assert!(
             branches.iter().any(|b| b == "main" || b == "master"),
             "main/master should not be deleted"
         );
-        // But temp-branch was not requested for deletion, and the worktree is gone
-        // The branch temp-branch still exists because we passed "main" as the branch to delete
         assert!(branches.contains(&"temp-branch".to_string()), "temp-branch should remain since we tried to delete 'main' not 'temp-branch'");
     }
 
-    // ---- Additional integration tests ----
-
-    /// Helper: creates a bare "remote" repo and a cloned "local" with an initial commit pushed.
     fn setup_test_repo_with_remote() -> (TempDir, PathBuf, PathBuf) {
         let dir = TempDir::new().expect("create temp dir");
         let remote = dir.path().join("remote.git");
         let local = dir.path().join("local");
 
-        // Create bare remote
         run_git(dir.path(), &["init", "--bare", remote.to_str().unwrap()]).expect("init bare");
 
-        // Clone it
         run_git(dir.path(), &["clone", remote.to_str().unwrap(), local.to_str().unwrap()])
             .expect("clone");
 
-        // Initial commit + push in local
         std::fs::write(local.join("init.txt"), "initial").expect("write init file");
         run_git(&local, &["add", "init.txt"]).expect("add");
         run_git(
@@ -4350,7 +3739,6 @@ mod tests {
     #[test]
     fn test_git_discard_restores_tracked_and_deletes_untracked_files() {
         let (_dir, repo) = setup_test_repo();
-        // Create and commit a file
         std::fs::write(repo.join("tracked.txt"), "original content").expect("write");
         run_git(&repo, &["add", "tracked.txt"]).expect("add");
         run_git(
@@ -4359,15 +3747,12 @@ mod tests {
         )
         .expect("commit");
 
-        // Modify the file
         std::fs::write(repo.join("tracked.txt"), "modified content").expect("modify");
         let content = std::fs::read_to_string(repo.join("tracked.txt")).expect("read");
         assert_eq!(content, "modified content");
 
-        // Discard changes
         git_discard_file(&repo, "tracked.txt").expect("discard");
 
-        // Verify content restored
         let content = std::fs::read_to_string(repo.join("tracked.txt")).expect("read after discard");
         assert_eq!(content, "original content");
 
@@ -4383,7 +3768,6 @@ mod tests {
     fn test_git_push() {
         let (_dir, local, remote) = setup_test_repo_with_remote();
 
-        // Make a new commit locally
         std::fs::write(local.join("pushed.txt"), "push me").expect("write");
         run_git(&local, &["add", "pushed.txt"]).expect("add");
         run_git(
@@ -4392,10 +3776,8 @@ mod tests {
         )
         .expect("commit");
 
-        // Push using our function
         git_push(&local, false).expect("push");
 
-        // Verify by cloning the remote again and checking the log
         let verify = _dir.path().join("verify");
         run_git(_dir.path(), &["clone", remote.to_str().unwrap(), verify.to_str().unwrap()])
             .expect("clone for verify");
@@ -4407,7 +3789,6 @@ mod tests {
     fn test_git_push_set_upstream() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
 
-        // Create a new local branch with no upstream
         run_git(&local, &["checkout", "-b", "new-feature"]).expect("create branch");
         std::fs::write(local.join("feature.txt"), "new feature").expect("write");
         run_git(&local, &["add", "feature.txt"]).expect("add");
@@ -4417,18 +3798,14 @@ mod tests {
         )
         .expect("commit");
 
-        // Branch should have no upstream
         let info = git_branch_info(&local).expect("branch info before push");
         assert!(!info.has_upstream, "new branch should have no upstream");
 
-        // Push with set_upstream
         git_push(&local, true).expect("push with set upstream");
 
-        // Branch should now have upstream
         let info = git_branch_info(&local).expect("branch info after push");
         assert!(info.has_upstream, "branch should have upstream after publish");
 
-        // Verify remote has the branch
         let remote_branches = run_git(&local, &["ls-remote", "--heads", "origin"]).expect("ls-remote");
         assert!(remote_branches.contains("new-feature"), "remote should have the branch");
     }
@@ -4437,7 +3814,6 @@ mod tests {
     fn test_git_pull() {
         let (_dir, local, remote) = setup_test_repo_with_remote();
 
-        // Create a second clone that pushes a new commit
         let clone2 = _dir.path().join("clone2");
         run_git(_dir.path(), &["clone", remote.to_str().unwrap(), clone2.to_str().unwrap()])
             .expect("clone2");
@@ -4450,10 +3826,8 @@ mod tests {
         .expect("commit in clone2");
         run_git(&clone2, &["push"]).expect("push from clone2");
 
-        // Pull in original local
         git_pull(&local).expect("pull");
 
-        // Verify local has the new file
         assert!(
             local.join("from-clone2.txt").exists(),
             "pulled file should exist in local"
@@ -4466,7 +3840,6 @@ mod tests {
     fn test_git_branch_info_with_upstream() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
 
-        // Make a local commit (don't push)
         std::fs::write(local.join("ahead.txt"), "unpushed").expect("write");
         run_git(&local, &["add", "ahead.txt"]).expect("add");
         run_git(
@@ -4504,15 +3877,12 @@ mod tests {
     fn test_git_branch_info_remote_ref_without_tracking_config() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
 
-        // Sanity: cloned branch starts with proper upstream tracking.
         let info = git_branch_info(&local).expect("branch info before unset");
         assert!(info.has_upstream, "cloned branch should have upstream initially");
 
         let branch = run_git_permissive(&local, &["branch", "--show-current"]);
         assert!(!branch.is_empty(), "test setup: should have a current branch");
 
-        // Remove tracking config. Leaves refs/remotes/origin/<branch> intact —
-        // this is exactly the state a no-`-u` push leaves behind.
         let _ = run_git(
             &local,
             &["config", "--unset", &format!("branch.{branch}.remote")],
@@ -4537,7 +3907,6 @@ mod tests {
             "test setup: @{{upstream}} should be unset after stripping tracking config",
         );
 
-        // The fallback should still surface the remote-tracking ref.
         let info = git_branch_info(&local).expect("branch info after unset");
         assert!(
             info.has_upstream,
@@ -4546,9 +3915,6 @@ mod tests {
         assert_eq!(info.ahead, 0, "no new commits → 0 ahead");
         assert_eq!(info.behind, 0, "remote unchanged → 0 behind");
 
-        // Adding a local commit should bump ahead, proving the fallback
-        // actually computes ahead/behind against the remote ref, not just
-        // flips the boolean.
         std::fs::write(local.join("after-unset.txt"), "after").expect("write");
         run_git(&local, &["add", "after-unset.txt"]).expect("add");
         run_git(
@@ -4577,17 +3943,14 @@ mod tests {
         let wt_path_str = git_create_worktree(&repo, "wt-ops-test", true, None, None).expect("create worktree");
         let wt_path = PathBuf::from(&wt_path_str);
 
-        // Write a file in the worktree
         std::fs::write(wt_path.join("wt-file.txt"), "worktree content").expect("write in worktree");
 
-        // Status should show the new file
         let status = git_status(&wt_path).expect("status in worktree");
         assert!(
             status.iter().any(|s| s.path == "wt-file.txt" && s.is_unstaged),
             "worktree should show untracked file"
         );
 
-        // Stage it
         git_stage(&wt_path, &["wt-file.txt".to_string()]).expect("stage in worktree");
         let status = git_status(&wt_path).expect("status after stage");
         assert!(
@@ -4595,48 +3958,37 @@ mod tests {
             "file should be staged in worktree"
         );
 
-        // Commit it
         run_git(&wt_path, &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "wt commit"])
             .expect("commit in worktree");
         let status = git_status(&wt_path).expect("status after commit");
         assert!(status.is_empty(), "worktree should be clean after commit");
 
-        // Log should show the commit
         let log = run_git(&wt_path, &["log", "--format=%s", "-5"]).expect("log in worktree");
         assert!(
             log.lines().any(|message| message == "wt commit"),
             "worktree log should include our commit"
         );
 
-        // Branch info should work
         let info = git_branch_info(&wt_path).expect("branch info in worktree");
         assert_eq!(info.branch.as_deref(), Some("wt-ops-test"));
 
-        // Cleanup
         git_remove_worktree(Path::new(&wt_path_str), Some("wt-ops-test"), true).expect("cleanup worktree");
     }
 
     #[test]
     fn test_worktree_name_uses_main_repo_not_worktree_dir() {
-        // When creating a new worktree from INSIDE an existing worktree,
-        // the worktree directory name should use the main repo's name,
-        // not the worktree's directory name.
         let (_dir, repo) = setup_test_repo();
 
-        // Create first worktree
         let wt1_path = git_create_worktree(&repo, "wt-first", true, None, None)
             .expect("create first worktree");
         let wt1 = PathBuf::from(&wt1_path);
         assert!(wt1.exists(), "first worktree should exist");
 
-        // Now create a second worktree from INSIDE the first worktree
-        // This simulates: user's active workspace is a worktree, they create another
         let wt2_path = git_create_worktree(&wt1, "wt-second", true, None, None)
             .expect("create second worktree from inside first");
         let wt2 = PathBuf::from(&wt2_path);
         assert!(wt2.exists(), "second worktree should exist");
 
-        // Both worktrees should be under the SAME repo-name directory
         let wt1_parent = PathBuf::from(&wt1_path).parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
         let wt2_parent = PathBuf::from(&wt2_path).parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
 
@@ -4648,7 +4000,6 @@ mod tests {
             wt1_parent, wt2_parent, wt1_path, wt2_path,
         );
 
-        // The parent dir should be the repo's folder name, not a branch name
         let repo_folder = repo.file_name().unwrap().to_string_lossy().to_string();
         assert_eq!(
             wt2_parent, repo_folder,
@@ -4656,7 +4007,6 @@ mod tests {
             repo_folder, wt2_parent,
         );
 
-        // Cleanup
         git_remove_worktree(Path::new(&wt2_path), Some("wt-second"), true).expect("cleanup wt2");
         git_remove_worktree(Path::new(&wt1_path), Some("wt-first"), true).expect("cleanup wt1");
     }
@@ -4667,7 +4017,6 @@ mod tests {
         let wt_path = git_create_worktree(&repo, "feature/deep/nested", true, None, None)
             .expect("create worktree for branch with slashes");
 
-        // Slashes in branch name should be replaced with hyphens in directory name
         let dir_name = PathBuf::from(&wt_path)
             .file_name()
             .unwrap()
@@ -4684,10 +4033,8 @@ mod tests {
         let dir = TempDir::new().expect("create temp dir");
         let path = dir.path().to_path_buf();
         run_git(&path, &["init"]).expect("git init");
-        // No commits — behavior may vary by git version but should not crash
 
         let result = git_create_worktree(&path, "new-branch", true, None, None);
-        // Either succeeds (modern git) or returns Err (older git) — just don't crash
         if let Ok(wt_path) = &result {
             let _ = std::fs::remove_dir_all(wt_path);
         }
@@ -4702,24 +4049,19 @@ mod tests {
         let branches_before = git_list_branches(&repo, false).expect("list before");
         assert!(branches_before.contains(&"test-keep-me".to_string()), "branch should exist before close");
 
-        // Remove worktree WITHOUT branch deletion (simulates close without checkbox)
         git_remove_worktree(Path::new(&wt_path), None, true).expect("remove without branch");
 
         let branches_after = git_list_branches(&repo, false).expect("list after");
         assert!(branches_after.contains(&"test-keep-me".to_string()), "branch should still exist after close");
 
-        // Clean up the branch manually
         let _ = run_git(&repo, &["branch", "-D", "test-keep-me"]);
     }
-
-    // ── worktree deletion safety tests ──
 
     #[test]
     fn test_remove_worktree_clean_no_force() {
         let (_dir, repo) = setup_test_repo();
         let wt_path = git_create_worktree(&repo, "clean-wt", true, None, None).expect("create worktree");
 
-        // Clean worktree should be removable without force
         git_remove_worktree(Path::new(&wt_path), Some("clean-wt"), false).expect("should succeed on clean worktree");
         assert!(!PathBuf::from(&wt_path).exists(), "worktree dir should be gone");
     }
@@ -4729,7 +4071,6 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         let wt_path = git_create_worktree(&repo, "dirty-wt", true, None, None).expect("create worktree");
 
-        // Create uncommitted changes in the worktree
         std::fs::write(PathBuf::from(&wt_path).join("dirty.txt"), "unsaved work").expect("write");
 
         let result = git_remove_worktree(Path::new(&wt_path), None, false);
@@ -4738,7 +4079,6 @@ mod tests {
         assert!(err.contains("uncommitted change"), "error should mention uncommitted changes: {err}");
         assert!(PathBuf::from(&wt_path).exists(), "worktree should still exist");
 
-        // Force overrides the dirty check.
         git_remove_worktree(Path::new(&wt_path), Some("dirty-wt"), true).expect("force should succeed");
         assert!(!PathBuf::from(&wt_path).exists(), "worktree dir should be gone");
     }
@@ -4748,11 +4088,9 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         let wt_path = git_create_worktree(&repo, "no-upstream-wt", true, None, None).expect("create worktree");
 
-        // Commit something in the worktree (no upstream configured)
         run_git(Path::new(&wt_path), &["-c", "user.name=Test", "-c", "user.email=test@test.com",
             "commit", "--allow-empty", "-m", "local commit"]).expect("commit");
 
-        // Should succeed since there's no upstream — lenient policy
         git_remove_worktree(Path::new(&wt_path), Some("no-upstream-wt"), false).expect("should succeed without upstream");
         assert!(!PathBuf::from(&wt_path).exists(), "worktree dir should be gone");
     }
@@ -4778,7 +4116,6 @@ mod tests {
             run_git(&local, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
         };
 
-        // No commits of its own: the default branch holds them all.
         let fresh = add("fresh");
         ensure_commits_kept(&fresh, Some("fresh")).expect("nothing to lose");
 
@@ -4793,8 +4130,6 @@ mod tests {
         assert!(!unpushed.exists(), "the checkout goes");
         assert!(exists("unpushed"), "the only copy of the commit stays");
 
-        // Another local branch holds the commit: that keeps a detached HEAD's
-        // commit, but not a deleted branch's, as a close may delete it next.
         let based = add("based");
         run_git(&based, &["reset", "--hard", "unpushed"]).expect("reset");
         let error = ensure_commits_kept(&based, Some("based")).unwrap_err();
@@ -4819,7 +4154,6 @@ mod tests {
         assert_eq!(remove_worktree(&pushed, Some("pushed"), CommitLoss::Refuse, true).expect("remove"), None);
         assert!(!exists("pushed"));
 
-        // Merged into the default branch here, never pushed.
         let merged = add("merged");
         commit(&merged);
         run_git(&local, &["merge", "--ff-only", "merged"]).expect("merge");
@@ -4833,11 +4167,6 @@ mod tests {
         assert!(!exists("forced"), "allowed, the only copy goes, as before");
     }
 
-    /// The removal checks the checkout's HEAD again under
-    /// `CommitLoss::Refuse`: a close's teardown or a worker may have
-    /// committed on a detached HEAD after the close's pre-flight passed. The
-    /// checkout holding the only copy of that commit stays, and so does the
-    /// branch it was to delete. `Allow` removes both as before.
     #[test]
     fn refused_commit_loss_keeps_a_checkout_whose_detached_head_holds_the_only_copy() {
         let (dir, local, _remote) = setup_test_repo_with_remote();
@@ -4866,38 +4195,29 @@ mod tests {
         assert!(!forced.exists(), "allowed, the checkout goes as before");
     }
 
-    // ── shared git test helpers ──
-
     fn git_config(repo: &Path) {
         let _ = run_git(repo, &["config", "user.name", "Test"]);
         let _ = run_git(repo, &["config", "user.email", "test@test.com"]);
     }
 
-    /// Resolve main branch name (git init defaults to "master" on some systems, "main" on others).
     fn main_branch(repo: &Path) -> &'static str {
         if run_git(repo, &["rev-parse", "--verify", "main"]).is_ok() { "main" } else { "master" }
     }
 
-    /// Branch-diff entry points refuse a branch name that git would read as
-    /// an option, before running git.
     #[test]
     fn base_branch_diff_refuses_option_like_branch_names() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-        // A ref a remote could publish, as the branch list shows it.
         let head = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
         run_git(&repo, &["update-ref", "refs/heads/--no-commit", &head]).unwrap();
         let error = git_diff_base_branch(&repo, "--no-commit").map(drop).expect_err("git_diff_base_branch");
         assert!(error.starts_with("invalid_input:"), "git_diff_base_branch: {error}");
     }
 
-    // ── git_fetch tests ──
-
     #[test]
     fn test_git_fetch_pulls_remote_refs() {
         let (_dir, local, remote) = setup_test_repo_with_remote();
 
-        // Push a new commit from a second clone so remote is ahead
         let clone2 = _dir.path().join("clone2");
         run_git(
             _dir.path(),
@@ -4913,14 +4233,12 @@ mod tests {
         .expect("commit in clone2");
         run_git(&clone2, &["push"]).expect("push from clone2");
 
-        // Fetch (not pull) in local — working tree should NOT have the file yet
         git_fetch(&local).expect("fetch");
         assert!(
             !local.join("fetched.txt").exists(),
             "fetch should not update working tree"
         );
 
-        // But the remote ref should be updated — branch info should show behind
         let info = git_branch_info(&local).expect("branch info after fetch");
         assert!(info.behind > 0, "should be behind after fetch: behind={}", info.behind);
     }
@@ -4928,23 +4246,17 @@ mod tests {
     #[test]
     fn test_git_fetch_no_remote_is_noop() {
         let (_dir, repo) = setup_test_repo();
-        // Repo has no remote configured — git fetch exits 0 (no-op)
         let result = git_fetch(&repo);
         assert!(result.is_ok(), "fetch on repo with no remote should succeed as no-op");
     }
-
-    // ── git_stash tests ──
 
     #[test]
     fn test_git_stash_push_include_untracked() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        // Create an untracked file
         std::fs::write(repo.join("untracked.txt"), "new file").unwrap();
 
-        // Stash without include_untracked — untracked file should remain
-        // (nothing tracked to stash, so this would error — create a tracked change too)
         std::fs::write(repo.join("init.txt"), "tracked").unwrap();
         run_git(&repo, &["add", "init.txt"]).unwrap();
         run_git(&repo, &["commit", "-m", "add init"]).unwrap();
@@ -4956,7 +4268,6 @@ mod tests {
             "untracked file should still exist after stash without --include-untracked"
         );
 
-        // Now create another tracked change + untracked file and stash with include_untracked
         std::fs::write(repo.join("init.txt"), "changed again").unwrap();
         std::fs::write(repo.join("new_untracked.txt"), "also new").unwrap();
 
@@ -4972,13 +4283,11 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        // Create, commit, modify
         std::fs::write(repo.join("file.txt"), "original").unwrap();
         run_git(&repo, &["add", "file.txt"]).unwrap();
         run_git(&repo, &["commit", "-m", "add file"]).unwrap();
         std::fs::write(repo.join("file.txt"), "stashed content").unwrap();
 
-        // Stash then pop
         git_stash_push(&repo, false).expect("stash");
         assert!(git_status(&repo).unwrap().is_empty(), "working tree should be clean after stash");
         assert_eq!(
@@ -4995,16 +4304,11 @@ mod tests {
     #[test]
     fn test_git_stash_on_clean_tree_is_noop_and_empty_pop_errors() {
         let (_dir, repo) = setup_test_repo();
-        // Clean working tree — git stash push exits 0 with "No local changes to save"
         assert!(git_stash_push(&repo, false).is_ok(), "stash with nothing to stash should succeed as no-op");
-        // No stash entries
         let result = git_stash_pop(&repo);
         assert!(result.is_err(), "pop with empty stash should error");
     }
 
-    // ── git_checkpoint tests (issue #80) ──
-
-    /// Raw `git status --porcelain` so staged-vs-unstaged is visible.
     fn porcelain(repo: &Path) -> String {
         run_git_permissive(repo, &["status", "--porcelain"])
     }
@@ -5022,12 +4326,10 @@ mod tests {
     #[test]
     fn checkpoint_create_skips_non_repo_and_unborn_head() {
         let dir = TempDir::new().unwrap();
-        // Plain directory — not a repo.
         let result =
             git_checkpoint_create(dir.path(), "refs/codemux/checkpoints/t", "msg").unwrap();
         assert!(result.is_none(), "non-repo should skip");
 
-        // Fresh init, zero commits — unborn HEAD.
         let unborn = TempDir::new().unwrap();
         run_git(unborn.path(), &["init"]).unwrap();
         let result =
@@ -5040,8 +4342,6 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        // Build a mixed state: one committed+staged file, one
-        // committed+unstaged file, one untracked file.
         std::fs::write(repo.join("staged.txt"), "v1").unwrap();
         std::fs::write(repo.join("unstaged.txt"), "v1").unwrap();
         run_git(&repo, &["add", "."]).unwrap();
@@ -5061,12 +4361,10 @@ mod tests {
             .unwrap()
             .expect("checkpoint should be created");
 
-        // The user's state is byte-identical afterwards.
         assert_eq!(porcelain(&repo), before, "status must be undisturbed");
         let stash = run_git_permissive(&repo, &["stash", "list"]);
         assert!(stash.is_empty(), "stash list must stay empty, got: {stash}");
 
-        // The snapshot captured all three flavors of change.
         for (file, expect) in [
             ("staged.txt", "v2-staged"),
             ("unstaged.txt", "v2-unstaged"),
@@ -5080,19 +4378,14 @@ mod tests {
             assert_eq!(content, expect, "snapshot content for {file}");
         }
 
-        // Anchored on the shadow ref, parented on HEAD.
         let resolved = run_git(&repo, &["rev-parse", ref_name]).unwrap();
         assert_eq!(resolved, cp.snapshot_commit);
         let parent = run_git(&repo, &["rev-parse", &format!("{}^", cp.snapshot_commit)]).unwrap();
         assert_eq!(parent, cp.head_commit);
-        // Branch name depends on the machine's init.defaultBranch —
-        // assert against whatever the repo actually reports.
         let current_branch = run_git(&repo, &["branch", "--show-current"]).unwrap();
         assert_eq!(cp.branch.as_deref(), Some(current_branch.as_str()), "branch recorded");
     }
 
-    /// Block until just past the next wall-clock second, so what follows
-    /// cannot share a one-second stat timestamp with what came before.
     fn sleep_past_second_boundary() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -5103,27 +4396,16 @@ mod tests {
         );
     }
 
-    // Git index entries carry second-granularity timestamps, so a file
-    // rewritten to the same size within the same second as the index that
-    // recorded it stats as unchanged. Git covers that with the "racily
-    // clean" rule — an entry at or after the index's own mtime is rehashed
-    // — which only works while the index keeps the mtime it was written
-    // with. Seeding the checkpoint's private index by copying the real one
-    // used to stamp it with *now*, defeating the rule and snapshotting
-    // stale content that a later revert would restore over the user's work.
     #[test]
     fn checkpoint_captures_a_same_second_same_size_rewrite() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        // Commit and rewrite inside one second, same byte count.
         sleep_past_second_boundary();
         std::fs::write(repo.join("code.txt"), "v1").unwrap();
         run_git(&repo, &["add", "."]).unwrap();
         run_git(&repo, &["commit", "-m", "base"]).unwrap();
         std::fs::write(repo.join("code.txt"), "v2").unwrap();
-        // Take the checkpoint in a later second, where a freshly stamped
-        // copy of the index would look newer than the rewrite.
         sleep_past_second_boundary();
 
         let cp = git_checkpoint_create(&repo, "refs/codemux/checkpoints/racy", "msg")
@@ -5141,11 +4423,8 @@ mod tests {
     fn checkpoint_restore_round_trip_undoes_a_simulated_run() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-        // Default-branch name differs across git versions; pin it.
         run_git(&repo, &["checkout", "-B", "main"]).unwrap();
 
-        // Pre-run state: tracked file with an unstaged edit, an
-        // untracked file, and an ignored file.
         std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
         std::fs::write(repo.join("code.txt"), "original").unwrap();
         run_git(&repo, &["add", "."]).unwrap();
@@ -5162,7 +4441,6 @@ mod tests {
         .unwrap()
         .expect("checkpoint created");
 
-        // Simulated agent run: edits, deletions, new files, a commit.
         std::fs::write(repo.join("code.txt"), "agent-rewrite").unwrap();
         std::fs::remove_file(repo.join("notes.txt")).unwrap();
         std::fs::write(repo.join("agent-new.txt"), "agent artifact").unwrap();
@@ -5180,13 +4458,11 @@ mod tests {
         )
         .expect("restore should succeed");
 
-        // Branch is back on the pre-run commit.
         assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), cp.head_commit);
         assert_eq!(
             run_git(&repo, &["branch", "--show-current"]).unwrap(),
             "main"
         );
-        // File contents are back to the pre-run state.
         assert_eq!(
             std::fs::read_to_string(repo.join("code.txt")).unwrap(),
             "user-edit"
@@ -5195,7 +4471,6 @@ mod tests {
             std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
             "user-notes"
         );
-        // Run artifacts are gone; ignored local files survive.
         assert!(!repo.join("agent-new.txt").exists(), "committed artifact removed");
         assert!(!repo.join("agent-new2.txt").exists(), "uncommitted artifact removed");
         assert_eq!(
@@ -5203,11 +4478,9 @@ mod tests {
             "local-junk",
             "ignored file spared by clean"
         );
-        // Restored dirty state shows as unstaged + untracked.
         let status = porcelain(&repo);
         assert!(status.contains(" M code.txt"), "edit unstaged, got: {status}");
         assert!(status.contains("?? notes.txt"), "untracked again, got: {status}");
-        // The safety ref exists and keeps the agent's commit reachable.
         let safety = run_git(&repo, &["rev-parse", "refs/codemux/pre-restore/run-1"]).unwrap();
         let safety_parent = run_git(&repo, &["rev-parse", &format!("{safety}^")]).unwrap();
         assert_eq!(safety_parent, agent_head, "safety snapshot parents the run's last commit");
@@ -5301,11 +4574,6 @@ mod tests {
 
     #[test]
     fn checkpoint_round_trip_works_in_a_linked_worktree() {
-        // Codemux workspaces are usually linked worktrees, not the
-        // main checkout: refs are SHARED with the main repo while the
-        // index and HEAD are per-worktree. The snapshot must read the
-        // worktree-specific index (`rev-parse --git-path index`) and
-        // the restore must only rewrite the worktree's own state.
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
         std::fs::write(repo.join("base.txt"), "base").unwrap();
@@ -5316,7 +4584,6 @@ mod tests {
             .expect("create worktree");
         let wt = PathBuf::from(&wt_path);
 
-        // Dirty the WORKTREE only.
         std::fs::write(wt.join("base.txt"), "wt-edit").unwrap();
         std::fs::write(wt.join("wt-untracked.txt"), "wt-new").unwrap();
 
@@ -5324,13 +4591,11 @@ mod tests {
             .unwrap()
             .expect("worktree is snapshottable");
         assert_eq!(cp.branch.as_deref(), Some("cp-branch"));
-        // Ref is visible from the main repo too (shared ref store).
         assert_eq!(
             run_git(&repo, &["rev-parse", "refs/codemux/checkpoints/wt-1"]).unwrap(),
             cp.snapshot_commit
         );
 
-        // Simulated run inside the worktree.
         std::fs::write(wt.join("base.txt"), "agent").unwrap();
         std::fs::write(wt.join("agent.txt"), "artifact").unwrap();
 
@@ -5352,7 +4617,6 @@ mod tests {
             "wt-new"
         );
         assert!(!wt.join("agent.txt").exists());
-        // The MAIN checkout was never touched.
         assert_eq!(
             std::fs::read_to_string(repo.join("base.txt")).unwrap(),
             "base"
@@ -5360,7 +4624,6 @@ mod tests {
         let main_status = run_git_permissive(&repo, &["status", "--porcelain"]);
         assert!(main_status.is_empty(), "main checkout stays clean: {main_status}");
 
-        // Cleanup the worktree so TempDir drop works on all platforms.
         let _ = git_remove_worktree(&wt, Some("cp-branch"), true);
     }
 
@@ -5368,14 +4631,9 @@ mod tests {
     fn checkpoint_prune_keeps_newest() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-        // Three checkpoints with strictly increasing committer dates so
-        // the `-committerdate` sort is deterministic.
         for (i, date) in [(1, "2024-01-01T00:00:00"), (2, "2024-01-02T00:00:00"), (3, "2024-01-03T00:00:00")] {
             std::fs::write(repo.join(format!("f{i}.txt")), format!("v{i}")).unwrap();
             let tree_msg = format!("cp {i}");
-            // Force the committer date through the env-free `-c` route:
-            // commit-tree honors GIT_COMMITTER_DATE, so wrap create
-            // manually here via update-ref on a dated commit.
             let head = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
             let tmp_index = std::env::temp_dir().join(format!(
                 "codemux-prune-test-index-{}-{i}",
@@ -5413,14 +4671,9 @@ mod tests {
         assert!(remaining.contains("t2") && remaining.contains("t3"));
         assert!(!remaining.contains("t1"));
 
-        // Pruning when under the cap is a no-op.
         let pruned = git_checkpoint_prune(&repo, CHECKPOINT_REF_PREFIX, 20).unwrap();
         assert!(pruned.is_empty());
     }
-
-    // -----------------------------------------------------------------------
-    // ensure_git_exclude tests
-    // -----------------------------------------------------------------------
 
     #[test]
     fn test_ensure_git_exclude_appends_once() {
@@ -5456,13 +4709,11 @@ mod tests {
         let main_repo = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        // Set up main repo's .git directory structure
         let main_git = main_repo.path().join(".git");
         let wt_gitdir = main_git.join("worktrees").join("feat");
         std::fs::create_dir_all(&wt_gitdir).unwrap();
         std::fs::create_dir_all(main_git.join("info")).unwrap();
 
-        // Worktree has a .git file pointing to the main repo
         std::fs::write(
             worktree.path().join(".git"),
             format!("gitdir: {}", wt_gitdir.display()),
@@ -5471,13 +4722,10 @@ mod tests {
 
         ensure_git_exclude(worktree.path(), ".codemux");
 
-        // Exclude entry should land in the main repo's .git/info/exclude
         let content =
             std::fs::read_to_string(main_git.join("info/exclude")).unwrap();
         assert!(content.contains(".codemux"));
     }
-
-    // ---- find_remote_ref / worktree ref resolution tests ----
 
     #[test]
     fn test_find_remote_ref_resolves_pushed_branches_only() {
@@ -5489,7 +4737,6 @@ mod tests {
         run_git(&local, &["push", "-u", "origin", "feature/auth/oauth"]).expect("push");
         assert_eq!(find_remote_ref(&local, "feature/auth/oauth"), Some("origin/feature/auth/oauth".to_string()));
 
-        // Already has origin/ prefix — return as-is (even if ref doesn't exist)
         assert_eq!(find_remote_ref(&local, "origin/some-branch"), Some("origin/some-branch".to_string()));
     }
 
@@ -5497,8 +4744,6 @@ mod tests {
     fn test_worktree_new_branch_uses_remote_base() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
 
-        // Advance origin/master by pushing from a second clone-like setup:
-        // just push a new commit on master directly
         run_git(&local, &["checkout", "-b", "dev-base"]).expect("create base");
         std::fs::write(local.join("base.txt"), "base content").expect("write");
         run_git(&local, &["add", "base.txt"]).expect("add");
@@ -5508,14 +4753,11 @@ mod tests {
         ).expect("commit");
         run_git(&local, &["push", "-u", "origin", "dev-base"]).expect("push");
 
-        // Go back to default branch
         let _ = run_git(&local, &["checkout", "master"])
             .or_else(|_| run_git(&local, &["checkout", "main"]));
 
-        // Create worktree with dev-base as base — should resolve to origin/dev-base
         let wt = git_create_worktree(&local, "from-dev", true, Some("dev-base"), None)
             .expect("create worktree");
-        // The worktree should have base.txt (from origin/dev-base)
         assert!(PathBuf::from(&wt).join("base.txt").exists(), "should inherit from remote base");
         git_remove_worktree(Path::new(&wt), Some("from-dev"), true).expect("cleanup");
     }
@@ -5524,7 +4766,6 @@ mod tests {
     fn test_worktree_open_existing_prefers_remote_ref() {
         let (_dir, local, remote) = setup_test_repo_with_remote();
 
-        // Create branch and push it
         run_git(&local, &["checkout", "-b", "stale-branch"]).expect("create branch");
         std::fs::write(local.join("v1.txt"), "v1").expect("write v1");
         run_git(&local, &["add", "v1.txt"]).expect("add");
@@ -5534,7 +4775,6 @@ mod tests {
         ).expect("commit v1");
         run_git(&local, &["push", "-u", "origin", "stale-branch"]).expect("push");
 
-        // Simulate remote advancing: push a new commit from a separate clone
         let tmp = TempDir::new().expect("tmp");
         let clone2 = tmp.path().join("clone2");
         run_git(
@@ -5550,12 +4790,10 @@ mod tests {
         ).expect("commit v2");
         run_git(&clone2, &["push"]).expect("push v2");
 
-        // Fetch in original repo so origin/stale-branch is updated but local is behind
         run_git(&local, &["fetch"]).expect("fetch");
         let _ = run_git(&local, &["checkout", "master"])
             .or_else(|_| run_git(&local, &["checkout", "main"]));
 
-        // Open existing: should get v2.txt from origin/stale-branch
         let wt = git_create_worktree(&local, "stale-branch", false, None, None)
             .expect("create worktree");
         assert!(
@@ -5626,11 +4864,8 @@ mod tests {
 
     #[test]
     fn test_worktree_pr_number_fetches_fork_branch() {
-        // Simulate a fork PR: a branch that only exists under refs/pull/<n>/head
-        // on the remote, not as a normal branch.
         let (_dir, local, remote) = setup_test_repo_with_remote();
 
-        // Create a commit on the remote under refs/pull/42/head (simulating GitHub)
         let staging = _dir.path().join("staging");
         run_git(_dir.path(), &["clone", remote.to_str().unwrap(), staging.to_str().unwrap()])
             .expect("clone staging");
@@ -5640,19 +4875,15 @@ mod tests {
             &staging,
             &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "fork PR"],
         ).expect("commit");
-        // Push to a PR ref on the bare remote
         run_git(&staging, &["push", "origin", "HEAD:refs/pull/42/head"]).expect("push PR ref");
 
-        // Verify: local has no branch "fork-branch" and no origin/fork-branch
         assert!(find_remote_ref(&local, "fork-branch").is_none());
 
-        // Without pr_number, this should fail
         let _ = run_git(&local, &["checkout", "master"])
             .or_else(|_| run_git(&local, &["checkout", "main"]));
         let result = git_create_worktree(&local, "fork-branch", false, None, None);
         assert!(result.is_err(), "should fail without pr_number for unfetched branch");
 
-        // With pr_number, it should fetch from pull/42/head and succeed
         let wt = git_create_worktree(&local, "fork-branch", false, None, Some(42))
             .expect("create worktree with pr_number");
         assert!(
@@ -5662,10 +4893,6 @@ mod tests {
         git_remove_worktree(Path::new(&wt), Some("fork-branch"), true).expect("cleanup");
     }
 
-    // ---- checkout_default_branch ----
-
-    /// Already on default → returns Ok(Some(default)) without running a
-    /// no-op checkout. Verified by checking the reflog is unchanged.
     #[test]
     fn checkout_default_branch_noop_when_already_on_default() {
         let (_dir, repo) = setup_test_repo();
@@ -5674,7 +4901,6 @@ mod tests {
         let current = run_git_permissive(&repo, &["branch", "--show-current"]);
         assert_eq!(current, default, "precondition: should start on default");
 
-        // Snapshot HEAD reflog count before the call.
         let reflog_before = run_git_permissive(&repo, &["reflog", "HEAD"])
             .lines()
             .count();
@@ -5691,40 +4917,30 @@ mod tests {
         );
     }
 
-    /// Repo with no commits / no branches / no remote → find_default_branch
-    /// returns None → helper returns Ok(None) instead of Err or panic.
     #[test]
     fn checkout_default_branch_returns_none_when_no_default_exists() {
         let dir = TempDir::new().expect("tmp");
         let repo = dir.path().to_path_buf();
         run_git(&repo, &["init"]).expect("init");
-        // No initial commit, no origin, no main/master branch.
 
         let result = checkout_default_branch(&repo).expect("should not Err on unborn repo");
         assert!(result.is_none(), "expected None, got {:?}", result);
     }
 
-    /// Uncommitted change that conflicts with a tracked file on the default
-    /// branch → git refuses → Err(stderr) bubbles up, current branch is
-    /// unchanged.
     #[test]
     fn checkout_default_branch_errs_on_dirty_conflict_and_preserves_branch() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
         let default = main_branch(&repo).to_string();
 
-        // Create tracked file on default.
         std::fs::write(repo.join("shared.txt"), "default content\n").unwrap();
         run_git(&repo, &["add", "shared.txt"]).unwrap();
         run_git(&repo, &["commit", "-m", "add shared on default"]).unwrap();
 
-        // Feature branch with no shared.txt yet.
         run_git(&repo, &["checkout", "-b", "feature/x"]).unwrap();
         run_git(&repo, &["rm", "shared.txt"]).unwrap();
         run_git(&repo, &["commit", "-m", "remove shared on feature"]).unwrap();
 
-        // Now create an *untracked* file at the same path — checkout would
-        // have to overwrite it, which git refuses.
         std::fs::write(repo.join("shared.txt"), "local dirty content\n").unwrap();
 
         let err = checkout_default_branch(&repo).expect_err("should refuse to overwrite");
@@ -5735,31 +4951,26 @@ mod tests {
 
         let after = run_git_permissive(&repo, &["branch", "--show-current"]);
         assert_eq!(after, "feature/x", "branch must be unchanged after failed checkout");
-        let _ = default; // silence unused binding
+        let _ = default;
     }
 
-    /// `origin/HEAD` pointing at `develop` → we switch to `develop`, not
-    /// main. This is the "custom default name" case.
     #[test]
     fn checkout_default_branch_uses_origin_head_for_non_standard_default() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
         git_config(&local);
 
-        // Create a `develop` branch, push it, then point origin/HEAD at it.
         run_git(&local, &["checkout", "-b", "develop"]).expect("create develop");
         std::fs::write(local.join("d.txt"), "dev").unwrap();
         run_git(&local, &["add", "d.txt"]).unwrap();
         run_git(&local, &["commit", "-m", "dev commit"]).unwrap();
         run_git(&local, &["push", "-u", "origin", "develop"]).expect("push develop");
 
-        // Force origin/HEAD → refs/remotes/origin/develop.
         run_git(
             &local,
             &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"],
         )
         .expect("set origin/HEAD to develop");
 
-        // Switch to a feature branch so we're not already on develop.
         run_git(&local, &["checkout", "-b", "feature/custom-default"]).expect("feature");
 
         let result = checkout_default_branch(&local).expect("checkout should succeed");
@@ -5773,17 +4984,12 @@ mod tests {
         assert_eq!(after, "develop");
     }
 
-    /// Rebase in progress → git refuses checkout with a specific error. Same
-    /// Err-and-preserve-branch semantics as the dirty-conflict case; adding
-    /// this test guards against a regression where we'd accidentally swallow
-    /// this class of error (e.g. if someone tried to force the checkout).
     #[test]
     fn checkout_default_branch_errs_during_rebase() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
         let default = main_branch(&repo).to_string();
 
-        // Two divergent commits to rebase.
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
         run_git(&repo, &["add", "a.txt"]).unwrap();
         run_git(&repo, &["commit", "-m", "a on default"]).unwrap();
@@ -5797,9 +5003,7 @@ mod tests {
         run_git(&repo, &["commit", "-am", "a on default v2"]).unwrap();
         run_git(&repo, &["checkout", "feature/x"]).unwrap();
 
-        // Start an interactive-style rebase that will stop on conflicts.
         let (_out, _err, _ok) = run_git_full(&repo, &["rebase", &default]).unwrap();
-        // Confirm a rebase is actually in progress (regardless of conflict state).
         let rebase_in_progress = repo.join(".git/rebase-apply").exists()
             || repo.join(".git/rebase-merge").exists();
         assert!(
@@ -5817,13 +5021,9 @@ mod tests {
             result
         );
 
-        // Clean up so the TempDir drop doesn't hit a lingering rebase.
         let _ = run_git(&repo, &["rebase", "--abort"]);
     }
 
-    /// No `origin/HEAD` symref and no remote: the helper falls through to
-    /// the hardcoded `main`, then `master`, candidates that
-    /// `find_default_branch` uses when `symbolic-ref` returns nothing.
     #[test]
     fn checkout_default_branch_falls_back_to_main_then_master_without_origin_head() {
         let (_dir, repo) = setup_test_repo();
@@ -5841,7 +5041,6 @@ mod tests {
         assert_eq!(result, Some("main".to_string()), "expected fallback to 'main'");
         assert_eq!(run_git_permissive(&repo, &["branch", "--show-current"]), "main");
 
-        // Without `main`, the second candidate is used.
         run_git(&repo, &["branch", "-m", "main", "master"]).expect("rename to master");
         run_git(&repo, &["checkout", "feature/y"]).unwrap();
         let result = checkout_default_branch(&repo).expect("should fall back to master");
@@ -5852,10 +5051,6 @@ mod tests {
 
 #[cfg(test)]
 mod worktree_guard_tests {
-    //! Contract coverage for `ensure_worktree_removable` — the shared
-    //! dirty/unpushed guard behind `git_remove_worktree` AND the
-    //! close-workspace pre-flight — plus `git_branch_exists`, the
-    //! unarchive pre-flight's local+remote branch check.
 
     use super::*;
     use std::process::Command;
@@ -5960,7 +5155,6 @@ mod worktree_guard_tests {
         std::fs::create_dir_all(&repo).unwrap();
         init_repo(&repo);
         run(&repo, &["branch", "feature/local-branch"]);
-        // Simulate a branch that exists ONLY on a non-origin remote.
         run(
             &repo,
             &["update-ref", "refs/remotes/upstream/feature/remote-only", "HEAD"],
@@ -5987,10 +5181,8 @@ mod worktree_guard_tests {
         std::fs::create_dir_all(&repo).unwrap();
         init_repo(&repo);
 
-        // Create, then delete, a branch — leaving no refs/heads entry.
         run(&repo, &["branch", "release/1.0"]);
         run(&repo, &["branch", "-D", "release/1.0"]);
-        // A tag now shadows that name in refs/tags.
         run(&repo, &["tag", "release/1.0"]);
 
         assert!(

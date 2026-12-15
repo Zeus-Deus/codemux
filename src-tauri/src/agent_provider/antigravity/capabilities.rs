@@ -1,11 +1,3 @@
-//! Live capability discovery for Google Antigravity's ACP server (`agy acp`).
-//!
-//! Antigravity publishes its model and thinking-level choices only as session
-//! config options, so discovery signs in, opens a throwaway session, selects
-//! each model in turn to read the thinking levels that model offers, and
-//! closes it again. Values stay opaque so a newer CLI can offer new models
-//! without a Codemux release.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,10 +16,8 @@ use crate::agent_provider::{
 };
 use crate::json_rpc_child::{JsonRpcChild, RpcChildError, SpawnConfig};
 
-/// `agy acp` unpacks its runtime on first launch, which can take a while.
 const HARVEST_TIMEOUT: Duration = Duration::from_secs(45);
 const CAPABILITY_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
-/// Budget for reading every model's thinking levels in one discovery.
 const MODEL_PROBE_BUDGET: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone)]
@@ -66,8 +56,6 @@ impl AntigravityCapabilityCache {
         &self,
         binary_path: &Path,
     ) -> Result<ProviderChatCapabilities, HarvestError> {
-        // Holding the lock through the refresh keeps simultaneous picker
-        // mounts down to one short-lived ACP process.
         let mut cached = self.inner.lock().await;
         if let Some(entry) = cached.as_ref() {
             if entry.harvested_at.elapsed() < CAPABILITY_CACHE_TTL {
@@ -82,8 +70,6 @@ impl AntigravityCapabilityCache {
         Ok(fresh)
     }
 
-    /// The last harvested catalog, whatever its age. Never harvests, and
-    /// reads nothing while a harvest holds the cache.
     pub fn cached(&self) -> Option<ProviderChatCapabilities> {
         let cached = self.inner.try_lock().ok()?;
         cached.as_ref().map(|entry| entry.capabilities.clone())
@@ -129,11 +115,6 @@ pub async fn harvest_antigravity_capabilities(
     result
 }
 
-/// The config options Antigravity reports after selecting each model, keyed
-/// by model id. Thinking levels belong to a model family, so one snapshot
-/// cannot describe them all. A model that cannot be switched to within the
-/// budget is left out and advertises no thinking levels rather than another
-/// family's.
 async fn per_model_options(child: &JsonRpcChild, session: &Value) -> HashMap<String, Vec<Value>> {
     let options = config_options(session);
     let mut per_model = HashMap::new();
@@ -143,7 +124,6 @@ async fn per_model_options(child: &JsonRpcChild, session: &Value) -> HashMap<Str
     ) else {
         return per_model;
     };
-    // The session snapshot already describes the current model.
     let current = option.get("currentValue").and_then(Value::as_str);
     let Some(config_id) = option.get("id").and_then(Value::as_str) else {
         return per_model;
@@ -164,17 +144,13 @@ async fn per_model_options(child: &JsonRpcChild, session: &Value) -> HashMap<Str
                     per_model.insert(model, updated);
                 }
             }
-            // The agent refused this one model; the rest may still switch.
             Err(RpcChildError::RpcError(_)) => {}
-            // A timeout or dead process will not get better for the next.
             Err(_) => break,
         }
     }
     per_model
 }
 
-/// Whether `agy acp` starts and holds a Google sign-in. Never opens a
-/// browser (see [`spawn_probe`]).
 pub async fn probe_antigravity_health(
     binary_path: &Path,
 ) -> Result<AntigravityHealthProbe, HarvestError> {
@@ -203,12 +179,6 @@ pub async fn probe_antigravity_health(
     result
 }
 
-/// Start `agy acp` for a background probe.
-///
-/// A signed-out `agy acp` answers `authenticate` by opening Google sign-in in
-/// the browser. A probe runs without the user asking, so it presents itself
-/// as an SSH session: Antigravity then refuses browser sign-in at once and
-/// reports "not signed in", while a cached sign-in still works.
 async fn spawn_probe(binary_path: &Path) -> Result<JsonRpcChild, HarvestError> {
     JsonRpcChild::spawn(SpawnConfig {
         program: PathBuf::from(binary_path),
@@ -230,10 +200,6 @@ async fn spawn_probe(binary_path: &Path) -> Result<JsonRpcChild, HarvestError> {
     })
 }
 
-/// A Codemux-owned empty folder, so the throwaway discovery session never
-/// reads or indexes a real project. It is private to this user: the agent
-/// loads project config from its working folder, and a shared temp path could
-/// be created and filled by someone else first.
 fn probe_directory() -> Result<PathBuf, HarvestError> {
     crate::private_dir::user_private_dir("antigravity-probe").map_err(|error| {
         HarvestError::HarvestFailed {
@@ -263,8 +229,6 @@ async fn authenticate(child: &JsonRpcChild, initialize: &Value) -> Result<(), Ha
         .await
         .map(|_| ())
         .map_err(|error| match error {
-            // The probe can never complete a browser sign-in, so any refusal
-            // means the machine has no usable Google sign-in.
             RpcChildError::RpcError(_) => not_signed_in(),
             other => map_rpc_error(other),
         })
@@ -281,7 +245,6 @@ fn map_rpc_error(error: RpcChildError) -> HarvestError {
     }
 }
 
-/// The session config option that carries Antigravity's thinking level.
 pub(crate) fn effort_option(options: &[Value]) -> Option<&Value> {
     options.iter().find(|option| {
         let field = |key: &str| {
@@ -306,7 +269,6 @@ fn model_option(options: &[Value]) -> Option<&Value> {
     })
 }
 
-/// `(value, name)` pairs of a select option, including grouped entries.
 fn select_entries(option: &Value) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     for entry in option
@@ -376,7 +338,6 @@ pub(crate) fn build_capabilities(
     };
     let mut seen = HashSet::new();
     entries.retain(|(value, _)| seen.insert(value.clone()));
-    // The composer treats the first row as the provider default.
     if let Some(index) = current
         .as_deref()
         .and_then(|current| entries.iter().position(|(value, _)| value == current))
@@ -393,7 +354,6 @@ pub(crate) fn build_capabilities(
     let mut effort_label_map = HashMap::new();
     let mut models = Vec::with_capacity(entries.len());
     for (id, label) in entries {
-        // Only a snapshot taken with this model selected describes it.
         let verified = per_model
             .get(&id)
             .or_else(|| (current.as_deref() == Some(id.as_str())).then_some(&options));
@@ -433,8 +393,6 @@ pub(crate) fn build_capabilities(
     }
 
     Ok(ProviderChatCapabilities {
-        // `agy acp` folds a prompt sent mid-turn into the running turn, but
-        // Codemux has not verified that it keeps running tools; queue instead.
         supports_steering: false,
         models,
         effort_granularity: EffortGranularity::PerTurn,
@@ -488,7 +446,6 @@ mod tests {
               "type": "select", "currentValue": "high",
               "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] }
         ]});
-        // Gemini A belongs to a family with its own thinking levels.
         let gemini_a = vec![json!({ "id": "thinking_level", "category": "thought_level",
             "type": "select", "currentValue": "medium",
             "options": [{ "value": "minimal", "name": "Minimal" }, { "value": "medium", "name": "Medium" }] })];

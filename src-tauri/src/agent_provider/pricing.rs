@@ -21,16 +21,11 @@
 //! calculated from the upstream model catalogue, so the history importer
 //! prefers that and only falls back to this table when it is absent.
 
-/// List price for one model family, in **USD per million tokens**.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelRates {
-    /// Uncached input tokens.
     pub input: f64,
-    /// Output tokens (reasoning included — providers bill it as output).
     pub output: f64,
-    /// Tokens served from a cache hit.
     pub cache_read: f64,
-    /// Tokens written into the cache on a miss, at the **5-minute** TTL.
     pub cache_write: f64,
     /// Tokens written into the cache at the **1-hour** TTL.
     ///
@@ -49,8 +44,6 @@ pub struct ModelRates {
 }
 
 impl ModelRates {
-    /// Anthropic's standard cache reads cost 0.1x input. Newer models
-    /// override that rate; write multipliers remain 1.25x and 2x.
     const fn anthropic(input: f64, output: f64) -> Self {
         Self::anthropic_with_cache_read(input, output, input * 0.1)
     }
@@ -80,8 +73,6 @@ impl ModelRates {
         }
     }
 
-    /// GPT-5.6 and GPT-6 publish a 1.25x cache-write rate. The cache-read
-    /// rate is explicit: GPT-6.1 Sol reads at 0.05x instead of 0.1x.
     const fn openai_with_cache_write(input: f64, output: f64, cache_read: f64) -> Self {
         Self {
             input,
@@ -101,16 +92,6 @@ impl ModelRates {
         self.cost_usd_with_1h(input, output, cache_read, cache_write, 0)
     }
 
-    /// As [`cost_usd`](Self::cost_usd), but splitting the cache writes
-    /// across the two TTL tiers.
-    ///
-    /// `cache_write_1h` is a **subset** of `cache_write`, not a sibling —
-    /// the caller reports the total it will store in the ledger plus how
-    /// much of it was the longer TTL, and the remainder bills at the
-    /// 5-minute rate. Passing a subset rather than two disjoint counts
-    /// means a caller that cannot see the split still gets the old
-    /// behavior by passing `0`, and a caller that over-reports the 1-hour
-    /// share cannot inflate the total (it is clamped).
     pub fn cost_usd_with_1h(
         &self,
         input: u64,
@@ -141,7 +122,6 @@ impl ModelRates {
 /// prices; family catch-alls silently misprice it. A price correction also
 /// requires an IMPORT_VERSION bump so unchanged histories are re-priced.
 const RATES: &[(&str, ModelRates)] = &[
-    // Anthropic. Opus 5.5 and Fable/Mythos 5.1 have lower cache-read ratios.
     (
         "claude-opus-5-5",
         ModelRates::anthropic_with_cache_read(4.0, 20.0, 0.20),
@@ -154,7 +134,6 @@ const RATES: &[(&str, ModelRates)] = &[
     ("claude-opus-4-1", ModelRates::anthropic(15.0, 75.0)),
     ("claude-opus-4-0", ModelRates::anthropic(15.0, 75.0)),
     ("claude-opus-4", ModelRates::anthropic(15.0, 75.0)),
-    // Sonnet 5 still lists $2/$10; the old September expiry was incorrect.
     ("claude-sonnet-5-5", ModelRates::anthropic(2.0, 10.0)),
     ("claude-sonnet-5", ModelRates::anthropic(2.0, 10.0)),
     ("claude-sonnet-4-6", ModelRates::anthropic(3.0, 15.0)),
@@ -173,7 +152,6 @@ const RATES: &[(&str, ModelRates)] = &[
         ModelRates::anthropic_with_cache_read(10.0, 50.0, 0.25),
     ),
     ("claude-mythos-5", ModelRates::anthropic(10.0, 50.0)),
-    // OpenAI. Cache writes have no separate TTL tier.
     (
         "gpt-6.1-sol",
         ModelRates::openai_with_cache_write(2.00, 10.00, 0.10),
@@ -190,7 +168,6 @@ const RATES: &[(&str, ModelRates)] = &[
         "gpt-6-luna",
         ModelRates::openai_with_cache_write(0.10, 0.50, 0.01),
     ),
-    // Current Sol promotion is published through at least 2026-11-21.
     (
         "gpt-5.6-sol",
         ModelRates::openai_with_cache_write(4.00, 20.00, 0.40),
@@ -212,7 +189,6 @@ const RATES: &[(&str, ModelRates)] = &[
         ModelRates::openai_with_cache_write(12.50, 75.00, 1.25),
     ),
     ("gpt-5.5-cyber", ModelRates::openai(12.50, 75.00, 1.25)),
-    // Pro models publish no cache discount: use full input for cache reads.
     ("gpt-5.5-pro", ModelRates::openai(30.00, 180.00, 30.00)),
     ("gpt-5.5", ModelRates::openai(5.00, 30.00, 0.50)),
     ("gpt-5.4-mini", ModelRates::openai(0.75, 4.50, 0.075)),
@@ -247,7 +223,6 @@ const RATES: &[(&str, ModelRates)] = &[
     ("o1", ModelRates::openai(15.00, 60.00, 7.50)),
 ];
 
-/// Look up a verified model or dated snapshot. Unknown ids stay unpriced.
 pub fn lookup(model_id: &str) -> Option<ModelRates> {
     let normalized = model_id.to_ascii_lowercase();
     let model = normalized.rsplit('/').next()?;
@@ -270,8 +245,6 @@ pub fn lookup(model_id: &str) -> Option<ModelRates> {
 }
 
 fn is_snapshot_suffix(suffix: &str) -> bool {
-    // Claude snapshots: YYYYMMDD (optionally Bedrock's -vN:M revision).
-    // OpenAI snapshots: YYYY-MM-DD. No arbitrary tier/version suffixes.
     let date = match suffix.split_once("-v") {
         Some((date, revision)) => {
             let Some((version, variant)) = revision.split_once(':') else {
@@ -299,7 +272,6 @@ fn is_snapshot_suffix(suffix: &str) -> bool {
             }))
 }
 
-/// Convenience wrapper: price a token split for a possibly-unknown model.
 pub fn cost_for(
     model_id: Option<&str>,
     input: u64,
@@ -310,8 +282,6 @@ pub fn cost_for(
     cost_for_with_1h(model_id, input, output, cache_read, cache_write, 0)
 }
 
-/// As [`cost_for`], for a caller that can see the 1-hour cache-write
-/// subset. See [`ModelRates::cost_usd_with_1h`].
 pub fn cost_for_with_1h(
     model_id: Option<&str>,
     input: u64,
@@ -334,7 +304,6 @@ mod tests {
 
     #[test]
     fn matches_verified_claude_models() {
-        // Dated snapshots and provider-prefixed catalogue ids preserve rates.
         for id in [
             "claude-opus-4-5-20251101",
             "claude-opus-4-6",
@@ -353,8 +322,8 @@ mod tests {
     #[test]
     fn anthropic_cache_multipliers_are_derived_from_input() {
         let sonnet = lookup("claude-sonnet-4-5").unwrap();
-        approx(sonnet.cache_read, 0.3); // 0.1x input
-        approx(sonnet.cache_write, 3.75); // 1.25x input
+        approx(sonnet.cache_read, 0.3);
+        approx(sonnet.cache_write, 3.75);
     }
 
     #[test]
@@ -446,33 +415,23 @@ mod tests {
 
     #[test]
     fn sonnet_5_keeps_its_current_published_rate() {
-        // Sonnet 5 remains $2/$10 on 2026-10-01; Sonnet 4 is
-        // $3/$15 and must not be dragged down with it.
         approx(lookup("claude-sonnet-5").unwrap().input, 2.0);
         approx(lookup("claude-sonnet-5").unwrap().output, 10.0);
         approx(lookup("claude-sonnet-4-6").unwrap().input, 3.0);
-        // Haiku 3.5 is cheaper than the current family price.
         approx(lookup("claude-haiku-3-5").unwrap().input, 0.80);
         approx(lookup("claude-haiku-4-5").unwrap().input, 1.0);
     }
 
-    /// Claude Code writes almost exclusively 1-hour cache entries, which
-    /// bill at 2x input rather than the 5-minute tier's 1.25x.
     #[test]
     fn one_hour_cache_writes_bill_at_double_input() {
         let rates = lookup("claude-fable-5").unwrap();
-        approx(rates.cache_write, 12.5); // 1.25x of $10
-        approx(rates.cache_write_1h, 20.0); // 2x of $10
+        approx(rates.cache_write, 12.5);
+        approx(rates.cache_write_1h, 20.0);
 
-        // 1M cache-write tokens, all of it the 1-hour tier.
         approx(rates.cost_usd_with_1h(0, 0, 0, 1_000_000, 1_000_000), 20.0);
-        // None of it — the old behavior, unchanged.
         approx(rates.cost_usd_with_1h(0, 0, 0, 1_000_000, 0), 12.5);
         approx(rates.cost_usd(0, 0, 0, 1_000_000), 12.5);
-        // Half and half.
         approx(rates.cost_usd_with_1h(0, 0, 0, 1_000_000, 500_000), 16.25);
-        // The 1-hour count is a SUBSET: over-reporting it cannot inflate
-        // the bill beyond charging every written token at the 1h rate.
         approx(rates.cost_usd_with_1h(0, 0, 0, 1_000_000, 9_999_999), 20.0);
     }
 
@@ -481,7 +440,6 @@ mod tests {
         let sol = lookup("gpt-5.6-sol").unwrap();
         approx(sol.cache_write, 5.0);
         approx(sol.cache_write_1h, 5.0);
-        // Earlier generations have no separate published cache-write rate.
         approx(lookup("gpt-5").unwrap().cache_write, 0.0);
     }
 
@@ -496,11 +454,8 @@ mod tests {
     #[test]
     fn cost_is_a_dot_product_over_the_split() {
         let rates = ModelRates::anthropic(3.0, 15.0);
-        // 1M input + 1M output + 1M cache-read + 1M cache-write, all of
-        // the write at the 5-minute tier.
         let cost = rates.cost_usd(1_000_000, 1_000_000, 1_000_000, 1_000_000);
         approx(cost, 3.0 + 15.0 + 0.3 + 3.75);
-        // Empty work is free, not NaN.
         approx(rates.cost_usd(0, 0, 0, 0), 0.0);
     }
 

@@ -1,6 +1,3 @@
-// Decides when a low-disk toast is worth showing. The resource monitor polls
-// every few seconds; the toast must not.
-
 import type { ResourceDiskMetrics, ResourceDiskRole } from "@/tauri/types";
 import type { UsageSeverity } from "../types";
 import { getDiskSeverity } from "./resource-severity";
@@ -13,13 +10,6 @@ export interface LowDiskNotice {
   availableBytes: number;
 }
 
-/**
- * Returns a function that maps each poll's disks to the notices to show.
- * A volume is announced once per severity level for the life of the
- * notifier: crossing into "elevated" warns, worsening to "high" warns again,
- * and nothing re-fires while free space hovers around a threshold. The
- * monitor's severity dot keeps showing the live state after that.
- */
 export function createLowDiskNotifier() {
   const announced = new Map<ResourceDiskRole, UsageSeverity>();
   return (disks: readonly ResourceDiskMetrics[]): LowDiskNotice[] => {

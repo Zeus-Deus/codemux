@@ -1,4 +1,3 @@
-//! Real local remote-CLI and native adapter fixtures; never paid runtimes.
 use std::os::unix::fs::PermissionsExt;
 struct CapacityTransport {
     store: Arc<Journal>,
@@ -82,7 +81,6 @@ async fn validation_coordinator_shutdown_joins_transport_and_maintenance_closes_
     assert_eq!(transport.live.load(Ordering::SeqCst), 0);
     assert!(transport.store.task(&ids[0]).unwrap().status.is_terminal(), "joined owner lost cached result");
     assert_eq!(transport.store.tasks().unwrap().len(), 12, "backpressure deleted retained intents/history");
-    // New owner reconciles a retained, never-followed intent, without Launch.
     let restarted = Coordinator::new(transport.clone());
     restarted.step(app.handle(), &ids[1]).await.unwrap();
     assert!(transport.store.task(&ids[1]).unwrap().status.is_terminal());
@@ -90,8 +88,6 @@ async fn validation_coordinator_shutdown_joins_transport_and_maintenance_closes_
 }
 
 fn persisted_user_message(db: &crate::database::DatabaseStore, thread: &str, nonce: &str) -> Value {
-    // Native control also appends durable lifecycle records. Select the
-    // correlated user envelope rather than treating the newest row as one.
     db.list_agent_chat_messages(thread).into_iter().rev()
         .map(|row| serde_json::from_str::<Value>(&row).unwrap())
         .find(|row| row["type"] == "user_message" && row["client_nonce"] == nonce)
@@ -411,8 +407,6 @@ async fn checkpoint_case(kind: ProviderKind, action: &str) {
         match action {
             "presentation" | "presentation-failed" | "presentation-interrupted" | "presentation-no-output" => {},
             "target-host" | "target-ssh" | "target-checkout" | "target-provider" | "target-mode" | "target-cosmetic" | "target-unchanged" => {
-                // Same grant id and scope: mutation is AFTER the real SendTurn
-                // claim and async prepare, before its first native byte.
                 match action {
                     "target-host" => grant.host_id += 1,
                     "target-ssh" => grant.ssh_target = "replacement-host".into(),
@@ -481,8 +475,6 @@ async fn checkpoint_case(kind: ProviderKind, action: &str) {
                     )
                     .await
                 });
-                // Poll through human-activity invalidation to the native
-                // dispatch gate held by the result; no timing-based race.
                 assert!(futures_util::poll!(&mut user).is_pending());
                 assert_ne!(journal.task(&task.id).unwrap().wake_state, WakeState::Suppressed);
                 user_sending = Some(tokio::spawn(user));
@@ -570,8 +562,6 @@ async fn checkpoint_case(kind: ProviderKind, action: &str) {
             let delivered_state = journal.task(&task.id).unwrap().wake_state;
             let delivered_outcome = journal.delivery_outcome(&task.id).unwrap();
             provider.stop_session(ThreadId(thread.clone())).await.unwrap();
-            // Same normal command, without display_text: similar-looking user
-            // prose must remain intact, not be hidden by a prefix heuristic.
             provider.start_session(serde_json::from_value(json!({"thread_id":thread,"cwd":root,"additional_directories":[],"permission_mode":parent.permission_mode})).unwrap()).await.unwrap();
             let user_prose = "[Remote task result; correlation delegation:not-authority]\nThis is arbitrary user prose, not an app result.";
             let user_sent = crate::commands::agent_chat::send_turn_with_origin(
@@ -807,8 +797,6 @@ async fn completion_before_ack(kind: ProviderKind, mode: &str) {
     }
     let activity = mode.starts_with("activity-");
     if activity {
-        // Hold acknowledgement without a completed turn or turn/started.
-        // The marker proves execution crossed stdin before the second action.
         script = if kind == ProviderKind::Codex {
             json!([{"after":"turn/start","emit":"notification","method":"fixture/admitted","params":{}}])
         } else {
@@ -1064,11 +1052,6 @@ impl FixtureTransport {
         result
     }
 }
-/// Writes an executable fixture from a short-lived `sh`, so this process never
-/// holds a write descriptor to it. A sibling test that forks while such a
-/// descriptor is open keeps a copy until its child execs, and exec'ing the
-/// fixture in that window fails with ETXTBSY ("Text file busy"). Its own
-/// PATH, because other tests point this process's PATH elsewhere for a while.
 fn write_executable(path: &Path, text: &str) {
     use std::io::Write;
     let mut sh = std::process::Command::new("/bin/sh")
@@ -1197,8 +1180,6 @@ async fn control_launch_lost_reply_restart_follow_and_normal_idle_native_parent_
     let grants = invoke(handle, "delegation_grants", json!({"paneId":pane.0})).await;
     assert_eq!(grants, json!([]));
     let grant=invoke(handle,"delegation_authorize",json!({"paneId":pane.0,"input":{"host_id":host.id,"workspace_path":root.join("checkout").display().to_string(),"provider":"codex","permission_mode":"read-only"}})).await;
-    // S4: receiver capabilities are genuine CLI output, but held across a
-    // canonical DB + pane rebind before the actual authorization mutation.
     let held = Arc::new(HeldCheckpoint {
         entered: Default::default(),
         release: Default::default(),
@@ -1342,9 +1323,6 @@ async fn control_launch_lost_reply_restart_follow_and_normal_idle_native_parent_
         root,
         "parent-codex",
         json!([
-            // This fixture turn intentionally stays active until explicit
-            // stop_session cleanup below. A reusable Ready actor is no longer
-            // authority for the later native status/retry/cancel operations.
             {"after":"turn/start","delay_ms":100,"emit":"server_request","method":"item/tool/call","params":{"threadId":"c-1","turnId":"t-1","callId":"native-targets","tool":"codemux_mcp__codemux__delegation_targets","arguments":{}}}
         ]),
     );
@@ -1381,7 +1359,6 @@ async fn control_launch_lost_reply_restart_follow_and_normal_idle_native_parent_
         .state::<crate::commands::agent_chat::ProviderRegistry>()
         .set_codex(provider.clone())
         .await;
-    // All parent result delivery goes through the production guarded send lifecycle.
     wake(handle, &task.id).await.unwrap();
     assert_eq!(
         journal.task(&task.id).unwrap().wake_state,
@@ -1631,8 +1608,6 @@ async fn claude_callback_authority_ends_with_turn_and_callback_job_ends_with_run
             let r = r.clone();
             let tx = tx.clone();
             Box::pin(async move {
-                // Own the sender in this job so abortion is observable, not
-                // inferred from a timeout or the reusable session identifier.
                 let tx = tx.lock().unwrap().take().unwrap();
                 e.notify_one();
                 r.notified().await;
@@ -1666,8 +1641,6 @@ async fn claude_callback_authority_ends_with_turn_and_callback_job_ends_with_run
         .unwrap();
         provider.send_turn(send).await.unwrap();
         if reject_callback {
-            // Tools are revoked after the send ACK but before the delayed
-            // incoming callback is tracked.
             super::authority::NativeAuthority::user_activity_thread(thread, true);
             std::fs::write(root.join("release-callback"), "ready").unwrap();
         }
@@ -1844,8 +1817,6 @@ async fn l3_cli_receipt_reconciles_lost_reply_without_reclaiming_callback() {
         .unwrap();
     assert_eq!(state, "accepted");
     assert_eq!(receiver.take_responses(&task.id).unwrap().len(), 1);
-    // A transport retry receives the same durable acknowledgement even after
-    // the callback is marked attempted; the native callback is never reclaimed.
     transport
         .call_outcome(
             "fixture-host",
@@ -1917,7 +1888,7 @@ async fn l2_attempted_never_admitted_cancel_settles_and_fences_delayed_launch() 
     };
     store.put_grant(&parent.workspace_id, &grant).unwrap();
     let task = store.admit(&parent, &grant, "checkout", &input).unwrap();
-    store.mark_attempted(&task.id).unwrap(); // durable intent, possibly in flight
+    store.mark_attempted(&task.id).unwrap();
     store.cancel(&task.id).unwrap();
     app.manage(store.clone());
     let transport = Arc::new(FixtureTransport {
@@ -2015,7 +1986,6 @@ async fn cancel_of_terminal_receiver_drains_saved_cursor_after_restart() {
     app.manage(store.clone());
     assert!(!coordinator.step(app.handle(), &task.id).await.unwrap());
     assert_eq!(store.follow_intent(&task.id).unwrap().1, 100);
-    // Re-open both native coordinator and journal, not merely a DTO replay.
     let restarted = tauri::test::mock_app();
     let reopened = Arc::new(Journal::open(&root.join("local-journal")).unwrap());
     restarted.manage(reopened.clone());
@@ -2041,8 +2011,6 @@ async fn cancel_of_terminal_receiver_drains_saved_cursor_after_restart() {
     assert_eq!(reopened.read(&task.id, 200).unwrap().events.len(), 5);
 }
 
-/// S1: the adapter creates the actor, then the callback crosses a completed
-/// production Stop. No manually constructed NativeActor is used here.
 #[tokio::test]
 async fn codex_delayed_native_admission_is_denied_after_completed_stop() {
     use crate::agent_provider::SendTurnInput;
@@ -2127,8 +2095,6 @@ async fn codex_delayed_native_admission_is_denied_after_completed_stop() {
     handle.manage(crate::commands::agent_chat::SubagentTracker::default());
     handle.manage(crate::commands::agent_chat::AgentChatChannelRegistry::default());
     handle.manage(crate::observability::ObservabilityStore::default());
-    // Consent and capabilities use the real native dispatcher + local receiver
-    // CLI; no SSH, paid provider, application install or personal profile.
     let grant = invoke(
         handle,
         "delegation_authorize",
@@ -2170,8 +2136,6 @@ async fn codex_delayed_native_admission_is_denied_after_completed_stop() {
         let release = callback_release.clone();
         let tx = result_tx.lock().unwrap().take();
         Box::pin(async move {
-            // This barrier is after actor construction inside the actual Codex
-            // incoming-request pump and MCP registry route, before admission.
             entered.notify_one();
             release.notified().await;
             let result = app::native_call(handle, actor, name, args).await;
@@ -2228,8 +2192,6 @@ async fn codex_delayed_native_admission_is_denied_after_completed_stop() {
     let result = tokio::time::timeout(Duration::from_secs(10), result_rx)
         .await
         .unwrap();
-    // Cleanup precedes the regression assertion even in RED, so the fake
-    // adapter subprocess/request-pump does not survive an assertion panic.
     provider
         .stop_session(ThreadId("stopped-parent".into()))
         .await

@@ -1,10 +1,3 @@
-//! Snapshot pairs bracketing each agent turn, for per-turn git diffs.
-//!
-//! A row is written when a dispatch is accepted (its `before` snapshot),
-//! bound to the provider turn id by the dispatch's client nonce, and closed
-//! with an `after` snapshot when the turn settles. Unlike
-//! `agent_chat_turn_checkpoints` there is no timeline to keep contiguous:
-//! a missing row only means that turn has no diff.
 use super::*;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
@@ -42,10 +35,7 @@ pub struct AgentChatTurnDiffRecord {
     pub repo_path: String,
     pub before_ref: String,
     pub before_commit: String,
-    /// Reserved when the row is written; the ref exists once `after_commit`
-    /// is set.
     pub after_ref: String,
-    /// `None` while the turn is still running.
     pub after_commit: Option<String>,
 }
 
@@ -88,13 +78,8 @@ fn turn_diff_by_id(conn: &Connection, id: i64) -> Result<AgentChatTurnDiffRecord
     .map_err(|e| format!("Failed to read turn diff: {e}"))
 }
 
-/// Refs a deleted row leaves behind: `(repo_path, ref_name)`.
 pub type TurnDiffRefs = Vec<(String, String)>;
 
-/// Hand a merged-away thread's turn diffs to the thread its transcript moved
-/// to, before the cascade would drop them. `filter` selects the source rows
-/// and must bind the survivor's thread id as `?2`. Rows keep their own ref
-/// names, so their snapshots stay where they are.
 pub(super) fn move_to_thread(
     conn: &Connection,
     filter: &str,
@@ -109,9 +94,6 @@ pub(super) fn move_to_thread(
 }
 
 impl DatabaseStore {
-    /// Record an accepted dispatch's `before` snapshot, then drop rows past
-    /// the newest `keep` for the thread. Returns the new row and the refs the
-    /// pruned rows held.
     pub fn insert_agent_chat_turn_diff(
         &self,
         row: &NewAgentChatTurnDiff,
@@ -171,7 +153,6 @@ impl DatabaseStore {
         Ok((record, pruned))
     }
 
-    /// Rows of a thread whose turn has not settled yet, oldest first.
     pub fn open_agent_chat_turn_diffs(&self, thread_id: &str) -> Vec<AgentChatTurnDiffRecord> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut statement) = conn.prepare(&format!(
@@ -186,7 +167,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Settle a turn. A row that is already closed keeps its first snapshot.
     pub fn close_agent_chat_turn_diff(&self, id: i64, after_commit: &str) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -199,8 +179,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to close turn diff: {e}"))
     }
 
-    /// Give the row created for `client_nonce` its provider turn id. `None`
-    /// when no unbound row carries that nonce.
     pub fn bind_agent_chat_turn_diff(
         &self,
         thread_id: &str,
@@ -246,8 +224,6 @@ impl DatabaseStore {
         .ok()
     }
 
-    /// Every ref a thread's rows hold, for cleanup when the thread is
-    /// deleted. Rows merged in from another thread keep refs named after it.
     pub fn agent_chat_turn_diff_refs(&self, thread_id: &str) -> TurnDiffRefs {
         let conn = self.conn.lock().unwrap();
         let Ok(mut statement) = conn.prepare(
@@ -300,7 +276,6 @@ mod tests {
 
         let bound = db.bind_agent_chat_turn_diff("t", "n1", "turn-1").unwrap().unwrap();
         assert_eq!(bound.turn_id.as_deref(), Some("turn-1"));
-        // Already bound: a repeat finds nothing.
         assert!(db.bind_agent_chat_turn_diff("t", "n1", "turn-x").unwrap().is_none());
         assert!(db.bind_agent_chat_turn_diff("t", "missing", "turn-x").unwrap().is_none());
 

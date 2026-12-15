@@ -1,7 +1,3 @@
-//! Git runs repository content that agents can write (hooks,
-//! `core.fsmonitor`), so every git Codemux starts goes through
-//! [`git_command`] and carries the agent-process marker.
-
 use super::{
     fsmonitor_off_env, git_command, git_command_tokio, git_output_within, git_timeout, run_git,
     source_control_cli_command, GIT_LOCAL_TIMEOUT, GIT_LONG_TIMEOUT, GIT_PROCESS_KIND,
@@ -30,8 +26,6 @@ fn git_command_adds_only_the_agent_marker_optional_locks_and_fsmonitor_off() {
     assert_eq!(envs, expected);
 }
 
-/// The `core.fsmonitor` override follows any config entries the app
-/// inherited instead of replacing them.
 #[test]
 fn fsmonitor_override_appends_to_inherited_config_entries() {
     let pairs = |count: Option<&str>| fsmonitor_off_env(count.map(std::ffi::OsStr::new));
@@ -46,16 +40,13 @@ fn fsmonitor_override_appends_to_inherited_config_entries() {
     assert_eq!(pairs(Some("")), off_at(0));
     assert_eq!(pairs(Some("2")), off_at(2));
     assert_eq!(pairs(Some(" 3")), off_at(3));
-    // Git refuses a malformed count, so there is nothing to append to.
     assert_eq!(pairs(Some("two")), vec![]);
 }
 
-/// Git reads an inherited entry and the appended override together.
 #[test]
 fn inherited_config_entries_apply_next_to_the_fsmonitor_override() {
     let dir = tempfile::tempdir().unwrap();
     let read = |key: &str| {
-        // As if the app had inherited one entry.
         let output = std::process::Command::new("git")
             .current_dir(dir.path())
             .env("GIT_CONFIG_KEY_0", "codemux.inherited")
@@ -70,8 +61,6 @@ fn inherited_config_entries_apply_next_to_the_fsmonitor_override() {
     assert_eq!(read("core.fsmonitor"), "false");
 }
 
-/// `gh` and `glab` run git themselves, so they carry exactly git's
-/// environment.
 #[test]
 fn source_control_clis_carry_the_git_marker() {
     for program in ["gh", "glab"] {
@@ -81,9 +70,6 @@ fn source_control_clis_carry_the_git_marker() {
     }
 }
 
-/// A hook set in the repository's config, as an agent working there could,
-/// runs with the marker, so a `codemux` it starts is an agent on the control
-/// socket. An fsmonitor command set there never runs.
 #[cfg(unix)]
 #[tokio::test]
 async fn hooks_run_with_the_agent_marker_and_repository_fsmonitor_does_not_run() {
@@ -92,7 +78,6 @@ async fn hooks_run_with_the_agent_marker_and_repository_fsmonitor_does_not_run()
     let (repo, hooks) = (dir.path().join("repo"), dir.path().join("hooks"));
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(&hooks).unwrap();
-    // Setup runs raw git, which is not marked.
     let setup = |args: &[&str]| {
         let out = std::process::Command::new("git").current_dir(&repo).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -102,8 +87,6 @@ async fn hooks_run_with_the_agent_marker_and_repository_fsmonitor_does_not_run()
         "-c", "user.name=Codemux test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-q", "--allow-empty", "-m", "seed",
     ]);
-    // Each probe records the marker it sees. The fsmonitor one also fails,
-    // so git would scan the worktree itself if it did run.
     let probe = |script: &Path, exit: u8| {
         let seen = script.with_extension("seen");
         let body = format!("#!/bin/sh\nprintenv {AGENT_PROCESS_ENV} > '{}'\nexit {exit}\n", seen.display());
@@ -113,7 +96,6 @@ async fn hooks_run_with_the_agent_marker_and_repository_fsmonitor_does_not_run()
     };
     let hook = probe(&hooks.join("post-checkout"), 0);
     let fsmonitor = probe(&dir.path().join("fsmonitor"), 1);
-    // Repository config wins over a global `core.hooksPath` or fsmonitor.
     setup(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
     setup(&["config", "core.fsmonitor", dir.path().join("fsmonitor").to_str().unwrap()]);
 
@@ -122,7 +104,6 @@ async fn hooks_run_with_the_agent_marker_and_repository_fsmonitor_does_not_run()
             let _ = std::fs::remove_file(seen);
         }
     };
-    // Exact: a test run from an agent's shell inherits another value.
     let saw_marker = |seen: &Path, what: &str| {
         let value = std::fs::read_to_string(seen).unwrap_or_else(|_| panic!("{what}: the probe never ran"));
         assert_eq!(value.trim_end(), GIT_PROCESS_KIND, "{what}");
@@ -138,9 +119,6 @@ async fn hooks_run_with_the_agent_marker_and_repository_fsmonitor_does_not_run()
     saw_marker(&hook, "git_command_tokio checkout");
 }
 
-/// `Command::output()` gives the caller no child pid to register. A hook can
-/// remove its own marker, so a live marked Git ancestor must narrow it without
-/// granting authority from that self-asserted environment value.
 #[cfg(unix)]
 #[test]
 fn hook_clearing_its_marker_cannot_claim_control_socket_owner() {
@@ -192,7 +170,6 @@ fn hook_clearing_its_marker_cannot_claim_control_socket_owner() {
     assert_eq!(std::fs::read_to_string(marker_file).unwrap(), "unset");
     assert_eq!(crate::control_identity::peer_ancestry(hook_pid), PeerAncestry::SourceControlMarked,
         "the marked live Git ancestor must remain visible after the hook clears its own marker");
-    // With or without the owner lock, and whatever it sends.
     for owner in [OwnerCheck::Unlocked, OwnerCheck::Unproven, OwnerCheck::Proven] {
         let caller = resolve_socket_caller(None, Some(hook_pid), owner);
         assert!(
@@ -208,8 +185,6 @@ fn hook_clearing_its_marker_cannot_claim_control_socket_owner() {
     assert!(output.status.success(), "checkout: {}", String::from_utf8_lossy(&output.stderr));
 }
 
-/// A registered agent root above Git still owns its descendants after the
-/// hook clears its marker. The Git marker restricts only unregistered peers.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn registered_agent_root_outweighs_marked_git_ancestor() {
@@ -270,10 +245,6 @@ fn registered_agent_root_outweighs_marked_git_ancestor() {
     assert!(root.0.wait().unwrap().success(), "Git checkout failed");
 }
 
-/// The hook can survive after Git and its marked ancestry have exited. With
-/// the owner lock on, its request stays read-only even if it claims to be an
-/// owner or agent. With the lock off it is indistinguishable from a command
-/// the person typed — the residual risk the lock exists to close.
 #[cfg(target_os = "linux")]
 #[test]
 fn detached_git_hook_cannot_reclaim_owner_socket_access() {
@@ -345,8 +316,6 @@ fn detached_git_hook_cannot_reclaim_owner_socket_access() {
         assert!(caller.permits("notify", Access::Write).is_err());
         assert!(caller.permits("create_workspace", Access::Machine).is_err());
         assert!(caller.permits("web_remote_enable", Access::Admin).is_err());
-        // Lock off: the documented residual. A claimed marker still keeps it
-        // from Admin; a silent hook is the owner.
         let unlocked = resolve_socket_caller(client, Some(hook_pid), OwnerCheck::Unlocked);
         assert_eq!(unlocked.permits("web_remote_enable", Access::Admin).is_ok(), !claims_agent, "{unlocked:?}");
     }
@@ -360,18 +329,12 @@ fn detached_git_hook_cannot_reclaim_owner_socket_access() {
     }
 }
 
-/// What production code must not call: anything else that starts git, or
-/// `gh` and `glab`, which start git themselves.
 const RAW_GIT: [&str; 9] = [
     "Command::new(\"git\")", "host_command(\"git\")", "host_command_tokio(\"git\")",
     "Command::new(\"gh\")", "host_command(\"gh\")", "host_command_tokio(\"gh\")",
     "Command::new(\"glab\")", "host_command(\"glab\")", "host_command_tokio(\"glab\")",
 ];
 
-/// Every production file starts git only through [`git_command`], and `gh`
-/// and `glab` only through [`source_control_cli_command`]. Test code (gated
-/// by `cfg(test)` alone or inside `all(..)`, inline or as a module file) may
-/// run them raw.
 #[test]
 fn production_code_starts_git_only_through_git_command() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -385,8 +348,6 @@ fn production_code_starts_git_only_through_git_command() {
         })
         .collect();
 
-    // A module file declared under a test cfg is test code, and so are its
-    // own submodules.
     let mut test_files = Vec::new();
     for (path, text) in &sources {
         let code = blank_non_code(text);
@@ -412,7 +373,6 @@ fn production_code_starts_git_only_through_git_command() {
         let name = path.strip_prefix(&src).unwrap().display();
         found.extend(lines.into_iter().map(|line| format!("src/{name}:{line}")));
     }
-    // Guards against a scan that takes everything for test code.
     assert!(production_files > 100, "only {production_files} production files scanned");
     assert!(
         found.is_empty(),
@@ -421,8 +381,6 @@ fn production_code_starts_git_only_through_git_command() {
     );
 }
 
-/// The scanner itself: comments, strings and test-gated items are skipped,
-/// production code after them is not.
 #[test]
 fn raw_git_scan_skips_only_comments_strings_and_test_code() {
     let source = r##"
@@ -456,8 +414,6 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Lines of `text` that start git outside test code, and how many starts sat
-/// inside the item that begins with `allowed`.
 fn raw_git_lines(text: &str, allowed: Option<&str>) -> (Vec<usize>, usize) {
     let code = blank_non_code(text);
     let skipped: Vec<Range<usize>> = test_items(&code).collect();
@@ -468,7 +424,6 @@ fn raw_git_lines(text: &str, allowed: Option<&str>) -> (Vec<usize>, usize) {
     let (mut lines, mut allowed_hits) = (Vec::new(), 0);
     for pattern in RAW_GIT {
         for (at, _) in text.match_indices(pattern) {
-            // Comments and string literals are blanked in `code`.
             if code.as_bytes()[at] == b' ' || skipped.iter().any(|range| range.contains(&at)) {
                 continue;
             }
@@ -518,7 +473,6 @@ fn blank_non_code(source: &str) -> String {
                 }
                 j + 1
             }
-            // `r"…"`, `r#"…"#` or `br"…"`, not a raw identifier or a name ending in r.
             b'r' if !ident(i) || (at(i - 1) == b'b' && !ident(i - 1)) => {
                 let hashes = s[i + 1..].iter().take_while(|&&b| b == b'#').count();
                 if at(i + 1 + hashes) != b'"' {
@@ -529,9 +483,7 @@ fn blank_non_code(source: &str) -> String {
                 let body = i + 2 + hashes;
                 s[body..].windows(close.len()).position(|w| w == close).map_or(s.len(), |n| body + n + close.len())
             }
-            // An escaped char literal (`'\n'`, `'\''`, `'\u{..}'`).
             b'\'' if at(i + 1) == b'\\' => s[(i + 3).min(s.len())..].iter().position(|&b| b == b'\'').map_or(s.len(), |n| i + 4 + n),
-            // A char literal, unless it is a lifetime or a label.
             b'\'' => {
                 let len = match at(i + 1) {
                     0xF0.. => 4,
@@ -561,8 +513,6 @@ fn blank_non_code(source: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-/// Byte ranges of the items in `code` (from [`blank_non_code`]) that a cfg
-/// requiring `test` gates, each from its `#[cfg` to the item's end.
 fn test_items(code: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     code.match_indices("#[cfg(").filter_map(|(start, _)| {
         let attr_end = item_end(code, start + 1);
@@ -573,8 +523,6 @@ fn test_items(code: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-/// Where the item after an attribute ending at `from` starts, past any more
-/// attributes.
 fn item_start(code: &str, mut from: usize) -> usize {
     loop {
         from += code[from..].len() - code[from..].trim_start().len();
@@ -585,16 +533,12 @@ fn item_start(code: &str, mut from: usize) -> usize {
     }
 }
 
-/// End of the bracketed group that opens at `start` or, when `start` is not
-/// a bracket, of the item there: its first `;` outside brackets or the `}`
-/// that closes its body.
 fn item_end(code: &str, start: usize) -> usize {
     let group = matches!(code.as_bytes()[start], b'{' | b'[' | b'(');
     let mut depth = 0usize;
     for (i, byte) in code.bytes().enumerate().skip(start) {
         match byte {
             b'{' | b'[' | b'(' => depth += 1,
-            // An unmatched closer ends the enclosing block, and the item with it.
             b'}' | b']' | b')' if depth == 0 => return i,
             b'}' | b']' | b')' => {
                 depth -= 1;
@@ -609,7 +553,6 @@ fn item_end(code: &str, start: usize) -> usize {
     code.len()
 }
 
-/// The comma-separated arguments at the top level of a cfg predicate.
 fn top_level_args(args: &str) -> impl Iterator<Item = &str> {
     let mut depth = 0;
     args.split(move |c: char| {
@@ -622,8 +565,6 @@ fn top_level_args(args: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The file of `mod name;` when `item` declares one, found as rustc finds
-/// it from the declaring file at `path` (a `#[path]` attribute wins).
 fn test_module_file(path: &Path, text: &str, code: &str, item: Range<usize>) -> Option<PathBuf> {
     let body = item_start(code, item_end(code, item.start + 1));
     let declaration = code[body..item.end].trim();
@@ -633,7 +574,6 @@ fn test_module_file(path: &Path, text: &str, code: &str, item: Range<usize>) -> 
     };
     let name = declaration.trim_start().strip_prefix("mod ")?.strip_suffix(';')?.trim();
     let dir = path.parent().unwrap();
-    // The path literal is blanked in `code`, so it is read from `text`.
     if let Some(rest) = text[item.start..body].split("#[").find_map(|attr| attr.trim_start().strip_prefix("path")) {
         return Some(dir.join(rest.split('"').nth(1).unwrap()));
     }
@@ -644,8 +584,6 @@ fn test_module_file(path: &Path, text: &str, code: &str, item: Range<usize>) -> 
     Some(file.unwrap_or_else(|| panic!("{}: cannot find the file of test module `{name}`", path.display())))
 }
 
-/// Remote and hook-running commands get the long deadline; everything else,
-/// including reads behind global options, gets the local one.
 #[test]
 fn git_timeout_follows_the_subcommand() {
     let timeout = |args: &[&str]| {
@@ -673,9 +611,6 @@ fn git_timeout_follows_the_subcommand() {
     }
 }
 
-/// Git stuck on something it runs (here an alias standing in for a hung
-/// fsmonitor or textconv driver) is stopped at the deadline with a clear
-/// error instead of blocking its caller forever.
 #[cfg(unix)]
 #[test]
 fn git_that_hangs_is_stopped_at_the_deadline() {

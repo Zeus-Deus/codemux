@@ -1,24 +1,8 @@
-//! Persistent chat forks: the pure half of `commands::chat_fork`.
-//!
-//! A fork continues the provider's own session, so the model keeps its full
-//! context, and then lives on as an independent chat:
-//! * Claude: the sidecar's `fork-session` calls the agent SDK's
-//!   `forkSession`, which copies the transcript into a new session file
-//!   (`upToMessageId` cuts it at an earlier turn).
-//! * Codex: a persistent `thread/fork` (the side chat's fork without
-//!   `ephemeral`), then `thread/rollback` drops the turns after the cut.
-//!
-//! Earlier-turn cuts are addressed by the source row of the user message
-//! that starts the first dropped turn. Codex resolves that through the turn
-//! checkpoints, the same timeline turn revert trusts; Claude matches it
-//! against the SDK transcript and refuses when the two disagree.
-
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::database::AgentChatTurnCheckpointRecord;
 
-/// What `agent_chat_fork_thread` reports: the new thread, ready to open.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ChatForkCreated {
     pub thread_id: String,
@@ -28,8 +12,6 @@ pub struct ChatForkCreated {
     pub cwd: String,
 }
 
-/// The fork's title: the source's with a ` (fork)` suffix, matching what the
-/// Claude SDK names its own forks.
 pub fn fork_title(source_title: Option<&str>) -> String {
     let base = source_title
         .map(str::trim)
@@ -38,10 +20,6 @@ pub fn fork_title(source_title: Option<&str>) -> String {
     format!("{base} (fork)")
 }
 
-/// How many trailing Codex turns a fork cut before `before` drops: the
-/// checkpointed turn whose user message is that row, and every turn after
-/// it. A checkpoint's `transcript_cutoff_id` is the row just before its user
-/// message (the last row a revert keeps).
 pub fn codex_rollback_turns(
     checkpoints: &[AgentChatTurnCheckpointRecord],
     before: i64,
@@ -55,8 +33,6 @@ pub fn codex_rollback_turns(
     u32::try_from(checkpoints.len() - position).map_err(|_| "Too many turns to drop.".to_string())
 }
 
-/// The id of a persistent Codex fork. A fork Codex kept off disk could not
-/// be resumed by the new chat, so it is refused.
 pub fn codex_persistent_fork_id(response: &Value) -> Result<String, String> {
     let id = super::side_chat::codex_fork_thread_id(response)?;
     if response.pointer("/thread/ephemeral") == Some(&json!(true)) {
@@ -65,7 +41,6 @@ pub fn codex_persistent_fork_id(response: &Value) -> Result<String, String> {
     Ok(id)
 }
 
-/// A fork RPC error, rephrased where the user can act on it.
 pub fn fork_error(message: &str) -> String {
     if message.contains("no rollout found") || message.contains("not found") {
         "This chat has nothing to fork yet. Wait for the first reply, then fork it.".into()
@@ -77,18 +52,12 @@ pub fn fork_error(message: &str) -> String {
     }
 }
 
-/// An earlier-turn Claude cut: every user prompt the chat holds, as typed
-/// (the transcript keeps the text before skills and attachments expand it),
-/// and the position of the first one the fork leaves out. The sidecar lines
-/// these up with the prompts in Claude's own session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeForkCut {
     pub prompts: Vec<String>,
     pub cut_index: usize,
 }
 
-/// `fork-session` params for the Claude sidecar. `dir` is where the source
-/// transcript lives; `target_dir` is where the fork will run.
 pub fn claude_fork_session_params(
     session_id: &str,
     dir: &str,
@@ -109,7 +78,6 @@ pub fn claude_fork_session_params(
     params
 }
 
-/// The forked session id from a `fork-session` reply.
 pub fn claude_fork_session_id(response: &Value) -> Result<String, String> {
     response
         .get("sessionId")
@@ -149,7 +117,6 @@ mod tests {
 
     #[test]
     fn codex_cuts_drop_the_checkpointed_turn_and_everything_after() {
-        // Cutoffs sit one row before each turn's user message.
         let timeline = [checkpoint(3, 29), checkpoint(4, 39), checkpoint(5, 49)];
         assert_eq!(codex_rollback_turns(&timeline, 50).unwrap(), 1);
         assert_eq!(codex_rollback_turns(&timeline, 30).unwrap(), 3);

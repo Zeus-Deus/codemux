@@ -272,9 +272,7 @@ struct State {
     mode: String,
     model: String,
     thinking: String,
-    /// The `session/prompt` id and kind waiting on our own outgoing request.
     waiting: Option<(Value, &'static str)>,
-    /// Drift to `auto` right after acknowledging the next switch to `plan`.
     drift_after_plan: bool,
 }
 

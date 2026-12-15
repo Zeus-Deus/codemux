@@ -1,6 +1,3 @@
-//! Desktop entry points for managed workflows.
-//! The worker runtime receives authority from admitted dispatches, not IPC.
-
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
@@ -59,8 +56,6 @@ impl WorkflowState {
             policy.configure(&service)?;
             Ok(service)
         });
-        // An unavailable persistent database disables workflows. It must not
-        // silently lose execution ownership by switching to an empty DB.
         Self {
             service,
             scripts: WorkflowScriptRuntime::default(),
@@ -96,9 +91,6 @@ impl WorkflowState {
             service.latch_shutdown();
             let service = service.clone();
             let ownership = self._ownership.clone();
-            // Database locking or filesystem I/O cannot hold up native stop.
-            // Keep the process-ownership lock alive while a late checkpoint
-            // finishes, preventing a second host from recovering underneath it.
             let checkpoint = tokio::task::spawn_blocking(move || {
                 let _ownership = ownership;
                 service.shutdown_signal()
@@ -136,8 +128,6 @@ impl WorkflowState {
                     Ok(Ok(Err(error))) => errors.push(error),
                     Ok(Err(error)) => errors.push(format!("workflow driver join failed: {error}")),
                     Err(_) => {
-                        // Only this retained driver is aborted. Its JoinSet drops
-                        // attempt futures; provider ownership is cleaned up below.
                         task.abort();
                         if tokio::time::timeout(std::time::Duration::from_secs(1), &mut task)
                             .await
@@ -175,8 +165,6 @@ impl WorkflowState {
             std::time::Duration::from_secs(3),
             self.scripts.drain_active(),
         );
-        // A stalled driver/checkpoint must not defer native stop for the whole
-        // driver deadline. Keep both futures owned and wait for their proofs.
         let (driver_errors, stop_errors, script_result) =
             tokio::join!(wait_driver, stop_owned, drain_scripts);
         errors.extend(driver_errors);
@@ -198,7 +186,6 @@ impl WorkflowState {
             }
         }
         if let Some(live) = &live {
-            // Catch a startup registered concurrently with the first snapshot.
             if let Err(error) = live.abort_owned_startups().await {
                 errors.push(error);
             }
@@ -594,8 +581,6 @@ pub fn workflow_retry<R: Runtime>(
     Ok(run)
 }
 
-/// A request to check recovery is not evidence of a stop. Only the managed
-/// executor's process identity and drained tool callbacks release this hold.
 #[tauri::command]
 pub async fn workflow_reconcile<R: Runtime>(
     app: AppHandle<R>,
@@ -1172,8 +1157,6 @@ mod tests {
                 service: Ok(service.clone()),
                 scripts: WorkflowScriptRuntime::default(),
                 artifacts: Arc::new(ArtifactStore::new(artifact_root.clone())),
-                // Own and join the actual dry driver below. No provider registry
-                // is installed: any accidental model lookup makes this fail.
                 started: AtomicBool::new(true),
                 policy,
                 _ownership: Some(Arc::new(lock_runtime(directory.path()).unwrap())),

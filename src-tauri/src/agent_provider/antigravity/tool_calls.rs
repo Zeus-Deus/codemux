@@ -81,8 +81,6 @@ impl ShellCall {
         let raw_input = update
             .get("rawInput")
             .filter(|input| has_raw_operation(input));
-        // A string describes a replacement operation, but ACP does not
-        // identify it as a command that the UI can offer to copy.
         let command_changed = if command.is_none() && raw_input.is_some_and(Value::is_string) {
             self.command.take().is_some()
         } else {
@@ -142,8 +140,6 @@ impl ShellCall {
         if let Some(content) = update.get("content") {
             self.observe_acp_content(content);
         }
-        // Prefer native text within a frame. A later frame can supply the
-        // actual output through ACP content, after an earlier progress message.
         if let Some(text) = raw_text.filter(|text| !text.is_empty()) {
             self.raw_text = Some(bound_output(&[text]));
             self.prefer_acp_text = false;
@@ -174,7 +170,6 @@ impl ShellCall {
                 blocks.push(block.clone());
             }
         }
-        // The entire ACP content is replaced, independently of native output.
         self.acp_blocks = blocks;
         self.acp_text = (!lines.is_empty()).then(|| bound_output(&lines));
         self.prefer_acp_text = self.acp_text.as_ref().is_some_and(|text| !text.is_empty());
@@ -202,7 +197,6 @@ impl ShellCall {
     }
 }
 
-// Directory corrections have their own field and do not replace the operation.
 fn has_raw_operation(input: &Value) -> bool {
     match input {
         Value::Null => false,
@@ -213,8 +207,6 @@ fn has_raw_operation(input: &Value) -> bool {
     }
 }
 
-/// Antigravity's shell tool uses native argument names rather than ACP's
-/// generic title. Map it to the shared shell card.
 fn shell_input_fields(update: &Value, is_execute: bool) -> (Option<&str>, Option<&str>) {
     let input = &update["rawInput"];
     let output = &update["rawOutput"];
@@ -253,7 +245,7 @@ fn bound_output(lines: &[&str]) -> String {
             if remaining == 0 {
                 return format!("{TRUNCATED_OUTPUT}{}", lines[index..].join("\n"));
             }
-            remaining -= 1; // Separator before this block.
+            remaining -= 1;
         }
     }
     lines.join("\n")

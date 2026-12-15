@@ -1,6 +1,3 @@
-//! Watch, unwatch and read a chat's pull-request watch (`crate::pr_watch`),
-//! from the UI (Tauri commands) and from the chat's own agent (`pr_watch`
-//! host tool).
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -17,8 +14,6 @@ use crate::mcp::runtime::{prefix_tool_name, McpTool};
 use crate::pr_watch::{DEFAULT_MAX_ATTEMPTS, MAX_ATTEMPTS_LIMIT};
 use crate::state::AppStateStore;
 
-/// Start watching a pull request from a chat, or re-arm the chat's watch.
-/// `pr_number` defaults to the pull request linked to the chat's workspace.
 #[tauri::command]
 pub async fn pr_watch_start<R: Runtime>(
     app: AppHandle<R>,
@@ -52,8 +47,6 @@ pub async fn pr_watch_start<R: Runtime>(
         .clone()
         .filter(|_| workspace.pr_number == Some(pr_number));
 
-    // The watch is pinned to the PR's canonical URL: every sweep reads that
-    // repository, whatever the checkout points at later.
     let repo = std::path::PathBuf::from(&workspace.cwd);
     let pr_url = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let detected = crate::git_provider::try_detect_provider(&repo)?;
@@ -93,8 +86,6 @@ pub async fn pr_watch_start<R: Runtime>(
     Ok(record)
 }
 
-/// Stop watching and forget what the chat was told. Returns whether a watch
-/// existed.
 #[tauri::command]
 pub async fn pr_watch_stop<R: Runtime>(app: AppHandle<R>, thread_id: String) -> Result<bool, String> {
     let removed = app.state::<DatabaseStore>().delete_pr_watch(&thread_id)?;
@@ -104,7 +95,6 @@ pub async fn pr_watch_stop<R: Runtime>(app: AppHandle<R>, thread_id: String) -> 
     Ok(removed)
 }
 
-/// The chat's watch, including a stopped one and why it stopped.
 #[tauri::command]
 pub async fn pr_watch_status<R: Runtime>(
     app: AppHandle<R>,
@@ -113,16 +103,10 @@ pub async fn pr_watch_status<R: Runtime>(
     app.state::<DatabaseStore>().get_pr_watch(&thread_id)
 }
 
-// ── Agent-facing tool ──────────────────────────────────────────────────
-
 const TOOL_NAME: &str = "pr_watch";
 
-/// `pr_watch` as host tools are listed to agent chats.
 pub const PR_WATCH_REGISTRY_NAME: &str = "mcp__codemux__pr_watch";
 
-/// Session instructions for chats that list `pr_watch`. Claude sees MCP tools
-/// by name only until it searches for one, so without this an agent babysits
-/// a pull request by polling `gh` in the shell.
 pub const PR_WATCH_GUIDANCE: &str = "Asked to monitor a pull request or wait for CI, call Codemux MCP `pr_watch` with action `start`, \
 handle existing checks and comments, then end your turn. Codemux wakes you for failures, reviews, comments, conflicts or a passing mergeable head. \
 Use `status` only for a mid-turn result and `stop` to cancel. Never poll, and do not sleep waiting for CI.";
@@ -131,8 +115,6 @@ const TOOL_DESCRIPTION: &str = "Have Codemux watch this chat's GitHub pull reque
 
 Actions: `start` watches the pull request linked to this workspace (or `pr_number`, which must be one of the workspace's linked pull requests); repeating it changes nothing, and after `stop` it continues where the watch stopped. `status` reads the watch, including why it stopped. `stop` stops watching. Automatic fix wakes are capped (3 when started here); once they run out, or to move the watch to another open pull request, only the user can re-arm it in Codemux. Local GitHub workspaces only; a wake can be a few minutes late.";
 
-/// How long a workspace's pull-request refresh, asked for by `start` on a
-/// pull request Codemux has not linked yet, holds off another one.
 const LINK_REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
@@ -162,15 +144,9 @@ impl ToolArgs {
     }
 }
 
-/// Serves `pr_watch` to Claude and Codex chats. The watch always belongs to
-/// the calling chat ([`HostCaller`]), never to a thread the model names.
 pub struct PrWatchHost<R: Runtime> {
     app: AppHandle<R>,
-    /// Ask Codemux to look up the workspace's pull requests again, without
-    /// waiting. Replaced in tests, which have no `gh`.
     refresh_links: fn(&AppHandle<R>, String),
-    /// Whether the checkout's remote is GitHub. Replaced in tests, since
-    /// detection reads the user's synced custom hosts.
     is_github: fn(&std::path::Path) -> Result<bool, String>,
 }
 
@@ -194,7 +170,6 @@ fn spawn_link_refresh<R: Runtime>(app: &AppHandle<R>, workspace_id: String) {
     });
 }
 
-/// Whether a link refresh for `workspace_id` may start now; claims it if so.
 fn claim_link_refresh(workspace_id: &str, now: Instant) -> bool {
     static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     let mut last = LAST
@@ -209,9 +184,6 @@ fn claim_link_refresh(workspace_id: &str, now: Instant) -> bool {
     true
 }
 
-/// A chat that cannot change files cannot act on a wake, so it may not
-/// start one. Stopping and reading stay available. A Codex Plan turn calls
-/// as `plan` too (`CodexSession::host_caller_for_call`).
 fn can_start(caller: &HostCaller) -> bool {
     !matches!(caller.permission_mode.as_deref(), Some("plan" | "read-only"))
 }
@@ -233,7 +205,6 @@ fn tool() -> McpTool {
     }
 }
 
-/// What the agent reads about a watch.
 fn watch_view(watch: &PrWatchRecord) -> Value {
     json!({
         "pr_number": watch.pr_number,
@@ -264,10 +235,6 @@ impl<R: Runtime> PrWatchHost<R> {
                 Some(watch) => json!({"status": "not_watching", "watch": watch_view(&watch)}),
                 None => json!({"status": "not_watching"}),
             }),
-            // The record stays (unlike the user's unwatch), so stopping and
-            // starting again cannot reset the fix attempts or replay events.
-            // A wake between its commit and its delivery may still hand its
-            // events back; stopping then would fence that out and lose them.
             ToolAction::Stop => match crate::pr_watch::unless_waking(thread_id, || {
                 db.end_pr_watch_for_agent(thread_id, STOPPED_BY_AGENT, crate::pr_watch::now_ms())
             })
@@ -303,8 +270,6 @@ impl<R: Runtime> PrWatchHost<R> {
         if workspace.host_id.is_some() || workspace.remote_cwd.is_some() {
             return Err("Pull request watching runs for local workspaces only".into());
         }
-        // Only a pull request Codemux itself linked to the workspace: its
-        // address comes from GitHub, not from the model.
         let wanted = pr_number.or(workspace.pr_number);
         let linked = wanted.and_then(|number| {
             workspace
@@ -361,7 +326,6 @@ impl<R: Runtime> PrWatchHost<R> {
 
 impl<R: Runtime> HostTools for PrWatchHost<R> {
     fn tools_for(&self, caller: &HostCaller) -> Vec<McpTool> {
-        // A delegated task reports to its parent, which owns the pull request.
         let is_child = self
             .app
             .try_state::<super::delegation::DelegationState>()
@@ -423,8 +387,6 @@ mod tests {
         }
     }
 
-    /// A Codemux-like app with one chat in a local checkout whose workspace
-    /// is linked to pull request #7.
     fn app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         let app = tauri::test::mock_app();
@@ -485,7 +447,6 @@ mod tests {
         assert!(host.tools_for(&caller(ProviderKind::OpenCode, None)).is_empty());
         assert!(host.call(&caller(ProviderKind::Claude, None), "mcp__codemux__other", &json!({})).is_none());
 
-        // A running delegated task is neither offered nor served the tool.
         app.state::<super::super::delegation::DelegationState>().reserve_worktree(
             "chat",
             super::super::delegation::Task::new("parent", ProviderKind::Codex, "t", "b", 0),
@@ -508,7 +469,6 @@ mod tests {
         assert!(!error);
         assert_eq!(status["status"], "not_watching");
 
-        // Plan mode cannot act on a wake, so it cannot start one.
         let (error, _) = call(&host, &caller(ProviderKind::Claude, Some("plan")), json!({"action": "start"}));
         assert!(error);
         assert!(db.get_pr_watch("chat").unwrap().is_none());
@@ -522,8 +482,6 @@ mod tests {
         assert_eq!((armed.workspace_id.as_str(), armed.max_attempts), (workspace.as_str(), DEFAULT_MAX_ATTEMPTS));
         assert!(armed.wake_on_green);
 
-        // A wake spent attempts and told an event; a retried start resets
-        // neither and keeps the generation a sweep in flight holds.
         let mut spent = armed.clone();
         spent.attempts = 2;
         assert!(db.save_pr_watch_progress(&spent, &["check:a".into()], 1).unwrap());
@@ -533,7 +491,6 @@ mod tests {
         let kept = db.get_pr_watch("chat").unwrap().unwrap();
         assert_eq!((kept.attempts, kept.generation), (2, armed.generation));
 
-        // Stop keeps the record and fences the sweep that read the watch.
         let (error, stopped) = call(&host, &claude, json!({"action": "stop"}));
         assert_eq!((error, stopped["status"].as_str()), (false, Some("stopped")));
         let ended = db.get_pr_watch("chat").unwrap().unwrap();
@@ -544,7 +501,6 @@ mod tests {
         let (error, stopped) = call(&host, &claude, json!({"action": "stop"}));
         assert_eq!((error, stopped["status"].as_str()), (false, Some("not_watching")));
 
-        // Starting again continues where it stopped.
         let (error, resumed) = call(&host, &claude, json!({"action": "start"}));
         assert_eq!((error, resumed["status"].as_str()), (false, Some("watching")));
         let resumed = db.get_pr_watch("chat").unwrap().unwrap();
@@ -555,8 +511,6 @@ mod tests {
         assert!(db.pr_watch_seen_keys("chat").unwrap().contains("check:a"));
         assert!(!db.pr_watch_seen_keys("chat").unwrap().contains("check:b"));
 
-        // Moving to another open pull request is the user's call, stopped
-        // or not.
         app.state::<AppStateStore>().update_workspace_prs(&workspace, vec![pr(7), pr(8)]);
         let (error, _) = call(&host, &claude, json!({"action": "start", "pr_number": 8}));
         assert!(error);
@@ -566,7 +520,6 @@ mod tests {
         assert!(text.as_str().unwrap().contains("Only the user"), "{text}");
         assert_eq!(db.get_pr_watch("chat").unwrap().unwrap().pr_number, 7);
 
-        // Once #7 is merged it can never wake again, so #8 may replace it.
         let mut merged = db.get_pr_watch("chat").unwrap().unwrap();
         merged.stop_reason = Some(crate::database::pr_watch::finished_reason("MERGED"));
         assert!(db.save_pr_watch_progress(&merged, &[], 3).unwrap());
@@ -581,15 +534,12 @@ mod tests {
         let (app, _dir, workspace) = app();
         let host = host(&app);
         let db = app.state::<DatabaseStore>();
-        // Its own thread: the in-flight set is process-wide and tests run in
-        // parallel.
         let thread = "chat-with-a-wake-in-flight";
         db.upsert_agent_chat_session(thread, &workspace, None, "claude").unwrap();
         let claude = HostCaller { thread_id: thread.into(), ..caller(ProviderKind::Claude, None) };
         call(&host, &claude, json!({"action": "start"}));
         let before = db.get_pr_watch(thread).unwrap().unwrap();
 
-        // A sweep commits a wake (attempt spent, event told) and is delivering.
         let waking = crate::pr_watch::tests_claim_waking(thread);
         let mut woken = before.clone();
         woken.attempts = 1;
@@ -599,8 +549,6 @@ mod tests {
         assert!(text.as_str().unwrap().contains("Call stop again"), "{text}");
         assert_eq!(db.get_pr_watch(thread).unwrap().unwrap().status, "active");
 
-        // The send was rejected before reaching the provider: the refund
-        // still matches the generation, so the event will be told again.
         let mut refunded = woken.clone();
         refunded.attempts = 0;
         assert!(db.save_pr_watch_progress_unmarking(&refunded, &["check:x".into()], 2).unwrap());
@@ -627,7 +575,6 @@ mod tests {
         assert!(db.save_pr_watch_progress(&exhausted, &["check:a".into()], 1).unwrap());
         let exhausted = db.get_pr_watch("chat").unwrap().unwrap();
 
-        // start → exhausted → stop → start, for this or another pull request.
         app.state::<AppStateStore>().update_workspace_prs(&workspace, vec![pr(7), pr(8)]);
         for args in [json!({"action": "start"}), json!({"action": "stop"}), json!({"action": "start", "pr_number": 8}), json!({"action": "start"})] {
             let (error, answer) = call(&host, &codex, args.clone());
@@ -641,7 +588,6 @@ mod tests {
         assert_eq!(db.get_pr_watch("chat").unwrap().unwrap(), exhausted);
         assert!(db.pr_watch_seen_keys("chat").unwrap().contains("check:a"));
 
-        // The user's re-arm in Codemux is what starts it over.
         let rearmed = db.arm_pr_watch("chat", &workspace, 7, exhausted.pr_url.as_deref(), 3, 2).unwrap();
         assert_eq!((rearmed.status.as_str(), rearmed.attempts, rearmed.wake_on_green), ("active", 0, false));
         let (error, again) = call(&host, &codex, json!({"action": "start"}));

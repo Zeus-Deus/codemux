@@ -91,8 +91,6 @@ function useArchivedWorkspaces(): ArchivedWorkspaceSnapshot[] {
   });
 }
 
-/** Case-insensitive match on everything an entry row shows, plus its path,
- *  so a half-remembered name, branch or directory all find it. */
 function archiveEntryMatches(
   entry: ArchivedWorkspaceSnapshot,
   projectLabel: string,
@@ -107,15 +105,6 @@ function isRootEntry(entry: ArchivedWorkspaceSnapshot): boolean {
   return entry.protected || entry.workspace_kind === "main";
 }
 
-/** Delete / remove-entry confirmation for one archive entry.
- *
- *  For protected roots the backend refuses worktree deletion, so the
- *  dialog offers entry removal only — no checkboxes, files untouched.
- *  For worktree entries the first Delete goes out with
- *  `forceDelete: false`; a dirty-worktree rejection matching /use force/i
- *  keeps the dialog open, shows the backend's message verbatim, and
- *  flips the button to "Force delete" (which reissues with
- *  `forceDelete: true`). Any other error → toast + close. */
 function DeleteArchivedDialog({
   entry,
   open,
@@ -335,10 +324,6 @@ export function ArchiveSection() {
   const [search, setSearch] = useState("");
   const needle = search.trim().toLowerCase();
 
-  // Group keys and labels come from the store's shared helpers
-  // (`resolveProjectRoot` / `projectDisplayName`) so this panel names
-  // projects exactly like the sidebar grouping does (same root
-  // derivation, same "Home" special case).
   const groups: ProjectGroup[] = useMemo(() => {
     const byRoot = new Map<string, ArchivedWorkspaceSnapshot[]>();
     for (const entry of archived) {
@@ -350,7 +335,6 @@ export function ArchiveSection() {
     return [...byRoot.entries()].map(([path, entries]) => ({
       path,
       label: projectDisplayName(path, homeDir),
-      // Newest archives first within a project.
       entries: [...entries].sort((a, b) => b.archived_at - a.archived_at),
     }));
   }, [archived, homeDir]);
@@ -447,8 +431,6 @@ export function ArchiveSection() {
   );
 }
 
-/** Importing copies chat history from this computer, so the row only shows
- *  where that is possible. */
 function ImportRecentChatsRow() {
   const canImport = useCanImportLocalSessions();
   const setOpen = useUIStore((s) => s.setShowLocalSessionImport);

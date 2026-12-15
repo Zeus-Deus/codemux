@@ -10,8 +10,6 @@ import type {
   WebRemoteStatus,
 } from "@/tauri/types";
 
-// ── Mocks ────────────────────────────────────────────────────────────
-
 vi.mock("@/lib/clipboard", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/clipboard")>(),
   copyToClipboard: vi.fn(),
@@ -27,8 +25,6 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-// QR generation is async + environment-sensitive; stub it to a fixed SVG so
-// the component test is deterministic.
 vi.mock("./use-qr-svg", () => ({
   useQrSvg: (text: string | null) =>
     text ? "<svg aria-label='qr'></svg>" : null,
@@ -70,8 +66,6 @@ import { toast } from "@/lib/toast";
 import { COPY_FAILED_MESSAGE, copyToClipboard } from "@/lib/clipboard";
 import { CopyButton, RemoteAccessSection } from "./remote-access-section";
 
-// ── Fixtures ─────────────────────────────────────────────────────────
-
 function sess(p: Partial<WebRemoteSessionView>): WebRemoteSessionView {
   return {
     id: "s",
@@ -110,8 +104,6 @@ function endpoints(): WebRemoteEndpoint[] {
   ];
 }
 
-/** A richer set spanning every group — including a collapsed "other" — to
- *  exercise the grouped "Reachable at" rendering. */
 function groupedEndpoints(): WebRemoteEndpoint[] {
   return [
     {
@@ -209,8 +201,6 @@ beforeEach(() => {
     expires_at: new Date(Date.now() + 600_000).toISOString(),
   });
 });
-
-// ── Tests ────────────────────────────────────────────────────────────
 
 describe("CopyButton", () => {
   beforeEach(() => {
@@ -313,10 +303,8 @@ describe("RemoteAccessSection — disabled", () => {
     expect(screen.getByRole("heading", { name: /^Remote access$/ })).toBeInTheDocument();
     const toggle = screen.getByRole("switch", { name: /toggle remote access/i });
     expect(toggle).toHaveAttribute("data-state", "unchecked");
-    // A legacy config with no scope now previews the loopback listener.
     expect(screen.getByText(/this device only \(127\.0\.0\.1\)/i)).toBeInTheDocument();
 
-    // Collapsed while off.
     expect(screen.queryByText(/Ways to connect/i)).toBeNull();
     expect(screen.queryByText(/^Devices$/)).toBeNull();
 
@@ -336,16 +324,12 @@ describe("RemoteAccessSection — enabled", () => {
     await waitFor(() =>
       expect(screen.getByText("http://127.0.0.1:4377")).toBeInTheDocument(),
     );
-    // The primary address is shown in the card and again in the full list.
     expect(screen.getAllByText("http://192.168.1.42:4377").length).toBe(2);
     expect(screen.getByText("Secure")).toBeInTheDocument();
     expect(screen.getByText("Limited")).toBeInTheDocument();
-    // Grouped headers + the recommended chip on the primary LAN endpoint
-    // (the relay card carries its own "Recommended" badge too).
     expect(screen.getByText("This device")).toBeInTheDocument();
     expect(screen.getByText("Local network")).toBeInTheDocument();
     expect(screen.getAllByText("Recommended").length).toBe(2);
-    // The insecure hint spells out the clipboard/notifications degradation.
     expect(
       screen.getByText(/browser clipboard and notifications are disabled/i),
     ).toBeInTheDocument();
@@ -354,18 +338,13 @@ describe("RemoteAccessSection — enabled", () => {
   it("shows the Tailscale group and hides 'other' addresses behind a disclosure", async () => {
     cmds.webRemoteListEndpoints.mockResolvedValue(groupedEndpoints());
     render(<RemoteAccessSection />);
-    // The recommended MagicDNS address is the card's primary address and
-    // also appears in the full list.
     await waitFor(() =>
       expect(
         screen.getAllByText("https://mac-studio.tail9c2f.ts.net:4377").length,
       ).toBe(2),
     );
-    // Tailscale section header + its explanation are visible.
     expect(screen.getByText("Tailscale")).toBeInTheDocument();
     expect(screen.getByText(/set up Tailscale's HTTPS serve/i)).toBeInTheDocument();
-    // The "other" IPv6 address lives inside a collapsed disclosure — its
-    // details element is present but closed by default.
     const otherSummary = screen.getByText(/Other addresses/i);
     const details = otherSummary.closest("details");
     expect(details).not.toBeNull();
@@ -423,7 +402,6 @@ describe("RemoteAccessSection — enabled", () => {
 
     await user.click(screen.getByRole("button", { name: /create pairing link/i }));
     await waitFor(() => expect(cmds.webRemoteCreatePairing).toHaveBeenCalled());
-    // Full pair URL composed against the primary (non-loopback) endpoint.
     await waitFor(() =>
       expect(screen.getByText("http://192.168.1.42:4377/#pair=tok")).toBeInTheDocument(),
     );
@@ -480,7 +458,6 @@ describe("RemoteAccessSection — enabled", () => {
     await waitFor(() =>
       expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({ bindScope: "tailscale" }),
     );
-    // The returned status flips the active option.
     await waitFor(() =>
       expect(screen.getByRole("radio", { name: /tailscale only/i })).toHaveAttribute(
         "aria-checked",
@@ -532,12 +509,9 @@ describe("RemoteAccessSection — enabled", () => {
     );
   });
 
-  // The "wants to connect" question is asked app-wide by
-  // useRemotePairingRequests; this section only lists the request.
   it("lists a new pending device arriving over the live event without a second toast", async () => {
     render(<RemoteAccessSection />);
     await waitFor(() => expect(events.cb).not.toBeNull());
-    // One pending device already ("Waiting for approval" with count 1).
     await waitFor(() => expect(screen.getByText(/Waiting for approval/i)).toBeInTheDocument());
 
     act(() => {
@@ -591,7 +565,6 @@ describe("RemoteAccessSection — account access", () => {
     expect(
       await screen.findByLabelText(/toggle account sign-in/i),
     ).toBeChecked();
-    // Approval for account browsers is on (the trust opt-out is off).
     const approval = screen.getByLabelText(/toggle approval for account browsers/i);
     expect(approval).toBeChecked();
     await screen.findByText("Work laptop");
@@ -635,9 +608,6 @@ describe("RemoteAccessSection — account access", () => {
 
 });
 
-// The from-anywhere (relay) transport: a master toggle that rides
-// `web_remote_set_config`, plus a registration readout sourced from
-// `web_remote_registration_status` with the live status broadcast as fallback.
 describe("RemoteAccessSection — from anywhere (relay)", () => {
   const relayStatus = (p: Partial<WebRemoteStatus> = {}) =>
     status({
@@ -655,10 +625,8 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
 
     const toggle = await screen.findByLabelText(/toggle from-anywhere access/i);
     expect(toggle).not.toBeChecked();
-    // No readout while off…
     expect(screen.queryByText(/^Registered$/)).toBeNull();
     expect(screen.queryByText(/Registering/)).toBeNull();
-    // …and the card explains what turning it on does.
     expect(screen.getByText(/End-to-end encrypted/i)).toBeInTheDocument();
 
     await user.click(toggle);
@@ -684,7 +652,6 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
 
     expect(await screen.findByLabelText(/toggle from-anywhere access/i)).toBeChecked();
     await waitFor(() => expect(screen.getByText(/^Registered$/)).toBeInTheDocument());
-    // No `name` from this (older) backend, so the id is the fallback label.
     expect(screen.getByText("device-abc123")).toBeInTheDocument();
     expect(screen.getByText("node-xyz789")).toBeInTheDocument();
     expect(
@@ -693,8 +660,6 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
   });
 
   it("names the device by hostname when the backend reports one", async () => {
-    // "Registered as vps-fra-1" is what a user recognises in the device
-    // picker; the raw uuid is only meaningful when two hosts share a name.
     cmds.webRemoteStatus.mockResolvedValue(
       relayStatus({ relay_mode_enabled: true, device_registered: true }),
     );
@@ -745,7 +710,6 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
     expect(
       await screen.findByText(/can't register for from-anywhere access/i),
     ).toBeInTheDocument();
-    // The registration readout is replaced by the sign-in warning.
     expect(screen.queryByText(/^Registered$/)).toBeNull();
     expect(screen.queryByText(/Registering/)).toBeNull();
   });
@@ -759,7 +723,6 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
       device_id: "device-abc123",
     });
     render(<RemoteAccessSection />);
-    // No error yet — an honest "in progress" rather than a failure.
     await waitFor(() =>
       expect(screen.getByText(/Registering…/)).toBeInTheDocument(),
     );
@@ -797,8 +760,6 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
   });
 });
 
-// Issue #405: one kill switch, then one card per way in, each owning its own
-// switch, settings, and live state.
 describe("RemoteAccessSection — ways to connect", () => {
   const ways = (p: Partial<WebRemoteStatus> = {}) =>
     status({
@@ -816,7 +777,6 @@ describe("RemoteAccessSection — ways to connect", () => {
 
     const relay = await screen.findByRole("region", { name: "From anywhere" });
     const lan = screen.getByRole("region", { name: "On my network" });
-    // Document order: relay card precedes the LAN card.
     expect(
       relay.compareDocumentPosition(lan) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -829,7 +789,6 @@ describe("RemoteAccessSection — ways to connect", () => {
     expect(
       within(lan).getByRole("button", { name: /create pairing link/i }),
     ).toBeInTheDocument();
-    // None of it is in the relay card.
     expect(within(relay).queryByRole("radiogroup")).toBeNull();
     expect(within(relay).queryByLabelText(/server port/i)).toBeNull();
 
@@ -846,7 +805,6 @@ describe("RemoteAccessSection — ways to connect", () => {
     await waitFor(() =>
       expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({ lanEnabled: false }),
     );
-    // Its settings collapse with it.
     await waitFor(() =>
       expect(screen.queryByRole("radiogroup", { name: /visible on/i })).toBeNull(),
     );
@@ -867,7 +825,6 @@ describe("RemoteAccessSection — ways to connect", () => {
       await screen.findByText(/Address already in use/),
     ).toBeInTheDocument();
     expect(screen.getByText("The server couldn't start listening")).toBeInTheDocument();
-    // The exposure banner tells the truth: nothing is listening.
     expect(
       screen.getByText(/nothing can reach this machine right now/i),
     ).toBeInTheDocument();
@@ -938,7 +895,6 @@ describe("RemoteAccessSection — ways to connect", () => {
         registration_error: "relay transport couldn't start: iroh endpoint bind failed",
       }),
     );
-    // The dedicated read has no error (stale); the broadcast wins.
     cmds.webRemoteRegistrationStatus.mockResolvedValue({ registered: false });
     cmds.webRemoteRetry.mockResolvedValue(
       ways({ relay_mode_enabled: true, relay_running: true, device_registered: true }),
@@ -1055,12 +1011,6 @@ describe("RemoteAccessSection — changes that would cut off this browser", () =
   });
 });
 
-// The rebind bug: a scope/port change from the *web* client rebinds the
-// server and drops this socket before web_remote_set_config can answer, so the
-// invoke rejects with "connection lost" even though the change was applied.
-// The old handler surfaced that as an error toast and snapped the control
-// back. On a web client it must instead reflect the requested value and show a
-// reconnecting affordance.
 describe("RemoteAccessSection — web-client rebind disconnect", () => {
   beforeEach(() => {
     cmds.webRemoteStatus.mockResolvedValue(enabledStatus());
@@ -1072,8 +1022,6 @@ describe("RemoteAccessSection — web-client rebind disconnect", () => {
 
   it("treats a scope-rebind disconnect as expected: no error toast, keeps the requested value", async () => {
     const user = userEvent.setup();
-    // The jsdom origin is http://localhost → a loopback origin, which survives
-    // every scope (no cutoff confirm). The rebind still drops the socket.
     cmds.webRemoteSetConfig.mockRejectedValueOnce(
       new Error("web-remote: connection lost"),
     );
@@ -1087,15 +1035,12 @@ describe("RemoteAccessSection — web-client rebind disconnect", () => {
       expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({ bindScope: "tailscale" }),
     );
 
-    // Optimistic value sticks (no snap-back to this device only)…
     await waitFor(() =>
       expect(
         screen.getByRole("radio", { name: /tailscale only/i }),
       ).toHaveAttribute("aria-checked", "true"),
     );
-    // …a reconnecting affordance shows instead of an error…
     expect(screen.getByText(/reconnecting to this device/i)).toBeInTheDocument();
-    // …and crucially, NO error toast for the expected disconnect.
     expect(toast.error).not.toHaveBeenCalled();
     expect(toast.failure).not.toHaveBeenCalled();
   });
@@ -1112,7 +1057,6 @@ describe("RemoteAccessSection — web-client rebind disconnect", () => {
 
     await user.click(tailscaleBtn);
     await waitFor(() => expect(toast.failure).toHaveBeenCalled());
-    // Reverted: the control snaps back to the server's actual scope.
     await waitFor(() =>
       expect(
         screen.getByRole("radio", { name: /this device only/i }),

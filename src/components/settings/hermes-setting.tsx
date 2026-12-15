@@ -1,6 +1,6 @@
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { disconnectHermes } from "@/tauri/hermes";
 import { ChevronRight, MoreHorizontal, RefreshCw } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
@@ -35,13 +35,11 @@ const AUTOMATIC = "__automatic__";
 function useHermesProfiles() {
   const profiles = useHermes(s => s.profiles);
   useEffect(() => {
-    // A failed listing stays unloaded so the next mount retries instead of reporting profiles as missing.
     if (!useHermes.getState().profiles) useHermes.getState().loadProfiles().catch(() => {});
   }, []);
   return profiles;
 }
 
-/** Which profile a new Hermes chat starts with; the chat picker can still switch before the first turn. */
 export function HermesDefaultProfileSetting() {
   const id = useSettingsStore(s => s.settings[HERMES_DEFAULT_PROFILE_SETTING] ?? "");
   const set = useSettingsStore(s => s.set);
@@ -70,8 +68,6 @@ function profileStatus(slot: CatalogSlot | undefined): ProviderStatus | null {
   return null;
 }
 
-/** Settings → Providers → Hermes: its profiles, the default one, and where
- *  Hermes is installed. */
 export function HermesProviderDetail({
   status,
   enabled,
@@ -105,16 +101,12 @@ export function HermesSetting() {
   const catalogs = useHermes(s => s.catalogs);
   const defaultId = settings[HERMES_DEFAULT_PROFILE_SETTING] ?? "";
   const [status, setStatus] = useState("");
-  // Which action is in flight ("save" or a profile key), so a slow Hermes
-  // probe reads as working and cannot be fired twice.
   const [busy, setBusy] = useState<string | null>(null);
   const run = (key: string, action: () => Promise<void>) => {
     setBusy(key);
     void action().catch(e => setStatus(String(e))).finally(() => setBusy(null));
   };
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  // Disconnecting can cut off background learning, so it asks first. The
-  // target outlives the open flag so the title keeps its name while closing.
   const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [disconnectTarget, setDisconnectTarget] = useState<HermesProfile | null>(null);
   const spinner = <Spinner className="size-3.5" aria-hidden />;
@@ -196,7 +188,7 @@ export function HermesSetting() {
             const profile = disconnectTarget;
             if (!profile) return;
             run(hermesProfileKey(profile), async () => {
-              await invoke("hermes_disconnect", { profile });
+              await disconnectHermes(profile);
               setStatus("Disconnected. Background learning completion is not guaranteed; worktrees are retained.");
             });
           }}>Disconnect</AlertDialogAction>

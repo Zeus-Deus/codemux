@@ -1,9 +1,3 @@
-//! Per-account usage for Settings → Usage.
-//!
-//! Every ledger row carries the account whose history produced it (see
-//! `usage_import`). This splits the summary's rows by account, for the
-//! providers where the user has more than one.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -13,22 +7,16 @@ use crate::database::UsageLedgerRow;
 
 use super::DEFAULT_ACCOUNT_ID;
 
-/// One account's share of the period.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountUsage {
     pub provider: String,
     pub account_id: String,
-    /// The account's name; `None` for the CLI's own sign-in, which the page
-    /// names itself.
     pub label: Option<String>,
     pub tokens: i64,
     pub cost_usd: f64,
     pub session_count: i64,
 }
 
-/// Split `rows` in `[start_ms, end_ms)` by account. Only providers with an
-/// extra account (or history tagged with one) appear; every account of
-/// such a provider is listed, idle ones at zero, CLI sign-in first.
 pub fn account_usage(
     rows: &[UsageLedgerRow],
     start_ms: i64,
@@ -74,7 +62,6 @@ pub fn account_usage(
 
 type Totals = HashMap<(String, String), (AccountUsage, HashSet<String>)>;
 
-/// The entry for `(provider, id)`, created at zero in first-seen order.
 fn ensure(
     totals: &mut Totals,
     order: &mut Vec<(String, String)>,
@@ -141,7 +128,6 @@ mod tests {
             row(11, "claude", Some("work"), "b", 50, 0.5),
             row(12, "claude", Some("work"), "c", 25, 0.25),
             row(13, "codex", None, "d", 999, 9.0),
-            // Outside the window.
             row(99, "claude", Some("work"), "e", 1, 1.0),
         ];
         let usage = account_usage(&rows, 0, 50, &[account("work", "claude"), account("idle", "claude")]);

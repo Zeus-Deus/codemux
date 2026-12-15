@@ -1,10 +1,3 @@
-//! Pinned filesystem checkouts and explicit, hash-verified integration.
-//!
-//! The user's index, refs, worktrees, and dirty files are never used as a
-//! staging area. Workers receive copies of one run baseline, including its
-//! nonignored untracked files. A stopped writer must be sealed before its
-//! changes can be applied to the source workspace.
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -126,8 +119,6 @@ pub fn in_scope(path: &str, scope: &[String]) -> bool {
     })
 }
 
-/// Reject symlink ancestors as well as the leaf. Host file tools never
-/// resolve a worker-supplied path outside the copied checkout.
 pub fn checked_path(root: &Path, value: &str) -> Result<PathBuf, String> {
     let relative = relative_path(value)?;
     let mut current = root.to_path_buf();
@@ -355,9 +346,6 @@ impl ArtifactStore {
         }
     }
 
-    // Only host-owned mutations adjust these cached counters. Failed writes
-    // invalidate the cache so a bounded metadata census accounts for any
-    // partial files before the next operation; ordinary calls do no full scan.
     fn quota_mutation<T>(
         &self,
         checkout: Option<&Path>,
@@ -462,8 +450,6 @@ impl ArtifactStore {
             }
             value
         } else {
-            // Git's own ignore rules determine untracked inclusion. No
-            // recursive scan of ignored runtime directories or personal data.
             let output = crate::git::git_command()
                 .arg("-C")
                 .arg(&source)
@@ -765,7 +751,6 @@ impl ArtifactStore {
         })
     }
 
-    /// Callers establish dependency ownership and generation before import.
     pub fn import_dependency(
         &self,
         target_id: &str,
@@ -830,7 +815,6 @@ impl ArtifactStore {
         Ok(manifest.changed_paths.clone())
     }
 
-    /// Only call after the driver has proved quiescence. Sealing is not IPC.
     pub fn seal(&self, attempt_id: &str) -> Result<ArtifactManifest, String> {
         let _lock = self
             .mutation
@@ -901,8 +885,6 @@ impl ArtifactStore {
             }
             let destination = checked_path(&artifact.source, path)?;
             let current = stamp(&destination)?;
-            // A previous interrupted apply may have installed this exact
-            // postimage already. Retry only its remaining baseline paths.
             if current == accepted.files.get(path).cloned() {
                 continue;
             }
@@ -924,7 +906,6 @@ impl ArtifactStore {
         let transaction = self
             .attempt(attempt_id)?
             .join(format!("integration-{}", uuid::Uuid::new_v4()));
-        // Keep rollback evidence on disk even if the app exits unexpectedly.
         let journal = serde_json::json!({"attempt_id":attempt_id,"digest":expected_digest,"state":"applying","paths":before.iter().map(|(path,_,_)|path).collect::<Vec<_>>()});
         let journal_size = serde_json::to_vec_pretty(&journal)
             .map_err(|e| e.to_string())?
@@ -962,8 +943,6 @@ impl ArtifactStore {
         let applied = (|| -> Result<(), String> {
             for (path, _, _) in &before {
                 let destination = checked_path(&artifact.source, path)?;
-                // Recheck immediately before each mutation; other editors do
-                // not participate in CodeMux's integration mutex.
                 let current = stamp(&destination)?;
                 if current == accepted.files.get(path).cloned() {
                     continue;
@@ -998,8 +977,6 @@ impl ArtifactStore {
             Ok(())
         })();
         if let Err(error) = applied {
-            // Restore only paths still matching our just-applied content;
-            // never overwrite an external editor's intervening update.
             let mut rollback_error = false;
             for (path, bytes, permissions) in before.iter().rev() {
                 let destination = checked_path(&artifact.source, path)?;
@@ -1197,8 +1174,6 @@ mod tests {
             .write_file("partial", "new.txt", b"remaining")
             .unwrap();
         let accepted = store.seal("partial").unwrap();
-        // Represents a crash after one of the source renames but before the
-        // durable integrated flag was committed.
         fs::copy(
             artifact.checkout.join("tracked.txt"),
             source.path().join("tracked.txt"),

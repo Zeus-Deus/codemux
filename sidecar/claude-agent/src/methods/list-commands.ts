@@ -27,15 +27,9 @@ export interface ListCommandsInput {
 }
 
 export interface ListCommandsResult {
-  /** Raw SDK `SlashCommand[]` — forwarded verbatim. Rust does the
-   *  Codemux-specific mapping (dedupe + reserved-name filtering). */
   commands: SlashCommand[];
 }
 
-/** Yields nothing until aborted. Keeps the query's prompt stream open
- *  just long enough for the SDK to run its handshake and answer
- *  `supportedCommands()`; the `finally` block aborts the controller so
- *  this resolves and the iterator closes. */
 function emptyPromptStream(
   signal: AbortSignal,
 ): AsyncIterable<SDKUserMessage> {
@@ -62,8 +56,6 @@ export async function listCommands(
       cwd: input.cwd,
       pathToClaudeCodeExecutable: input.pathToClaudeCodeExecutable,
       env: claudeProcessEnv({ cwd: input.cwd }),
-      // Full setting sources — custom user/project/local commands are
-      // the whole point of a live probe.
       settingSources: ["user", "project", "local"],
       includePartialMessages: false,
     },
@@ -79,8 +71,6 @@ export async function listCommands(
       if (typeof maybeClose === "function") {
         await Promise.resolve(maybeClose.call(handle));
       }
-    } catch (_err) {
-      // Already closed or in shutdown — ignore.
-    }
+    } catch (_err) {}
   }
 }

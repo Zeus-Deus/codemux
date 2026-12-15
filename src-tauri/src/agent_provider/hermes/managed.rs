@@ -1,6 +1,3 @@
-//! Managed Hermes uses the official library in a prepared, isolated Python process.
-//! Ordinary ACP conversations and personal profile history are never imported.
-
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use serde_json::json;
@@ -99,8 +96,6 @@ pub(crate) async fn start_with_profile(
             message: "managed-start-rejected: setup_required: select a prepared Hermes source and profile with routing configuration".into(),
         });
     }
-    // The script is embedded in the app; no installer, launcher parsing or
-    // staged executable can substitute an unrestricted Hermes runtime.
     let config = SpawnConfig {
         program: python,
         args: vec!["-I".into(), "-c".into(), SIDECAR.into()],

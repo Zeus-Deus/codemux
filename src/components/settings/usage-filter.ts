@@ -5,12 +5,6 @@ import type {
   UsageSummary,
 } from "@/tauri/commands";
 
-/** The summary as if the hidden providers had never run.
- *
- *  Everything provider-scoped is rebuilt from the model rows, which carry
- *  their own token split, cost by type, cost sources, and savings inputs,
- *  so the filtered figures are exact rather than proportional guesses.
- *  Returns the summary itself when nothing it contains is hidden. */
 export function filterUsageSummary(
   summary: UsageSummary,
   hidden: ReadonlySet<string>,
@@ -59,7 +53,6 @@ export function filterUsageSummary(
       estimated_cost_usd: totalCost,
       total_tokens: totalTokens,
       cache_read_share: totalTokens > 0 ? cacheRead / totalTokens : 0,
-      // A session belongs to one provider, so per-provider counts add up.
       session_count: providers.reduce((n, p) => n + p.session_count, 0),
     },
     composition: {
@@ -96,8 +89,6 @@ export function filterQuota(
   );
 }
 
-/** Split a quota key into its provider and account: `claude` is the CLI's
- *  own sign-in, `claude@<id>` an extra provider account. */
 export function parseQuotaKey(key: string): { provider: string; accountId: string } {
   const at = key.indexOf("@");
   return at < 0

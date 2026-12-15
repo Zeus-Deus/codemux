@@ -1,7 +1,6 @@
 import { MessageCircleQuestion } from "lucide-react";
 import { useQuestionAttention } from "@/stores/async-question-attention-store";
 
-/** Question attention remains visible alongside execution and approval status. */
 export function AgentQuestionBadge({ workspaceId }: { workspaceId: string }) {
   const count = useQuestionAttention(
     (state) => state.workspaces[workspaceId] ?? 0,

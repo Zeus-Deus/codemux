@@ -54,10 +54,6 @@ pub use types::{
     TurnStartResult, UsageBaseline,
 };
 
-/// The MCP registry a session publishes tools from and runs tool calls
-/// through. A session on a device gets none: whatever runs on the far end of
-/// the SSH link must not be able to drive this computer's terminals, git or
-/// MCP servers through Codemux's tools.
 pub(crate) fn local_tool_registry(
     registry: Option<&crate::mcp::registry::McpRegistry>,
     remote: Option<&types::RemoteSpawnTarget>,

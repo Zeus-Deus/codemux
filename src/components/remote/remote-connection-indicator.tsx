@@ -31,12 +31,6 @@ import { StatusSymbol } from "@/components/ui/status-indicator";
 import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import { isRemoteClient } from "./is-remote-client";
 
-/**
- * Steady connected chip for the title bar's right cluster.
- *
- * `compact` matches the GUI-chrome (h-10) bar's 28px chip shape; the
- * default matches the legacy (h-9) bar's 24px chips.
- */
 export function RemoteConnectionChip({ compact = false }: { compact?: boolean }) {
   const status = useRemoteConnectionStore((s) => s.status);
   const host = useRemoteConnectionStore((s) => s.host);

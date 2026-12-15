@@ -1,9 +1,3 @@
-// Stop ends an OpenCode chat's in-flight Codemux tool call, and a full-access
-// Hermes chat launches a Hermes workspace on its own profile.
-// The OpenCode half uses a scripted local model (no sign-in); run it in a
-// fresh root, since it writes the sandbox's OpenCode config. The Hermes half
-// needs a configured default Hermes profile and spends one cheap turn per chat.
-// Opt in with ORCH_LIVE_PROVIDERS including opencode and/or hermes.
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -15,8 +9,6 @@ export const description = 'Stop cancels an in-flight OpenCode tool call; a Herm
 const q = (s) => `'${s.replaceAll("'", "''")}'`;
 const SERVER = /tools\["(codemux_[0-9a-f]{8})"\]/g;
 
-/** OpenAI-compatible streaming model. `SLOW:<workspace>:<thread>` calls
- *  thread_wait on the chat's Codemux server; `HOLD` keeps the turn running. */
 function startModel(requests) {
   const server = createServer((req, res) => {
     let raw = '';
@@ -104,16 +96,13 @@ async function openCodeStop(ctx) {
     chats.push(receiver, caller);
     ctx.observe('opencode receiver', receiver.threadId);
     ctx.observe('opencode caller', caller.threadId);
-    // The receiver's turn keeps running, so thread_wait blocks (up to 20 s).
     await send(ctx, 'opencode', receiver.threadId, 'HOLD');
     await ctx.waitFor(async () => (await status(ctx, receiver.threadId))?.settled === false, { timeout: 60_000, interval: 500, label: 'receiver turn running' });
     await send(ctx, 'opencode', caller.threadId, `SLOW:${ctx.env.WORKSPACE_ID}:${receiver.threadId}`);
     await ctx.waitFor(async () => requests.some((r) => r.toolCall), { timeout: 120_000, interval: 250, label: 'slow tool call issued' });
     const issued = requests.find((r) => r.toolCall).at;
-    // Give the gateway call time to start waiting, then press Stop.
     await ctx.waitFor(async () => Date.now() - issued > 4_000, { timeout: 10_000, interval: 250, label: 'call in flight' });
     await ctx.openTab(await ctx.tabOf(caller.paneId));
-    // The visible composer's Stop button; hidden tabs keep theirs mounted.
     await ctx.waitFor(`(() => { const b = [...document.querySelectorAll('button[aria-label="Stop"]')].find((e) => e.offsetParent !== null); if (!b) return false; const r = b.getBoundingClientRect(); const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); if (!b.contains(top)) return false; b.dataset.liveStop = '1'; return true; })()`, { timeout: 20_000, interval: 250, label: 'Stop button visible and uncovered' });
     const stopped = Date.now();
     await ctx.driver.clickSelector('button[data-live-stop="1"]');
@@ -123,9 +112,6 @@ async function openCodeStop(ctx) {
     ctx.observe('Stop → caller settled (ms)', settleMs);
     ctx.check('the receiver was still running, so the wait could not have completed', receiverRunning, null);
     ctx.check('the stopped chat settled well before thread_wait\'s 20 s limit', settleMs < 10_000, settleMs);
-    // OpenCode aborts its own tool on Stop as well, so its store records the
-    // call as aborted either way; what must never happen is a late result.
-    // (The gateway's own answer is covered by the gateway unit test.)
     await ctx.waitFor(async () => Date.now() - stopped > 22_000, { timeout: 30_000, interval: 500, label: 'past thread_wait\'s 20 s limit' });
     const late = requests.filter((r) => r.at > stopped && r.role === 'tool');
     ctx.observe('model requests after Stop', requests.filter((r) => r.at > stopped).map((r) => r.role));
@@ -165,7 +151,6 @@ async function hermesWorkspace(ctx) {
   ctx.check('it runs in a new workspace on the requested branch', launched.workspace_id !== ctx.env.WORKSPACE_ID && launched.cwd.endsWith(`/${branch}`), launched);
   const binding = await ctx.driver.invoke('hermes_binding', { threadId: launched.thread_id });
   ctx.check('the launched chat keeps the caller\'s Hermes profile', binding?.profile?.id === 'default', { profile: binding?.profile?.id });
-  // The launched chat lives in another workspace; read its reply from the store.
   const reply = await ctx.waitFor(async () => {
     const rows = await ctx.assert.sql(`SELECT json_extract(payload,'$.item.text') AS text FROM agent_chat_messages WHERE thread_id = ${q(launched.thread_id)} AND json_extract(payload,'$.type') = 'item_completed'`);
     return rows.find((r) => r.text?.includes(`LAUNCHED-${tag}`)) ?? null;

@@ -82,7 +82,6 @@ async fn explicit_remote_delivery_rearms_outbox(stopped: bool) {
         assert_eq!(held.state,if stopped {"cancelled"} else {"rejected"});
         assert!(!held.attempted);
         assert_eq!(store.delivery_outcome(&task.id).unwrap(),DeliveryOutcome::BeforeSend);
-        // Neither maintenance nor an old pending snapshot can undo Stop/exhaustion.
         coordinator::wake_open(app.handle(),&task.id).await.unwrap();
         crate::agent_control::delivery::dispatch(app.handle(),row.clone()).await;
         assert_eq!(db.message_delivery(&row.id).unwrap().unwrap().state,held.state);
@@ -135,7 +134,6 @@ async fn review_r2_explicit_remote_delivery_refuses_uncertainty_and_revoked_auth
         if revoke {
             store.disable_grant(&task.parent_workspace_id,&store.grant_for_task(&task.id).unwrap().id).unwrap();
         } else {
-            // Independent common-journal evidence must also forbid a resend.
             assert!(db.claim_message_delivery(&row.id).unwrap());
             db.message_delivery_submitting(&row.id).unwrap();
             db.fail_message_delivery(&row.id,"acceptance unknown").unwrap();
@@ -282,7 +280,7 @@ async fn consent_boundary_original_request_survives_reopen_and_all_decisions() {
             let first=app::invoke(app.handle(),"delegation_respond",args.clone()).await.unwrap();assert_eq!(first["responses"][0]["outcome"],"before_send");
             if change=="payload" {store.update(&task.id,|t|t.remote.as_mut().unwrap().pending_requests[0].payload["nested"]["all"][3]=serde_json::json!("changed")).unwrap();}
             if change=="kind" {store.update(&task.id,|t|t.remote.as_mut().unwrap().pending_requests[0].request_kind="other-kind".into()).unwrap();}
-            if change=="legacy" { // Simulate the exact pre-migration schema, never recapture pending data.
+            if change=="legacy" {
                 let conn=store.conn.lock().unwrap();conn.execute_batch("ALTER TABLE response_outcomes RENAME TO bound_responses; CREATE TABLE response_outcomes(task TEXT NOT NULL, request TEXT NOT NULL, decision TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(task,request)); INSERT INTO response_outcomes SELECT task,request,decision,state FROM bound_responses; DROP TABLE bound_responses;").unwrap();
             }
             let restored=app.state::<AppStateStore>().snapshot();drop(app);drop(store);
@@ -502,7 +500,6 @@ async fn contract_user_input_refuses_bare_allow_before_receiver_callback() {
     app::invoke(app.handle(),"delegation_respond",args.clone()).await.unwrap();
     let callbacks=receiver.take_responses(&task.id).unwrap();
     assert_eq!(callbacks.len(),1);
-    // Native ApprovalDecision serialization includes its optional null field.
     let expected=serde_json::to_value(serde_json::from_value::<crate::agent_provider::ApprovalDecision>(decision).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&callbacks[0].decision).unwrap(),expected,"answer-bearing native receiver callback claim changed payload");
     channel.release.notify_one();
@@ -807,7 +804,6 @@ fn delegation_delivery_ssh_queued_result_survives_restart_before_provider_write(
     let db = app.state::<DatabaseStore>();
     let delivery = db.delegation_task(&canonical).unwrap().unwrap().delivery_id.unwrap();
     assert!(db.claim_message_delivery(&delivery).unwrap());
-    // Building the input happens before the busy-parent queue decision.
     let queued_guard = app::dispatch_guard(app.handle(), &task.parent_thread_id, Some(&format!("delegation:{}", task.id))).unwrap();
     db.finish_message_delivery(&delivery, "queued", Some(&serde_json::json!({"queued_id":"old-queue","turn_id":"","steered":false})), None).unwrap();
     let recovered = journal::Journal::open(dir.path()).unwrap();
@@ -816,7 +812,6 @@ fn delegation_delivery_ssh_queued_result_survives_restart_before_provider_write(
     assert_eq!(db.message_delivery(&delivery).unwrap().unwrap().state, "pending");
     assert_eq!(recovered.delivery_outcome(&task.id).unwrap(), DeliveryOutcome::BeforeSend);
     assert!(!db.message_delivery(&delivery).unwrap().unwrap().attempted);
-    // The same stable result can now acquire its first real write.
     let guard = app::dispatch_guard(app.handle(), &task.parent_thread_id, Some(&format!("delegation:{}", task.id))).unwrap();
     let mut writes = 0;
     assert!(guard.poll_first(&mut || { writes += 1; std::task::Poll::Ready(Ok(1)) }).unwrap().is_ready());
@@ -843,7 +838,6 @@ async fn delegation_delivery_ssh_recovered_witness_explicit_delivery_uses_one_ou
         db.message_delivery_submitting(&delivery).unwrap();
         assert_eq!(store.claim_outbox_delivery(&task.id).unwrap(), delivery);
         assert!(store.claim_outbox_delivery(&task.id).is_err(), "only one native writer may own the result");
-        // Simulate startup before bytes, with either common/SSH recovery order.
         if generic_first { db.recover_message_deliveries("recovered-epoch").unwrap(); }
         store.recover_deliveries().unwrap();
         canonical::recover(app.handle(), &store, &store.task(&task.id).unwrap()).unwrap();

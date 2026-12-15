@@ -1,6 +1,3 @@
-//! Editing and reordering Codex's follow-up queue; see
-//! [`queue_edit`](crate::agent_provider::queue_edit).
-
 use std::sync::Arc;
 
 use super::{CodexSession, QueuedTurn};
@@ -20,9 +17,6 @@ impl QueueEntry for QueuedTurn {
 }
 
 impl CodexSession {
-    /// Holds `outbound` like a steer does: a steered item stays queued until
-    /// it is delivered, and an edit must not change it on the way. A drain
-    /// skipped meanwhile runs once the lock is released.
     pub async fn edit_queued(self: &Arc<Self>, queued_id: &str, text: &str) -> Result<bool, ProviderError> {
         let outbound = self.outbound.lock().await;
         let edited = {

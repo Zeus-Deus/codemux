@@ -13,9 +13,6 @@ import { DetailHeader, DetailSection, type ProviderStatus } from "./provider-par
 const emptyAgent = (): AcpAgentInput => ({ name: "", executable: "", args: [], environment: {}, enabled: true, auth_method: null });
 type EnvRow = { key: string; value: string | null };
 
-/** Settings → Providers → a custom ACP agent, or the form for a new one
- *  (`agentId` null). Secrets exist only in this unsaved editor, never in
- *  renderer persistence. */
 export function CustomAcpDetail({
   agentId,
   onSaved,
@@ -25,8 +22,6 @@ export function CustomAcpDetail({
   agentId: string | null;
   onSaved: (id: string) => void;
   onCancelNew: () => void;
-  /** Reports while this agent's editor is open, so the page keeps its list
-   *  switch from saving a definition the editor is about to replace. */
   onEditingChange?: (editing: boolean) => void;
 }) {
   const agents = useCustomAcp(s => s.agents);
@@ -40,15 +35,12 @@ export function CustomAcpDetail({
   const [error, setError] = useState<string | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   useEffect(() => { let alive = true; void useCustomAcp.getState().loadAgents().catch(e => { if (alive) setError(String(e)); }); return () => { alive = false; }; }, []);
-  // Any write to this agent from anywhere (list switch, this panel), held
-  // until its readback settles even if this panel unmounts.
   const mutating = useAcpMutating(agentId);
   const editing = editor !== null && !!agentId;
   const inert = !!busy || mutating;
   useEffect(() => {
     onEditingChange?.(editing);
   }, [editing, onEditingChange]);
-  // An unmounted editor is discarded, so it no longer holds the list switch.
   useEffect(() => () => onEditingChange?.(false), [onEditingChange]);
   const BUSY_ELSEWHERE = "Another change to this agent is still saving. Try again in a moment.";
   const edit = (a: AcpAgent) => {
@@ -74,7 +66,6 @@ export function CustomAcpDetail({
       return result;
     };
     try {
-      // A new agent has no id yet, so nothing else can be writing it.
       const result = input.id ? await runAcpMutation(input.id, write) : await write();
       if (!result) { setError(BUSY_ELSEWHERE); return; }
       setEditor(null); setEnvironment([]);
@@ -82,10 +73,6 @@ export function CustomAcpDetail({
     } catch (e) { setError(String(e)); }
     finally { setBusy(null); }
   };
-  // The switch saves only the enabled flag; saved environment values stay
-  // redacted and are retained by sending null. It is disabled while the
-  // editor is open or anything is saving, so it never overwrites or clears
-  // unsaved edits.
   const setEnabled = async (a: AcpAgent, enabled: boolean) => {
     if (editor || busy) return;
     setBusy("toggle"); setError(null);

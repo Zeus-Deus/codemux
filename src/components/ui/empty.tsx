@@ -3,16 +3,6 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
-/**
- * A panel with nothing to show yet: a title, a sentence on why, and when
- * there is one, the action that fixes it. A state that names a next step
- * the user can take here should carry that step as a button, not just
- * describe it.
- *
- * Sized on the type scale (`text-body` title, `text-body-sm` body) so it
- * follows the interface-size setting, and fades in on the surface tier so
- * it does not pop in under a list that just emptied.
- */
 const emptyVariants = cva(
   "flex flex-col gap-1.5 px-3 py-8 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150",
   {

@@ -41,11 +41,6 @@ vi.mock("@/stores/ui-store", () => ({
 
 let mockActiveWorkspace: Record<string, unknown> | null = null;
 
-// RunButton was refactored to use the focused primitive selector
-// `useActiveWorkspaceProjectRoot` so it doesn't subscribe to the full
-// workspace ref (which churns on every backend tick). The mock has to
-// expose that hook now; we still keep `useActiveWorkspace` exported in
-// case other test paths reach for it.
 vi.mock("@/stores/app-store", () => ({
   useActiveWorkspace: () => mockActiveWorkspace,
   useActiveWorkspaceProjectRoot: () =>
@@ -152,12 +147,8 @@ describe("RunButton", () => {
   it("legacy default renders the standalone gear button that opens configure", async () => {
     const { container } = renderRunButton();
     await flushPromises();
-    // Original shape: ghost Run/Set Run button + a second, standalone gear
-    // Button, and no split-caret.
     const buttons = container.querySelectorAll("button");
     expect(buttons).toHaveLength(2);
-    // The gear is icon-only, so its name has to come from aria-label: a
-    // tooltip does not name a control.
     expect(buttons[1]).toHaveAccessibleName(
       /^(Edit|Configure) run command$/,
     );
@@ -178,8 +169,6 @@ describe("RunButton", () => {
 
 });
 
-// Title bar icon (`variant="titlebar"`).
-// The legacy default above stays byte-identical for the flag-off PresetBar.
 describe("RunButton — titlebar variant", () => {
   it("offers desktop configuration instead of unsupported saves on a remote client", async () => {
     (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
@@ -213,7 +202,6 @@ describe("RunButton — titlebar variant", () => {
     expect(await screen.findByText("pnpm run dev")).toBeInTheDocument();
     expect(screen.getByText("Cargo.toml")).toBeInTheDocument();
     expect(mockDetectRunCandidates).toHaveBeenCalledWith("/home/user/myapp");
-    // Stays in the workspace instead of jumping to full-screen Settings.
     expect(mockSetShowSettings).not.toHaveBeenCalled();
     expect(mockRunProjectDevCommand).not.toHaveBeenCalled();
   });
@@ -229,10 +217,8 @@ describe("RunButton — titlebar variant", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Configure run command" }),
     );
-    // The field starts from the current command so it can be edited.
     expect(await screen.findByLabelText("Run command")).toHaveValue("npm run dev");
     expect(mockSetShowSettings).not.toHaveBeenCalled();
-    // Caret never runs the command — only the main segment does.
     expect(mockRunProjectDevCommand).not.toHaveBeenCalled();
   });
 
@@ -319,7 +305,6 @@ describe("RunButton — titlebar variant", () => {
     await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     await userEvent.click(await screen.findByRole("button", { name: /pnpm run dev/ }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument());
-    // Focusing the caret would pop its tooltip right after the pick.
     expect(
       screen.getByRole("button", { name: "Configure run command" }),
     ).not.toHaveFocus();
@@ -332,7 +317,6 @@ describe("RunButton — titlebar variant", () => {
     await userEvent.click(caret);
     await screen.findByRole("button", { name: /cargo run/ });
     await flushPromises();
-    // From the field, Shift+Tab reaches the last detected command.
     await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
     expect(screen.getByRole("button", { name: /cargo run/ })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
@@ -358,7 +342,6 @@ describe("RunButton — titlebar variant", () => {
     });
     renderTitlebarRunButton();
     await flushPromises();
-    // Only a saved command runs, so the file's command leaves Run unset.
     await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     expect(await screen.findByLabelText("Run command")).toBeInTheDocument();
     expect(mockDetectRunCandidates).toHaveBeenCalledWith("/home/user/myapp");
@@ -390,14 +373,11 @@ describe("RunButton — titlebar variant", () => {
     try {
       renderTitlebarRunButton();
       await flushPromises();
-      // The badge moved into the tooltip — it must not render as static DOM
-      // text any more.
       expect(screen.queryByText("Ctrl+Shift+G")).toBeNull();
       await userEvent.hover(screen.getByRole("button", { name: "Set run command" }));
       const tooltip = await screen.findByRole("tooltip");
       expect(tooltip).toHaveTextContent("Set a run command");
       expect(within(tooltip).getByText("Ctrl+Shift+G")).toBeInTheDocument();
-      // Rebind while the tooltip is already open: the keycap must re-render.
       act(() => {
         useSyncedSettingsStore.setState({
           settings: {

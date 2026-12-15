@@ -5,13 +5,8 @@
 // Pure functions live at the top so they can be unit-tested without a
 // DOM or network; the fetch-based daemon helpers are at the bottom.
 
-// ---------------------------------------------------------------------------
-// Mouse buttons
-// ---------------------------------------------------------------------------
-
 export type CdpButton = "left" | "middle" | "right" | "none";
 
-/** Map a MouseEvent/PointerEvent `button` index to a CDP button name. */
 export function cdpButtonFromEvent(button: number): CdpButton {
   switch (button) {
     case 0:
@@ -63,10 +58,6 @@ export function getModifiers(e: {
   return m;
 }
 
-// ---------------------------------------------------------------------------
-// Click-count chaining (double / triple click)
-// ---------------------------------------------------------------------------
-
 export interface ClickState {
   count: number;
   time: number;
@@ -78,11 +69,6 @@ export interface ClickState {
 const MULTI_CLICK_MS = 500;
 const MULTI_CLICK_SLOP_PX = 5;
 
-/**
- * Compute the CDP `clickCount` for a new press. Rapid same-button presses
- * near the same point chain 1 → 2 → 3 (word / paragraph selection), then
- * wrap back to 1.
- */
 export function nextClickState(
   prev: ClickState | null,
   x: number,
@@ -102,10 +88,6 @@ export function nextClickState(
   return { count: 1, time, x, y, button };
 }
 
-// ---------------------------------------------------------------------------
-// Coordinate mapping
-// ---------------------------------------------------------------------------
-
 export interface ViewportInfo {
   width: number;
   height: number;
@@ -118,13 +100,6 @@ export interface DrawInfo {
   h: number;
 }
 
-/**
- * Map a client-space pointer position to remote-viewport coordinates,
- * accounting for canvas DPI scaling and aspect-ratio letterboxing.
- * Coordinates are clamped to the viewport so captured drags that leave
- * the pane keep producing valid edge positions (which is also what
- * drives Chromium's selection autoscroll).
- */
 export function mapToViewport(
   point: { clientX: number; clientY: number },
   rect: { left: number; top: number; width: number; height: number },
@@ -143,10 +118,6 @@ export function mapToViewport(
     y: Math.min(Math.max(0, Math.round(y)), Math.max(0, viewport.height - 1)),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Cursor sanitization
-// ---------------------------------------------------------------------------
 
 const CURSOR_KEYWORDS = new Set([
   "default",
@@ -186,24 +157,13 @@ const CURSOR_KEYWORDS = new Set([
   "none",
 ]);
 
-/**
- * Reduce a computed `cursor` value from the remote page to a safe CSS
- * keyword for the canvas. Custom `url(...)` cursors fall back to their
- * trailing keyword (per CSS cursor syntax) or "default".
- */
 export function sanitizeCursor(raw: unknown): string {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 256) return "default";
-  // `cursor: url(a.png), url(b.png), pointer` — keyword is the last entry.
   const parts = raw.split(",");
   const keyword = parts[parts.length - 1].trim().toLowerCase();
   return CURSOR_KEYWORDS.has(keyword) ? keyword : "default";
 }
 
-// ---------------------------------------------------------------------------
-// Daemon HTTP endpoints (same port as the stream WebSocket)
-// ---------------------------------------------------------------------------
-
-/** Derive the daemon's HTTP base URL from the stream WebSocket URL. */
 export function httpBaseFromStreamUrl(streamUrl: string | null | undefined): string | null {
   if (!streamUrl || typeof streamUrl !== "string") return null;
   let url: URL;
@@ -218,15 +178,6 @@ export function httpBaseFromStreamUrl(streamUrl: string | null | undefined): str
   return url.origin;
 }
 
-// ---------------------------------------------------------------------------
-// Remote (web-remote) browser-pane proxy endpoints
-// ---------------------------------------------------------------------------
-
-/**
- * Parse the port from an agent-browser daemon stream URL such as
- * `ws://127.0.0.1:9250`. Returns null for anything that isn't a `ws(s)://`
- * URL carrying an explicit port.
- */
 export function portFromLoopbackStreamUrl(
   streamUrl: string | null | undefined,
 ): number | null {
@@ -245,9 +196,7 @@ export function portFromLoopbackStreamUrl(
 }
 
 export interface RemoteBrowserEndpoints {
-  /** Proxied stream WebSocket URL on the served origin. */
   wsUrl: string;
-  /** Proxied HTTP base (no trailing slash) for `/api/status` + `/api/command`. */
   httpBase: string;
 }
 
@@ -281,18 +230,13 @@ export function remoteBrowserEndpoints(
   const secure = origin.protocol === "https:";
   const httpScheme = secure ? "https:" : "http:";
   const wsScheme = secure ? "wss:" : "ws:";
-  const authority = origin.host; // host[:port]
+  const authority = origin.host;
   return {
     httpBase: `${httpScheme}//${authority}/proxy/browser/${port}`,
     wsUrl: `${wsScheme}//${authority}/proxy/browser/${port}/ws`,
   };
 }
 
-/**
- * Unwrap a daemon command response. The daemon envelopes results as
- * `{id, success, data: {result, ...}}`; older shapes use a bare
- * `{result}`. Returns `null` when the command failed.
- */
 export function parseDaemonResult(payload: unknown): unknown {
   if (payload === null || typeof payload !== "object") return null;
   const obj = payload as Record<string, unknown>;
@@ -316,9 +260,7 @@ export function chunkString(text: string, size: number): string[] {
     let end = Math.min(i + size, text.length);
     if (end < text.length) {
       const c = text.charCodeAt(end - 1);
-      // High surrogate at the boundary — leave it for the next chunk.
       if (c >= 0xd800 && c <= 0xdbff) end--;
-      // Pathological size=1: keep the pair together anyway.
       if (end === i) end = i + 2;
     }
     chunks.push(text.slice(i, end));
@@ -339,14 +281,9 @@ export function chunkString(text: string, size: number): string[] {
 // minified scripts and the small paste chunk size below.
 // ---------------------------------------------------------------------------
 
-/** Max UTF-16 code units per paste chunk — keeps each insertText eval
- *  body small enough for the daemon's single-segment HTTP read even at
- *  worst-case expansion (2× JSON escaping for ASCII, 3 UTF-8 bytes per
- *  unit for CJK). */
 export const PASTE_CHUNK_SIZE = 120;
 const PASTE_EVAL_BODY_BUDGET = 800;
 
-/** Keep escaped control-text chunks within the daemon's single-peek request. */
 export function chunkPasteText(text: string): string[] {
   const encoder = new TextEncoder();
   const fits = (chunk: string) => encoder.encode(JSON.stringify({
@@ -364,11 +301,6 @@ export function chunkPasteText(text: string): string[] {
 
 const TEXT_INPUT_TYPES = "text|search|url|tel|email|password|number";
 
-/**
- * Resolve the effective CSS cursor under a remote-viewport point,
- * approximating the UA's `cursor: auto` resolution (links → pointer,
- * editable/text → text, else default). Minified — see module note.
- */
 export function buildCursorProbeScript(x: number, y: number): string {
   const px = Math.round(x);
   const py = Math.round(y);
@@ -387,7 +319,6 @@ export function buildCursorProbeScript(x: number, y: number): string {
   );
 }
 
-/** Read the current selection, including input/textarea selections. */
 export const SELECTION_SCRIPT =
   `(()=>{const s=window.getSelection?String(window.getSelection()):"";` +
   `if(s)return s;const a=document.activeElement;` +
@@ -409,10 +340,6 @@ export function buildInsertTextScript(text: string): string {
     `return k?document.execCommand("insertText",false,${JSON.stringify(text)}):false})()`
   );
 }
-
-// ---------------------------------------------------------------------------
-// Daemon HTTP helpers (IO)
-// ---------------------------------------------------------------------------
 
 async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const ctrl = new AbortController();
@@ -441,10 +368,6 @@ export async function probeDaemon(httpBase: string, timeoutMs = 3000): Promise<b
 
 let evalSeq = 0;
 
-/**
- * The paired proxy accepts only these pane operations. It builds the daemon
- * command itself, so paired clients cannot submit arbitrary daemon actions.
- */
 export type PaneCommand =
   | { operation: "cursor"; x: number; y: number }
   | { operation: "selection" }
@@ -458,7 +381,6 @@ function paneScript(command: PaneCommand): string {
   }
 }
 
-/** Run a pane operation via the desktop bridge or the paired proxy. */
 export async function runPaneCommand(httpBase: string, command: PaneCommand, timeoutMs = 3000): Promise<unknown> {
   try {
     const paired = /^\/proxy\/browser\/\d+$/.test(new URL(httpBase).pathname);

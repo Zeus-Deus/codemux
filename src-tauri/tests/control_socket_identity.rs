@@ -34,7 +34,6 @@ struct Serve {
     root: tempfile::TempDir,
 }
 
-/// Clears the env and points every state dir (and the control socket) into `root`.
 fn isolate(cmd: &mut Command, root: &Path) {
     cmd.env_clear().current_dir(root);
     cmd.env("HOME", root).env("PATH", "/usr/bin:/bin").env("LANG", "C.UTF-8");
@@ -47,7 +46,6 @@ fn isolate(cmd: &mut Command, root: &Path) {
     ] {
         let dir = root.join(sub);
         std::fs::create_dir_all(&dir).unwrap();
-        // The control socket requires a private runtime dir.
         if key == "XDG_RUNTIME_DIR" {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
@@ -60,7 +58,6 @@ impl Serve {
         Self::start_in(tempfile::tempdir().unwrap(), env)
     }
 
-    /// A serve whose owner lock is on with `passphrase` from the start.
     fn start_locked(passphrase: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         write_owner_lock(root.path(), passphrase);
@@ -71,14 +68,10 @@ impl Serve {
         let log = std::fs::File::create(root.path().join("serve.log")).unwrap();
         let mut cmd = Command::new(CODEMUX);
         isolate(&mut cmd, root.path());
-        // In-process terminals (no detached daemon outlives the test), no
-        // reachable account API, and a predictable shell.
         cmd.env("CODEMUX_DISABLE_PTY_DAEMON", "1")
             .env("CODEMUX_API_URL", "http://127.0.0.1:1")
             .env("SHELL", "/bin/sh")
             .envs(env.iter().copied())
-            // The tests talk to the Unix socket. Let the OS allocate and bind
-            // the HTTP port when the child starts.
             .args(["serve", "--scope", "loopback", "--port", "0"])
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
@@ -92,17 +85,12 @@ impl Serve {
         self.root.path().join("run").join(SOCKET)
     }
 
-    /// A `codemux` command with the isolated env, its stdin closed: no
-    /// terminal, so it can never be asked for a passphrase.
     fn cli(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
         let mut cmd = Command::new(CODEMUX);
         isolate(&mut cmd, self.root.path());
         cmd.envs(env.iter().copied()).args(args).stdin(Stdio::null()).output().unwrap()
     }
 
-    /// One request line on the socket from this test process, a separate
-    /// process from the server that no agent started. `proof` is the owner
-    /// passphrase; `agent` claims the agent marker.
     fn raw(&self, command: &str, params: Value, proof: Option<&str>, agent: Option<&str>) -> Value {
         let mut line = json!({"command": command, "params": params});
         if let Some(proof) = proof {
@@ -142,8 +130,6 @@ impl Serve {
         }
     }
 
-    /// `codemux json <command> <params>` with an isolated env plus `env`.
-    /// `None` when the CLI printed no reply (the server is not up yet).
     fn try_json(&self, command: &str, params: &str, env: &[(&str, &str)]) -> Option<Value> {
         let mut cmd = Command::new(CODEMUX);
         isolate(&mut cmd, self.root.path());
@@ -156,8 +142,6 @@ impl Serve {
             .unwrap_or_else(|| panic!("`codemux json {command}` printed no reply:\n{}", self.log()))
     }
 
-    /// [`Serve::json`] as the owner, but a reply slower than `limit` fails
-    /// the test (the CLI is stopped by its pid) instead of hanging it.
     fn json_within(&self, command: &str, params: &str, limit: Duration) -> Value {
         let out = self.root.path().join(format!("{command}.reply"));
         let mut cmd = Command::new(CODEMUX);
@@ -198,8 +182,6 @@ impl Serve {
         ).unwrap();
     }
 
-    /// Stops the serve and keeps its home. This test started it; stop it by
-    /// its pid, and never signal a pid already reaped, which may be reused.
     fn stop(&mut self) {
         if self.child.try_wait().ok().flatten().is_some() {
             return;
@@ -223,7 +205,6 @@ impl Drop for Serve {
     }
 }
 
-/// A `codemux mcp` child speaking to a [`Serve`], stopped when dropped.
 struct Mcp {
     child: Child,
     stdin: ChildStdin,
@@ -267,8 +248,6 @@ impl Mcp {
     fn request(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let message = json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params});
-        // A child that already exited (an unknown flag) fails the write or
-        // the read; its stderr says why.
         let sent = writeln!(self.stdin, "{message}").and_then(|()| self.stdin.flush());
         let line = sent.ok().and_then(|()| self.lines.recv_timeout(Duration::from_secs(30)).ok()).unwrap_or_else(|| {
             panic!("codemux mcp gave no reply to {method}:\n{}", std::fs::read_to_string(&self.log).unwrap_or_default())
@@ -287,8 +266,6 @@ impl Mcp {
         self.request("tools/call", json!({"name": name, "arguments": arguments}))["result"].clone()
     }
 
-    /// [`Mcp::call`] tagged with `workspace`, as a chat's calls are, so the
-    /// git tools run in that workspace's folder.
     fn call_in(&mut self, workspace: &str, name: &str, arguments: Value) -> Value {
         let meta = json!({"codemux/workspace_id": workspace});
         self.request("tools/call", json!({"name": name, "arguments": arguments, "_meta": meta}))["result"].clone()
@@ -297,7 +274,6 @@ impl Mcp {
 
 impl Drop for Mcp {
     fn drop(&mut self) {
-        // This test started it; stop it by its own handle.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -337,7 +313,6 @@ fn agent_marked_cli_is_refused_admin_but_owner_is_not() {
 
 #[test]
 fn pty_shell_is_the_owner() {
-    // An instance started from an agent's shell: every identity var is set.
     let serve = Serve::start(&[
         (AGENT_PROCESS, "1"),
         (PROVIDER_ORIGIN, "1"),
@@ -350,7 +325,6 @@ fn pty_shell_is_the_owner() {
     let created = serve.json("create_workspace", &json!({ "path": project }).to_string(), &[]);
     assert_eq!(created["ok"], true, "{created}");
 
-    // Type into the new workspace's terminal, as the owner.
     let (env_dump, out) = (root.join("env.txt"), root.join("out.json"));
     let line = format!(
         "env > '{env}'; '{CODEMUX}' json agent_connector_status '{{}}' > '{out}.part' && mv '{out}.part' '{out}'\n",
@@ -360,7 +334,6 @@ fn pty_shell_is_the_owner() {
     let params = json!({ "data": line }).to_string();
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        // The terminal registers shortly after the workspace opens.
         let written = serve.json("write_terminal", &params, &[]);
         if written["ok"] == true {
             break;
@@ -382,23 +355,15 @@ fn pty_shell_is_the_owner() {
     assert!(env.contains("CODEMUX_SESSION_ID="), "the dump is the terminal's env");
 }
 
-/// Automatic setup scripts come from saved local project settings.
-/// Agents with Machine access may trigger them via `create_workspace`
-/// or `rerun_setup`. A `codemux` they start is an agent
-/// process whoever triggered the setup, so it cannot answer for the person
-/// or mint a connector token.
 #[test]
 fn setup_scripts_are_agent_processes() {
     let serve = Serve::start(&[]);
     let root = serve.root.path();
-    // Who opens the folder: the owner, then an agent's shell.
     for (name, env) in [("owner", &[][..]), ("agent", &[(AGENT_PROCESS, "1")][..])] {
         let project = root.join(name);
         std::fs::create_dir_all(project.join(".codemux")).unwrap();
         let file = |suffix: &str| root.join(format!("{name}.{suffix}"));
         let (env_dump, marked, unmarked, done) = (file("env"), file("marked.json"), file("unmarked.json"), file("done"));
-        // An admin command, the way an agent's script would ask; the second
-        // call clears the marker, which only the process ancestry still catches.
         let script = format!(
             "env > '{env}'; '{CODEMUX}' json agent_connector_status '{{}}' > '{marked}'; \
              env -u {AGENT_PROCESS} '{CODEMUX}' json agent_connector_status '{{}}' > '{unmarked}'; touch '{done}'",
@@ -412,7 +377,6 @@ fn setup_scripts_are_agent_processes() {
         let repository = json!({ "setup": [format!("touch '{}'", rejected.display())] });
         std::fs::write(project.join(".codemux/config.json"), repository.to_string()).unwrap();
 
-        // The setup runs in the background once the folder is open.
         let created = serve.json("create_workspace", &json!({ "path": project }).to_string(), env);
         assert_eq!(created["ok"], true, "{name}: {created}");
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -435,10 +399,6 @@ fn setup_scripts_are_agent_processes() {
     assert_eq!(owner["ok"], true, "the owner keeps admin commands: {owner}");
 }
 
-/// A socket `rerun_setup`, and a socket close that runs a worktree's
-/// teardown, wait for their scripts, and a script may call `codemux` back.
-/// The server must still answer that call while the command waits, so the
-/// script gets its agent refusal and the command returns.
 #[test]
 fn socket_setup_and_teardown_scripts_can_call_codemux_back() {
     let serve = Serve::start(&[]);
@@ -452,9 +412,6 @@ fn socket_setup_and_teardown_scripts_can_call_codemux_back() {
     assert_eq!(created["ok"], true, "{created}");
     let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
 
-    // Written after creation, so only the commands below run these scripts.
-    // The refusal exits non-zero; the script still succeeds, so the command
-    // completes and the reply file is what this test checks.
     let reply_file = |phase: &str| root.join(format!("{phase}.json"));
     let script = |phase: &str| {
         format!("'{CODEMUX}' json agent_connector_status '{{}}' > '{}' || true", reply_file(phase).display())
@@ -493,7 +450,6 @@ fn mcp_supervised_client_sees_no_admin_tools_and_is_refused_them() {
     let refused = supervised.call("automation_create", json!({"name": "n", "prompt": "p", "schedule": "0 * * * *"}));
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(refused["content"][0]["text"].as_str().unwrap().starts_with("access_denied: "), "{refused}");
-    // Registry tools reach the app through the socket as this client.
     let listed = supervised.call("thread_list", json!({"workspace_id": "none"}));
     assert_eq!(listed["isError"], true, "{listed}");
     assert_eq!(listed["structuredContent"]["error"]["code"], "workspace_not_found", "{listed}");
@@ -513,10 +469,6 @@ fn mcp_supervised_client_sees_no_admin_tools_and_is_refused_them() {
     }
     let refused = read_only.call("notify", json!({"message": "x"}));
     assert!(refused["content"][0]["text"].as_str().unwrap().starts_with("access_denied: "), "{refused}");
-    // Outside stdio relays registry tools without a local access check, so
-    // the app's gate on the access this client carries is what refuses a
-    // write. It runs before the target checks: a client the app took for full
-    // access would get `workspace_not_found` here, as the supervised one does.
     let send = json!({"workspace_id": "none", "thread_id": "t", "client_request_id": "k", "message": "x"});
     let denied = read_only.call("thread_send", send.clone());
     assert_eq!(denied["isError"], true, "{denied}");
@@ -541,7 +493,6 @@ fn mcp_git_tools_take_file_names_as_paths() {
     std::fs::write(repo.join("tracked"), "one\n").unwrap();
     git(&repo, &["add", "tracked"]);
     git(&repo, &["commit", "-m", "first"]);
-    // A change, so a diff written anywhere would not be empty.
     std::fs::write(repo.join("tracked"), "two\n").unwrap();
     let created = serve.json("create_workspace", &json!({ "path": repo }).to_string(), &[]);
     assert_eq!(created["ok"], true, "{created}");
@@ -561,7 +512,6 @@ fn mcp_git_tools_take_file_names_as_paths() {
     let diff = read_only.call_in(&id, "git_diff", json!({ "file": "tracked" }));
     assert!(diff["content"][0]["text"].as_str().unwrap().contains("+two"), "{diff}");
 
-    // `--all` as an option would stage the untracked file too.
     std::fs::write(repo.join("untracked"), "new\n").unwrap();
     let mut supervised = Mcp::start(&serve, &["--client", "integration-bot", "--access", "supervised"]);
     let staged = supervised.call_in(&id, "git_stage", json!({ "file": "--all" }));
@@ -570,7 +520,6 @@ fn mcp_git_tools_take_file_names_as_paths() {
     let staged = supervised.call_in(&id, "git_stage", json!({ "file": "tracked" }));
     assert_ne!(staged["isError"], true, "{staged}");
     assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "tracked");
-    // `-m` takes the next argument whatever it looks like.
     let committed = supervised.call_in(&id, "git_commit", json!({ "message": "--amend" }));
     assert_ne!(committed["isError"], true, "{committed}");
     assert_eq!(git(&repo, &["log", "--format=%s"]), "--amend\nfirst", "a new commit, not an amended one");
@@ -597,17 +546,12 @@ fn mcp_git_tools_use_launch_directory_only_without_a_workspace() {
     assert!(unscoped["content"][0]["text"].as_str().unwrap().contains("+edited in launch directory"), "{unscoped}");
 }
 
-/// Whether `id` is an open workspace.
 fn is_open(serve: &Serve, id: &str) -> bool {
     let state = serve.json("get_app_state", "{}", &[]);
     let workspaces = state["data"]["workspaces"].as_array().unwrap_or_else(|| panic!("no workspaces: {state}"));
     workspaces.iter().any(|ws| ws["workspace_id"] == id || ws["workspace_id"]["0"] == id)
 }
 
-/// Archiving or closing a worktree workspace runs its teardown scripts, also
-/// when the worktree stays, and they run any command as the person. So a
-/// supervised client is refused both on the stdio and the socket route
-/// before any teardown starts.
 #[test]
 fn supervised_clients_cannot_run_teardown_through_archive_or_close() {
     let serve = Serve::start(&[]);
@@ -630,7 +574,6 @@ fn supervised_clients_cannot_run_teardown_through_archive_or_close() {
     assert!(archived["content"][0]["text"].as_str().unwrap().starts_with("access_denied: "), "{archived}");
     let closed = supervised.call("workspace_close", json!({ "workspace_id": id }));
     assert_eq!(closed["structuredContent"]["error"]["code"], "access_denied", "{closed}");
-    // The socket commands behind the legacy tools, from a supervised CLI.
     let as_bot = [("CODEMUX_CLIENT", "integration-bot"), ("CODEMUX_ACCESS", "supervised")];
     for command in ["archive_workspace", "close_workspace"] {
         let refused = serve.json(command, &json!({ "workspace_id": id }).to_string(), &as_bot);
@@ -643,16 +586,11 @@ fn supervised_clients_cannot_run_teardown_through_archive_or_close() {
         assert!(!names.iter().any(|name| name == hidden), "supervised lists {hidden}: {names:?}");
     }
 
-    // The owner's archive runs it, so the refusals above are what kept it from running.
     let archived = serve.json_within("archive_workspace", &json!({ "workspace_id": id }).to_string(), Duration::from_secs(60));
     assert_eq!(archived["ok"], true, "{archived}");
     assert!(ran.exists(), "the owner's archive ran the teardown");
 }
 
-/// A control socket like a Codemux build from before `client.access`
-/// (protocol 1), bound where `path`'s app was: it answers every line the way
-/// that build would (no `tool_call`, the legacy commands succeed) and records
-/// each command.
 fn old_app_at(path: &Path) -> Arc<Mutex<Vec<String>>> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path).unwrap();
@@ -678,10 +616,6 @@ fn old_app_at(path: &Path) -> Arc<Mutex<Vec<String>>> {
     seen
 }
 
-/// `codemux mcp --access read-only` outlives the app it first reached, and an
-/// older build comes up on the same socket. That build ignores `client`, so
-/// the client must refuse before the call reaches it, including a registry
-/// twin it would answer from its legacy arm on an app without `tool_call`.
 #[test]
 fn narrowed_mcp_refuses_an_old_app_that_replaced_a_new_one() {
     let mut serve = Serve::start(&[]);
@@ -701,7 +635,6 @@ fn narrowed_mcp_refuses_an_old_app_that_replaced_a_new_one() {
     assert_eq!(*seen.lock().unwrap(), ["status"], "only the version probe reached the older app");
 }
 
-/// `get_app_state`'s focused workspace id.
 fn active_workspace(serve: &Serve) -> String {
     let state = serve.json("get_app_state", "{}", &[]);
     let active = &state["data"]["active_workspace_id"];
@@ -736,7 +669,6 @@ fn socket_legacy_create_arms_keep_shapes_and_focus() {
     assert_eq!(missing["error"], "Missing required parameter: workspace_id", "{missing}");
 }
 
-/// `git` in `dir` with a fixed identity; its trimmed stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(dir)
@@ -756,8 +688,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
 #[test]
 fn socket_worktree_default_base_is_repo_default_branch() {
     let serve = Serve::start(&[]);
-    // A repository whose only branch is `trunk`: the old default base `main`
-    // does not exist there.
     let repo = serve.root.path().join("trunk-repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-b", "trunk"]);
@@ -785,13 +715,8 @@ fn socket_worktree_default_base_is_repo_default_branch() {
     assert_eq!(missing["error"], "Missing required parameter: repo_path", "{missing}");
 }
 
-// ── The owner lock ───────────────────────────────────────────────────────
-
 const PASSPHRASE: &str = "correct horse battery";
 
-/// Turn the owner lock on in `root` before `serve` starts, as `codemux owner
-/// passphrase set` would offline. A cheap argon2 cost keeps the debug build
-/// fast; the server checks a verifier with its own stored parameters.
 fn write_owner_lock(root: &Path, passphrase: &str) {
     use argon2::password_hash::{PasswordHasher, SaltString};
     use std::os::unix::fs::DirBuilderExt;
@@ -824,9 +749,6 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// The default: no passphrase is set, and a `codemux` you run from another
-/// shell (an SSH session to a headless server, say) can pair a device and
-/// run the connector without being asked for one, as before the lock existed.
 #[test]
 fn without_the_lock_a_separate_cli_pairs_and_administers_the_connector() {
     let serve = Serve::start(&[]);
@@ -852,9 +774,6 @@ fn without_the_lock_a_separate_cli_pairs_and_administers_the_connector() {
     assert!(listed["data"]["clients"].as_array().unwrap().is_empty(), "the grant was revoked: {listed}");
 }
 
-/// With the lock on, a separate process can read, but every change needs
-/// the passphrase on that request: the CLI without a terminal is refused,
-/// a wrong passphrase is refused, and the right one admits one request.
 #[test]
 fn with_the_lock_on_a_separate_cli_needs_the_passphrase_for_each_change() {
     let serve = Serve::start_locked(PASSPHRASE);
@@ -862,7 +781,6 @@ fn with_the_lock_on_a_separate_cli_needs_the_passphrase_for_each_change() {
     let status = serve.cli(&["owner", "passphrase", "status"], &[]);
     assert!(text(&status).contains("The owner lock is on"), "{}", text(&status));
 
-    // No terminal: refused with a message that says how to run it.
     let refused = serve.cli(&["remote", "pair"], &[]);
     let refused_text = text(&refused);
     assert!(!refused.status.success());
@@ -878,11 +796,9 @@ fn with_the_lock_on_a_separate_cli_needs_the_passphrase_for_each_change() {
         assert_eq!(error_code(&reply), "owner_proof_required", "{command}: {reply}");
     }
 
-    // A wrong passphrase is refused and changes nothing.
     let wrong = serve.raw("web_remote_pair", json!({}), Some("wrong horse battery"), None);
     assert_eq!(error_code(&wrong), "owner_proof_rejected", "{wrong}");
 
-    // The right one: a fresh pairing link, and connector enable, issue and revoke.
     let paired = serve.raw("web_remote_pair", json!({"name": "phone"}), Some(PASSPHRASE), None);
     assert_eq!(paired["ok"], true, "{paired}");
     let token = paired["data"]["token"].as_str().expect("a pairing token");
@@ -899,13 +815,10 @@ fn with_the_lock_on_a_separate_cli_needs_the_passphrase_for_each_change() {
     let listed = serve.raw("agent_connector_status", json!({}), Some(PASSPHRASE), None);
     assert!(listed["data"]["clients"].as_array().unwrap().is_empty(), "{listed}");
 
-    // A proof covers its own request only.
     let after = serve.raw("agent_connector_status", json!({}), None, None);
     assert_eq!(error_code(&after), "owner_proof_required", "{after}");
 }
 
-/// Repeated wrong passphrases make the server wait before it checks another
-/// one, even the right one.
 #[test]
 fn wrong_passphrases_are_throttled() {
     let serve = Serve::start_locked(PASSPHRASE);
@@ -921,8 +834,6 @@ fn wrong_passphrases_are_throttled() {
     assert_eq!(allowed["ok"], true, "the wait passed: {allowed}");
 }
 
-/// An agent process never gets Admin, and so can never set, change or clear
-/// the owner lock, with the lock off or on and whatever it sends.
 #[test]
 fn agent_processes_cannot_manage_the_owner_lock() {
     let marker = [(AGENT_PROCESS, "1")];
@@ -940,7 +851,6 @@ fn agent_processes_cannot_manage_the_owner_lock() {
     for command in ["owner_lock_clear", "web_remote_pair"] {
         let marked = locked.json(command, "{}", &marker);
         assert_eq!(error_code(&marked), "admin_refused", "{command}: {marked}");
-        // Even with the passphrase, a self-declared agent is not the owner.
         let proven = locked.raw(command, json!({}), Some(PASSPHRASE), Some("1"));
         assert_eq!(error_code(&proven), "admin_refused", "{command}: {proven}");
     }
@@ -950,9 +860,6 @@ fn agent_processes_cannot_manage_the_owner_lock() {
     assert_eq!(still_on["data"]["enabled"], true, "{still_on}");
 }
 
-/// `codemux <args>` in a real terminal with the isolated env plus `env`.
-/// Each prompt ending in "passphrase: " gets the next of `answers`, typed
-/// once the terminal stopped echoing. Returns success and everything shown.
 fn in_terminal(serve: &Serve, args: &[&str], env: &[(&str, &str)], answers: &[&str]) -> (bool, String) {
     use portable_pty::{CommandBuilder, PtySize};
     let pty = portable_pty::native_pty_system()
@@ -983,8 +890,6 @@ fn in_terminal(serve: &Serve, args: &[&str], env: &[(&str, &str)], answers: &[&s
     drop(pty.slave);
     let mut reader = pty.master.try_clone_reader().unwrap();
     let mut writer = pty.master.take_writer().unwrap();
-    // A prompt is printed before echo is turned off; answer only once the
-    // terminal stopped echoing, as a person typing would.
     let master_fd = pty.master.as_raw_fd().expect("a pty master fd");
     let echoing = || {
         // SAFETY: `termios` is plain data and the fd stays open while `pty` lives.
@@ -1027,8 +932,6 @@ fn in_terminal(serve: &Serve, args: &[&str], env: &[(&str, &str)], answers: &[&s
     (success, output)
 }
 
-/// At a real terminal the CLI asks for the passphrase without echo, once,
-/// and the command then runs as the owner. A wrong answer is refused.
 #[test]
 fn the_cli_asks_for_the_passphrase_at_a_terminal() {
     let serve = Serve::start_locked(PASSPHRASE);
@@ -1041,9 +944,6 @@ fn the_cli_asks_for_the_passphrase_at_a_terminal() {
     assert!(!ok && output.contains("owner passphrase is incorrect"), "{output}");
 }
 
-/// The owner commands ask the server first whether this process may manage
-/// the lock, so an agent process at a terminal is refused without ever being
-/// shown a passphrase prompt, with the lock off or on.
 #[test]
 fn owner_commands_refuse_an_agent_before_any_prompt() {
     let marker = [(AGENT_PROCESS, "1")];
@@ -1058,7 +958,6 @@ fn owner_commands_refuse_an_agent_before_any_prompt() {
             assert!(output.contains("admin_refused"), "{command}: {output}");
         }
     }
-    // The owner is still asked, at the same terminal.
     let serve = Serve::start_locked(PASSPHRASE);
     let answers = ["wrong horse battery", "a brand new passphrase", "a brand new passphrase"];
     let (ok, output) = in_terminal(&serve, &["owner", "passphrase", "change"], &[], &answers);
@@ -1067,8 +966,6 @@ fn owner_commands_refuse_an_agent_before_any_prompt() {
     assert_eq!(serve.json("owner_lock_status", "{}", &[])["data"]["enabled"], true);
 }
 
-/// A Codemux API that answers one email sign-in, as `codemux connect`
-/// verifies it.
 fn one_sign_in_api() -> (String, std::thread::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let api_url = format!("http://{}", listener.local_addr().unwrap());
@@ -1089,7 +986,6 @@ fn one_sign_in_api() -> (String, std::thread::JoinHandle<()>) {
     (api_url, api)
 }
 
-/// `codemux connect` against this running instance, signing in as it goes.
 fn live_connect(serve: &Serve, env: &[(&str, &str)]) -> std::process::Output {
     let (api_url, api) = one_sign_in_api();
     let mut env = env.to_vec();
@@ -1099,10 +995,6 @@ fn live_connect(serve: &Serve, env: &[(&str, &str)]) -> std::process::Output {
     output
 }
 
-/// A `connect` that the instance refuses (the owner lock without the
-/// passphrase, or an agent process) is turned away before it asks for or
-/// checks any credentials, and changes neither the saved account nor the
-/// remote settings; the owner's `connect` saves both.
 #[test]
 fn a_refused_live_connect_changes_neither_the_account_nor_remote_access() {
     let marker = [(AGENT_PROCESS, "1")];
@@ -1111,7 +1003,6 @@ fn a_refused_live_connect_changes_neither_the_account_nor_remote_access() {
         (Serve::start(&[]), &marker[..], "admin_refused"),
     ] {
         let before = serve.json("web_remote_status", "{}", &[]);
-        // An API nothing should reach: the refusal comes before sign-in.
         let mut env = env.to_vec();
         env.extend([("CODEMUX_API_URL", "http://127.0.0.1:1"), ("CODEMUX_PASSWORD", "live-password")]);
         let refused = serve.cli(&["connect", "--email", "live@example.com"], &env);
@@ -1136,8 +1027,6 @@ fn a_refused_live_connect_changes_neither_the_account_nor_remote_access() {
     assert_eq!(status["data"]["relay_mode_enabled"], true, "{status}");
 }
 
-/// Two `owner_lock_set` requests sent together with no lock: exactly one
-/// wins, and the other is told the lock changed.
 #[test]
 fn concurrent_first_passphrases_let_exactly_one_win() {
     let serve = Serve::start(&[]);
@@ -1155,14 +1044,11 @@ fn concurrent_first_passphrases_let_exactly_one_win() {
     assert_eq!(replies.iter().filter(|reply| reply["ok"] == true).count(), 1, "{replies:?}");
     for reply in replies.iter().filter(|reply| reply["ok"] != true) {
         let error = reply["error"].as_str().unwrap();
-        // Authorized before the winner committed: the lock changed. After:
-        // the passphrase is now required.
         assert!(error.contains("owner lock changed") || error.starts_with("owner_proof_required"), "{reply}");
     }
     assert_eq!(serve.json("owner_lock_status", "{}", &[])["data"]["enabled"], true);
 }
 
-/// The remote-access settings row as saved.
 fn saved_remote_config(root: &Path) -> Value {
     let db_path = root.join("config").join(codemux_lib::APP_DIR_NAME).join("codemux.db");
     let db = rusqlite::Connection::open(db_path).unwrap();
@@ -1181,8 +1067,6 @@ fn saved_remote_config(root: &Path) -> Value {
 fn only_the_named_run_shuts_itself_down_for_the_owner() {
     let mut serve = Serve::start(&[("INVOCATION_ID", "run-a")]);
     let marker = [(AGENT_PROCESS, "1")];
-    // Another run, an agent, and (below) the owner lock without the
-    // passphrase are refused, and the server keeps serving.
     let other = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-b"}), None, None);
     assert!(other["error"].as_str().unwrap().contains("not that run"), "{other}");
     let agent = serve.json("web_remote_managed_shutdown", &json!({"invocation_id": "run-a"}).to_string(), &marker);
@@ -1212,9 +1096,6 @@ fn only_the_named_run_shuts_itself_down_for_the_owner() {
     assert_eq!(error_code(&unproven), "owner_proof_required", "{unproven}");
 }
 
-/// After an accepted `connect off`, a teardown that does not finish cleanly
-/// (here, a setup script still running past the drain) is logged, but the
-/// server still exits 0, so `Restart=on-failure` does not start it again.
 #[test]
 fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
     let mut serve = Serve::start(&[("INVOCATION_ID", "run-a")]);
@@ -1225,18 +1106,13 @@ fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
     let created = serve.json("create_worktree_workspace", &json!({ "repo_path": repo, "branch": "feat", "layout": "empty" }).to_string(), &[]);
     assert_eq!(created["ok"], true, "{created}");
     let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
-    // Says when it runs (the request then holds its shutdown lease), and
-    // stays blocked past the server's 20 s drain until the server has exited.
     let (started, release) = (serve.root.path().join("setup-started"), serve.root.path().join("setup-release"));
-    // Its own deadline (2 min) bounds it even if this test never releases it.
     let script = format!(
         "touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done",
         started.display(),
         release.display()
     );
     serve.save_project_scripts(&repo, json!({ "setup": [script] }));
-    /// Releases the setup script and stops the CLI this test started, by its
-    /// own handle, on any exit from the test, a failed assertion included.
     struct Setup {
         cli: Child,
         release: std::path::PathBuf,

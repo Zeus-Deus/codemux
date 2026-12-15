@@ -29,7 +29,6 @@ const baseline: AgentConnectorStatus = {
   enabled: false, publicOrigin: null, listenerRunning: false, port: 4378, bindError: null, localUrl: null, mcpUrl: null,
   localExecutable: "/usr/bin/codemux", localCommand: "/usr/bin/codemux mcp", pending: [], clients: [],
 };
-/** Network connections on and the connector's listener bound. */
 const LISTENING = { enabled: true, listenerRunning: true, localUrl: "http://127.0.0.1:4378/mcp", mcpUrl: "http://127.0.0.1:4378/mcp" } as const;
 const CODEX_COMMAND = "codex mcp add codemux -- /usr/bin/codemux mcp --client codex";
 function snapshot(overrides: Partial<AgentConnectorStatus> = {}) {
@@ -48,7 +47,6 @@ beforeEach(() => {
   api.changed = null;
   api.status.mockReset().mockResolvedValue(snapshot());
   for (const fn of [api.approve, api.deny, api.revoke, api.issue, api.revokeAll]) fn.mockReset().mockResolvedValue(undefined);
-  // Like the native command, a config write answers with a status.
   api.config.mockReset().mockResolvedValue(snapshot());
   api.openUrl.mockReset().mockResolvedValue(undefined);
   api.listen.mockReset().mockImplementation(async (cb: () => void) => { api.changed = cb; return vi.fn(); });
@@ -91,7 +89,7 @@ it.each(["focus", "visibility", "overdue click"] as const)("revalidates after %s
   await act(async () => {});
   const read = deferred<AgentConnectorStatus>();
   api.status.mockReturnValueOnce(read.promise);
-  vi.setSystemTime(new Date("2026-10-08T12:05:00Z")); // browser timers were suspended
+  vi.setSystemTime(new Date("2026-10-08T12:05:00Z"));
   act(() => {
     if (trigger === "focus") fireEvent.focus(window);
     else if (trigger === "visibility") fireEvent(document, new Event("visibilitychange"));
@@ -171,7 +169,6 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: button }));
   await waitFor(() => expect(api.copy).toHaveBeenCalledWith(command));
   await waitFor(() => expect(api.toastSuccess).toHaveBeenCalled());
-  // Confirmation lives inside the button; no status row grows the layout.
   expect(screen.queryByText("Copied")).not.toBeInTheDocument();
 });
 
@@ -199,7 +196,6 @@ it("reports a listener failure and changes the port by read-back", async () => {
   expect(api.config).toHaveBeenCalledWith({ enabled: true, publicOrigin: null, port: 5000 });
   expect(screen.getByRole("button", { name: "Use port" })).toBeDisabled();
   api.status.mockResolvedValue(snapshot({ ...LISTENING, port: 5000, localUrl: "http://127.0.0.1:5000/mcp", mcpUrl: "http://127.0.0.1:5000/mcp" }));
-  // The write's own reply is not trusted: it claims a different port.
   await act(async () => write.resolve(snapshot({ ...LISTENING, port: 6000 })));
   expect(await screen.findByText("Listening on this computer, port 5000")).toBeInTheDocument();
   expect(screen.getByText("http://127.0.0.1:5000/mcp")).toBeInTheDocument();
@@ -219,7 +215,6 @@ it.each(["80", "70000", "abc", "4378.5"])("rejects port %s with an alert and no 
 it("retries a failed bind with the current settings", async () => {
   api.status.mockResolvedValue(snapshot({ enabled: true, publicOrigin: "https://box.example.test", bindError: "bind 127.0.0.1:4378: Address already in use" }));
   render(<OutsideAssistantsSection />);
-  // The saved origin is the issuer, so a new port signs nobody out; only the proxy needs it.
   expect(await screen.findByText(/After a port change, point your HTTPS proxy at the new port/)).toBeInTheDocument();
   expect(screen.queryByText(/signs out every assistant/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -577,7 +572,6 @@ const tokenClient = { id: "mock-token-1", grantId: "mock-grant-1", kind: "token"
 const issuedToken = { token: "mock-token-not-a-credential-7", clientId: "mock-token-1", grantId: "mock-grant-1", label: "hermes-bot", access: "supervised" as const,
   expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(), mcpUrl: "http://127.0.0.1:4378/mcp", localUrl: "http://127.0.0.1:4378/mcp", replaced: false };
 
-/** Issue answers with `token` and, like the backend, makes later reads list its client. */
 function issueListing(token: typeof issuedToken, state: Partial<AgentConnectorStatus> = LISTENING) {
   api.issue.mockImplementation(async () => {
     api.status.mockResolvedValue(snapshot({ ...state, clients: [{ ...tokenClient, id: token.clientId, grantId: token.grantId, clientName: token.label, label: token.label }] }));
@@ -693,7 +687,6 @@ it("drops a token reveal once its label is reissued elsewhere, though the client
   fireEvent.change(await screen.findByRole("textbox", { name: "Token label" }), { target: { value: "hermes-bot" } });
   fireEvent.click(screen.getByRole("button", { name: "Create token" }));
   expect(await screen.findByText(issuedToken.token)).toBeInTheDocument();
-  // `codemux connector issue --label hermes-bot` rotates it: the same client id, a new grant.
   const rotated = { ...tokenClient, id: issuedToken.clientId, grantId: "mock-grant-2", clientName: "hermes-bot", label: "hermes-bot" };
   api.status.mockResolvedValue(snapshot({ ...LISTENING, clients: [rotated] }));
   await act(async () => api.changed?.());

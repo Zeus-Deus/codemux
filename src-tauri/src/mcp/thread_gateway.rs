@@ -1,4 +1,3 @@
-//! Session-owned authority for transports that cannot carry an in-process caller.
 use super::registry::HostCaller;
 use crate::{
     agent_provider::{ProviderError, ProviderKind, TurnDispatchCheckpoint},
@@ -14,7 +13,6 @@ pub(crate) struct GatewaySession {
     workspace: Option<String>,
     session: Mutex<String>,
     mode: Mutex<Option<String>>,
-    /// The agent has reached the gateway with this session's credential.
     contacted: std::sync::atomic::AtomicBool,
     pub(crate) authority: Arc<NativeAuthority>,
 }
@@ -55,8 +53,6 @@ impl GatewaySession {
     pub(crate) fn contacted(&self) -> bool {
         self.contacted.load(std::sync::atomic::Ordering::Relaxed)
     }
-    /// A changed mode is a policy transition: callbacks admitted under the
-    /// old reach end, later ones run under the new one. Stop is separate.
     pub(crate) fn set_mode(&self, mode: Option<String>) {
         let changed = *self.mode.lock().unwrap() != mode;
         let _transition = changed.then(|| self.authority.policy_transition());
@@ -133,7 +129,6 @@ mod policy_transition_tests {
         let old = session.authority.capture();
         let job = tokio::spawn(std::future::pending::<()>());
         session.authority.track(&old, job.abort_handle());
-        // A replayed notification of the current mode changes nothing.
         session.set_mode(Some("agent".into()));
         old.wait_ready().await.unwrap();
         session.set_mode(Some("ask".into()));

@@ -23,15 +23,10 @@ import {
 
 interface Props {
   lines: DiffLine[];
-  /** Line review. Absent on the Changes pane, which only reads. */
   selection?: DiffSelection;
-  /** Natural height inside someone else's scroll container. In flow
-   *  mode the two columns scroll together with the page, which is what
-   *  a per-file section wants — there is nothing left to synchronise. */
   flow?: boolean;
 }
 
-/** One handle for both views — it was declared twice, identically. */
 export type { DiffViewHandle };
 
 function SplitSideLine({
@@ -43,8 +38,6 @@ function SplitSideLine({
   line: DiffLine | null;
   side: "left" | "right";
   selection?: DiffSelection;
-  /** Review's taller leading. Applied to every row shape here — the
-   *  placeholder included — or the two columns stop lining up. */
   flow?: boolean;
 }) {
   const rowHeight = flow ? "min-h-5.5" : "min-h-5";
@@ -74,8 +67,6 @@ function SplitSideLine({
   }
 
   const lineNum = side === "left" ? line.oldLine : line.newLine;
-  // The column is the side. A context line appears in both columns and
-  // is addressable from either — the one you clicked is the one you meant.
   const anchorSide: DiffRowSide = side === "left" ? "LEFT" : "RIGHT";
   const style = diffRowStyle(line);
   const selectable = !!selection && lineNum != null;
@@ -91,6 +82,7 @@ function SplitSideLine({
         selected ? SELECTED_ROW_CLASS : style.bgClass,
       )}
     >
+      {/* External: Keep clicks on the gutter so dragging over code still selects text. */}
       <span
         data-diff-line={selectable ? `${anchorSide}:${lineNum}` : undefined}
         className={cn(
@@ -124,8 +116,6 @@ function SplitSideLine({
   );
 }
 
-/** What a column wants to draw beneath one row — a composer, a pending
- *  note. Hunk headers are not addressable, so they never have one. */
 function underFor(
   selection: DiffSelection | undefined,
   line: DiffLine | null,
@@ -135,28 +125,6 @@ function underFor(
   return selection?.renderUnder?.(line, side) ?? null;
 }
 
-/**
- * The under-row for one column, and the space it costs the other one.
- *
- * The two columns are separate scroll boxes, so anything rendered below
- * a row pushes only *that* column's remaining rows down — and from there
- * the sides no longer face each other, which is the one thing a split
- * view is for. A composer opened on a RIGHT line used to shift every
- * line below it out of alignment with its LEFT counterpart.
- *
- * Each side therefore reports the height it took, and both sides hold at
- * least the taller of the two. One side with content and one without
- * gives an empty box of exactly the same height; both sides with content
- * (a context line noted from LEFT *and* RIGHT) levels them to the taller.
- * Measured rather than assumed because the content is a live component
- * whose height changes as you type.
- *
- * The measured element is *inside* the box holding the matched height,
- * never the box itself. Measuring the outer one would fold the other
- * column's height into this column's report, and the pair would ratchet:
- * two sides each holding a height derived from the other, and deleting a
- * paragraph would never bring either back down.
- */
 function UnderRow({
   id,
   content,
@@ -166,7 +134,6 @@ function UnderRow({
 }: {
   id: string;
   content: ReactNode;
-  /** What the opposite column reported for this row. */
   matchHeight: number;
   onMeasure: (id: string, height: number) => void;
   onRelease: (id: string) => void;
@@ -176,23 +143,17 @@ function UnderRow({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) {
-      // A spacer costs the other column nothing.
       onMeasure(id, 0);
       return;
     }
     const report = () => onMeasure(id, el.offsetHeight);
     report();
-    // Absent in jsdom, where every height is zero and there is nothing
-    // to keep level anyway.
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(report);
     observer.observe(el);
     return () => observer.disconnect();
   }, [content, id, onMeasure]);
 
-  // The row is gone; so is the space it was asking the other column for.
-  // Separate from the measuring effect above so it fires on unmount only,
-  // rather than on every change of what is being measured.
   useLayoutEffect(() => () => onRelease(id), [id, onRelease]);
 
   if (!content) {
@@ -213,8 +174,6 @@ export const DiffSplitView = forwardRef<DiffViewHandle, Props>(
 
     const pairs = buildSplitPairs(lines);
 
-    // Resolved once per pair rather than inside each column, so a column
-    // that is drawing nothing still knows the other one is.
     const unders = pairs.map((pair) => ({
       left: underFor(selection, pair.left, "LEFT"),
       right: underFor(selection, pair.right, "RIGHT"),
@@ -269,6 +228,7 @@ export const DiffSplitView = forwardRef<DiffViewHandle, Props>(
         });
       };
 
+    // External: Position each scroller so hunk offsetTop uses the same origin as scrollTop.
     const columnClass = flow ? "" : "relative overflow-auto";
 
     return (
@@ -278,10 +238,6 @@ export const DiffSplitView = forwardRef<DiffViewHandle, Props>(
           flow ? "" : "flex-1 min-h-0 overflow-hidden",
         )}
       >
-        {/* Left — deletions / old. `relative` is load-bearing outside flow
-            mode: it makes this the offsetParent, so each hunk's offsetTop is
-            a scroll position rather than a page coordinate measured from the
-            app shell. */}
         <div
           ref={leftRef}
           className={columnClass}
@@ -310,10 +266,8 @@ export const DiffSplitView = forwardRef<DiffViewHandle, Props>(
           </div>
         </div>
 
-        {/* Divider */}
         <Separator orientation="vertical" className="bg-line" />
 
-        {/* Right — additions / new */}
         <div
           ref={rightRef}
           className={columnClass}

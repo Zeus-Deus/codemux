@@ -75,19 +75,8 @@ import {
 } from "./review-ui";
 import { Spinner } from "@/components/ui/spinner";
 
-/** Enough to describe any branch a person would open a pull request from;
- *  past this the description would be unreadable anyway. */
 const MAX_COMMITS = 50;
 
-/**
- * The repository's own pull-request template, if it has one.
- *
- * GitHub keeps it at a known filename in one of a few known places, so
- * those are tried in order. GitLab keeps any number of them in a
- * directory under names the project chose, so that one is listed rather
- * than guessed — asking for `Default.md` and giving up would miss most
- * real repositories.
- */
 async function loadRepoTemplate(
   root: string,
   providerKind: string,
@@ -116,13 +105,11 @@ const FIELD =
   "outline-none transition-colors duration-150 placeholder:text-subtle-foreground " +
   "focus-visible:ring-2 focus-visible:ring-ring/60";
 
-/** A chip on the card background — the description's helpers. */
 const CHIP =
   "inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm border-0 bg-transparent px-2 " +
   `${tzMeta} font-medium text-foreground transition-colors duration-100 hover:bg-sel ` +
   "disabled:text-subtle-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
-/** A chip that is an invitation rather than an action. */
 const DASHED_CHIP =
   "inline-flex h-6.5 shrink-0 items-center gap-1 rounded-sm border-0 " +
   `px-2 ${tzBody} text-muted-foreground transition-colors duration-100 ` +
@@ -131,16 +118,12 @@ const DASHED_CHIP =
 
 export interface CreatePrFormProps {
   cwd: string;
-  /** Where the repository's template lives — the worktree root is a
-   *  checkout of the same repository, so either resolves it. */
   projectRoot: string;
   branchName: string | null;
-  /** The branch the pull request targets unless the user picks another. */
   defaultBranch: string | null;
   provider: ProviderPresentation;
   onCreated: (pr: PullRequestInfo) => void;
   onCancel: () => void;
-  /** Switch the pane deck to Changes — the warning row's next step. */
   onOpenChanges: () => void;
 }
 
@@ -161,10 +144,6 @@ export function CreatePrForm({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [titleSource, setTitleSource] = useState<DraftSource>("none");
-  // Rule 04, in its smallest form: once the user has typed, nothing
-  // re-drafts over them — not a base-branch change, not a re-poll — and
-  // the "drafted from your commits" note comes off, because it is no
-  // longer true.
   const [titleEdited, setTitleEdited] = useState(false);
   const [bodyEdited, setBodyEdited] = useState(false);
 
@@ -177,9 +156,7 @@ export function CreatePrForm({
   const [busy, setBusy] = useState<null | "create" | "draft">(null);
   const [error, setError] = useState<string | null>(null);
 
-  /** The agent is writing; the fields are read-only until it answers. */
   const [writing, setWriting] = useState(false);
-  /** The words in both fields are the agent's, untouched since. */
   const [agentDrafted, setAgentDrafted] = useState(false);
   const [showCommits, setShowCommits] = useState(false);
   const mounted = useRef(true);
@@ -192,8 +169,6 @@ export function CreatePrForm({
 
   const reviewerInputRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
-
-  // ── What the branch already knows ──
 
   useEffect(() => {
     let cancelled = false;
@@ -214,9 +189,6 @@ export function CreatePrForm({
     };
   }, [cwd, projectRoot, provider.kind]);
 
-  // The commit set is bounded by the base branch, so changing the base
-  // re-reads it — a pull request against `develop` is a different set of
-  // commits than one against `main`, and so is a different description.
   useEffect(() => {
     let cancelled = false;
     gitCommitsAhead(cwd, baseBranch, MAX_COMMITS)
@@ -240,8 +212,6 @@ export function CreatePrForm({
     if (!bodyEdited) setBody(drafted.body.value);
   }, [drafted, titleEdited, bodyEdited]);
 
-  // ── Creating ──
-
   const create = useCallback(
     async (draft: boolean) => {
       if (!title.trim() || busy) return;
@@ -261,9 +231,6 @@ export function CreatePrForm({
           draft,
         );
 
-        // Reviewers are a second request the host only accepts once the
-        // pull request exists. A failure here does not undo a pull
-        // request that was created — it says which handle didn't take.
         const failed: string[] = [];
         for (const reviewer of reviewers) {
           await requestPrReview(cwd, pr.number, reviewer).catch(() =>
@@ -286,15 +253,10 @@ export function CreatePrForm({
     [title, body, baseBranch, busy, cwd, hasUpstream, reviewers, provider, onCreated],
   );
 
-  // ── Writing with the agent ──
-
   const writeWithAgent = useCallback(async () => {
     if (writing) return;
     setWriting(true);
     setError(null);
-    // The same CLI choice as commit messages, including the commit-message
-    // override: whoever set one did so because the default CLI does not
-    // work for them, and that holds here too.
     const { cli, model } = aiTextCliSelection(
       useAppStore.getState().appState?.config,
       utilitySelectionFromStores(),
@@ -304,8 +266,6 @@ export function CreatePrForm({
       if (!mounted.current) return;
       setTitle(draft.title);
       setBody(draft.body);
-      // Both count as edited: a later base-branch change must not
-      // re-draft from commits over what was asked for.
       setTitleEdited(true);
       setBodyEdited(true);
       setAgentDrafted(true);
@@ -331,7 +291,6 @@ export function CreatePrForm({
 
   return (
     <div className="flex flex-col" data-testid="create-pr-form">
-      {/* ── Header: what is being opened, and against what ── */}
       <div className="flex flex-col gap-1.5 pt-2 pr-2.5 pb-2 pl-4.5">
         <div className="flex items-center gap-1.5">
           <button
@@ -367,8 +326,6 @@ export function CreatePrForm({
         <div
           className={`flex min-w-0 items-center gap-1.5 font-mono ${tzMetaNum} text-muted-foreground`}
         >
-          {/* Branch names truncate from the left: the end is the part
-              that identifies them. */}
           <span
             dir="rtl"
             className="min-w-0 truncate text-left text-muted-foreground"
@@ -396,7 +353,6 @@ export function CreatePrForm({
             </SelectContent>
           </Select>
         </div>
-        {/* What is going in, before anyone describes it. */}
         {showCommits && commitCount > 0 && (
           <ol
             id="create-pr-commits"
@@ -417,7 +373,6 @@ export function CreatePrForm({
         )}
       </div>
 
-      {/* ── Body ── */}
       <div className="flex flex-col gap-4 pt-2 pr-2.5 pb-3 pl-4.5">
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-1.5">
@@ -445,12 +400,7 @@ export function CreatePrForm({
               setAgentDrafted(false);
               setTitle(event.target.value);
             }}
-            // Enter moves on to the description rather than submitting:
-            // submitting pushes the branch and publishes a PR, which is
-            // too much to hang on the key people press out of habit at
-            // the end of a line. The send chord does submit.
             onKeyDown={(event) => {
-              // Enter that confirms an IME composition is not ours.
               if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
               event.preventDefault();
               if (event.metaKey || event.ctrlKey) {
@@ -535,9 +485,6 @@ export function CreatePrForm({
           </div>
         </div>
 
-        {/* Reviewers are collected here and requested after the pull
-            request exists — the host has nothing to attach them to
-            until then. */}
         <div className="flex flex-wrap items-center gap-1.5">
           {reviewers.map((reviewer) => (
             <span
@@ -612,13 +559,10 @@ export function CreatePrForm({
         )}
       </div>
 
-      {/* ── Footer: the promise, and the two ways to keep it ── */}
       <div className="flex items-center gap-2 pt-1 pr-2.5 pb-3 pl-4.5">
         <span className={`flex-1 ${tzMetaNum} text-subtle-foreground`}>
           Pushes the branch first
         </span>
-        {/* Both buttons keep their box in flight (binding rule 1): the
-            label changes and a spinner appears inside the same slot. */}
         <button
           type="button"
           className={`${btnCard} min-w-[58px]`}

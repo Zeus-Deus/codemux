@@ -1,20 +1,3 @@
-//! Bidirectional adapter between Codemux's chat-runtime types and
-//! OpenCode's HTTP/SSE protocol.
-//!
-//! Two halves:
-//!
-//! 1. **Outbound** (Codemux → OpenCode). Helpers that turn a
-//!    [`SendTurnInput`] / [`StartSessionInput`] / [`ApprovalDecision`]
-//!    into the matching wire body.
-//! 2. **Inbound** (OpenCode → Codemux). [`opencode_event_to_runtime`]
-//!    consumes one decoded [`OpenCodeEvent`] plus the [`ThreadId`] +
-//!    [`TurnId`] pair the SSE listener resolved for that session and
-//!    returns a list of [`ProviderRuntimeEvent`]s to publish.
-//!
-//! The inbound translator is responsible for surfacing unknown events
-//! as [`ProviderRuntimeEvent::RuntimeWarning`] instead of silently
-//! dropping them — adapter drift must be observable.
-
 use crate::agent_provider::events::SubagentUsage;
 
 use std::collections::HashMap;
@@ -34,8 +17,6 @@ use super::protocol::{
     PromptAsyncRequest, TaskMetadata, ToolStateValue,
 };
 
-// ── Outbound translation (Codemux → OpenCode wire) ──────────────────
-
 /// Split a Codemux model id like `"openai/gpt-5"` into the OpenCode
 /// federated `{providerID, modelID}` pair.
 ///
@@ -53,12 +34,6 @@ pub fn split_model_id(model_id: &str) -> Option<ModelRef> {
     })
 }
 
-/// Build a `prompt_async` body for a user turn.
-///
-/// `text` is the composer text; `images` are appended as `file` parts
-/// using `data:` URIs since the SDK accepts any URL — embedding the
-/// bytes inline avoids round-tripping through OpenCode's file API for
-/// the chat path.
 pub fn build_prompt_async_request(
     text: String,
     model_id: Option<&str>,
@@ -85,9 +60,6 @@ pub fn build_prompt_async_request(
         message_id: None,
         model,
         agent: None,
-        // Normalize an empty/whitespace variant to `None` so a cleared
-        // reasoning picker doesn't send `variant: ""` (OpenCode would
-        // reject that as an unknown variant key).
         variant: variant
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -102,13 +74,6 @@ fn data_uri_for_image(media_type: &str, bytes: &[u8]) -> String {
     format!("data:{media_type};base64,{b64}")
 }
 
-/// Map a Codemux approval decision to the SDK's three-token reply.
-///
-/// `Allow` and `Cancel` collapse onto OpenCode's `once`/`reject`
-/// respectively — OpenCode does not model a per-call "deny with
-/// message" the way Claude does, so the message text from
-/// `ApprovalDecision::Deny` is dropped at the wire layer (it stays
-/// available in the runtime event log for the UI).
 pub fn approval_decision_to_permission_reply(decision: &ApprovalDecision) -> PermissionReply {
     match decision {
         ApprovalDecision::Allow { .. } => PermissionReply::Once,
@@ -120,10 +85,6 @@ pub fn approval_decision_to_permission_reply(decision: &ApprovalDecision) -> Per
     }
 }
 
-// ── Inbound translation (OpenCode SSE → Codemux events) ─────────────
-
-/// Side-effect-free routing context the SSE listener hands the
-/// translator for each event.
 #[derive(Debug, Clone)]
 pub struct EventContext {
     pub thread_id: ThreadId,
@@ -144,10 +105,7 @@ pub struct EventContext {
     /// back to the static [`pricing`] table, which covers models whose
     /// id names a known family and leaves the rest unpriced.
     pub model_cost: Option<crate::agent_provider::opencode::client::OpenCodeModelCost>,
-    /// Active turn id Codemux assigned when the user hit send.
     pub turn_id: TurnId,
-    /// OpenCode's session id for the active session — used to
-    /// surface as the `ProviderSessionId` on `SessionConfigured`.
     pub provider_session_id: ProviderSessionId,
     /// Whether a user turn is currently in flight for this session.
     /// Set true when `send_turn` posts a prompt, cleared when the
@@ -158,17 +116,6 @@ pub struct EventContext {
     pub turn_active: bool,
 }
 
-/// Translate one OpenCode SSE event to zero or more Codemux runtime
-/// events.
-///
-/// Returns an empty `Vec` when the event is irrelevant for the chat
-/// runtime (e.g. `session.created` for a session we did not initiate).
-/// The SSE listener is responsible for filtering events by the
-/// watched-session set before calling this, and for resolving
-/// `subagent_id`: `None` when the event belongs to the top-level
-/// (parent) session, `Some(child_session_id)` when it belongs to a
-/// subagent's child session. That id tags every child-scoped event so
-/// the frontend can route it into the subagent's own sub-transcript.
 pub fn opencode_event_to_runtime(
     event: OpenCodeEvent,
     ctx: &EventContext,
@@ -177,57 +124,22 @@ pub fn opencode_event_to_runtime(
     opencode_event_to_runtime_with(event, ctx, subagent_id, &mut OpenCodeUsageState::default())
 }
 
-/// Per-session token accounting for the OpenCode adapter.
-///
-/// OpenCode has no lifetime counter of its own, so the adapter keeps
-/// one. Assistant messages are updated *incrementally* — the same
-/// message id is re-broadcast with a growing `tokens` block — so
-/// accumulating each report wholesale would multiply the total. The
-/// per-message high-water map fixes that: only the growth since that
-/// message's previous report is added.
 #[derive(Debug, Default)]
 pub struct OpenCodeUsageState {
     tracker: ContextUsageTracker,
-    /// Assistant message id → the largest token figure seen for it.
     seen_per_message: HashMap<String, u64>,
-    /// Assistant message id → the largest usage *split* already written
-    /// to the ledger for it.
-    ///
-    /// Same high-water idea as `seen_per_message`, but kept separately
-    /// for two reasons: it is per-field rather than a single total (the
-    /// ledger prices each bucket differently), and it covers **subagent**
-    /// messages, which `seen_per_message` never sees because the context
-    /// meter drops them before they reach it.
     ledger_per_message: HashMap<String, UsageSplit>,
-    /// Child session id → the model already reported for that subagent.
-    ///
-    /// OpenCode re-broadcasts one assistant message many times, so without
-    /// this the model snapshot would re-fire on every tick. Each of those
-    /// snapshots carries `Running`, and a re-broadcast that lands after the
-    /// child's terminal snapshot would re-track a finished subagent as live
-    /// work. Emitting only when the model is genuinely new keeps the
-    /// snapshot to the one tick that actually says something.
     subagent_models: HashMap<String, String>,
     native_costs: HashMap<String, f64>,
     child_usage: HashMap<String, SubagentUsage>,
 }
 
-/// A non-overlapping token split, in the shape
-/// [`UsageRecorded`](ProviderRuntimeEvent::UsageRecorded) expects.
-///
-/// OpenCode's buckets are already disjoint — its two cache tiers are
-/// siblings of `input`, not carve-outs of it (the exact opposite of
-/// Codex), and `reasoning` sits beside `output`. Reasoning is folded
-/// into `output` here because that is how upstreams bill it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct UsageSplit {
     input: u64,
     output: u64,
     cache_read: u64,
     cache_write: u64,
-    /// Informational SUBSET of `output` (OpenCode reports it beside
-    /// `output`, and it is folded in there for billing). Deltaed through
-    /// the same per-message high-water mark as everything else.
     reasoning: u64,
 }
 
@@ -242,9 +154,6 @@ impl UsageSplit {
         }
     }
 
-    /// This split minus `previous`, per field. Saturating so a partial
-    /// re-send that reports lower figures contributes zero rather than
-    /// wrapping into a bogus charge.
     fn delta_since(&self, previous: &Self) -> Self {
         Self {
             input: self.input.saturating_sub(previous.input),
@@ -265,39 +174,12 @@ impl UsageSplit {
         }
     }
 
-    /// Judged on the four billable fields; `reasoning` is a subset of
-    /// `output` and cannot move alone.
     fn is_empty(&self) -> bool {
         self.input == 0 && self.output == 0 && self.cache_read == 0 && self.cache_write == 0
     }
 }
 
 impl OpenCodeUsageState {
-    /// Re-base the meter after a session model swap.
-    ///
-    /// The context window is a property of the model, so the number
-    /// harvested for the previous one is wrong the moment the model
-    /// changes — and the tracker's window is sticky by design, so it has
-    /// to be dropped explicitly (`observe_max_tokens(None)` is a no-op on
-    /// purpose, for the far more common "this message just didn't repeat
-    /// the field" case). Swapping a 1M-window model for a 200k one would
-    /// otherwise keep dividing by 1M and understate occupancy until the
-    /// background catalogue probe happened to land.
-    ///
-    /// Returns the events that re-publish the current occupancy without a
-    /// denominator, so the meter degrades to a bare token count
-    /// immediately rather than showing a wrong percentage until the next
-    /// assistant message. Empty when there is no reading to correct.
-    ///
-    /// `seen_per_message` is deliberately **kept**: it is a per-message
-    /// high-water map that de-duplicates OpenCode's incremental
-    /// re-broadcasts of one assistant message into the lifetime total.
-    /// Message ids are model-independent and the session's transcript
-    /// survives the swap (OpenCode applies the new model at the next
-    /// prompt), so clearing it would let an already-counted message be
-    /// re-added in full on its next re-broadcast — double-counting the
-    /// lifetime figure. The lifetime total is likewise a thread-lifetime
-    /// quantity and does not reset.
     pub fn model_changed(&mut self, thread_id: &ThreadId) -> Vec<ProviderRuntimeEvent> {
         self.tracker.clear_max_tokens();
         let used = self.tracker.last_live_used();
@@ -305,8 +187,6 @@ impl OpenCodeUsageState {
     }
 }
 
-/// [`opencode_event_to_runtime`] threading the session's token
-/// accounting so context-usage snapshots span multiple events.
 pub fn opencode_event_to_runtime_with(
     event: OpenCodeEvent,
     ctx: &EventContext,
@@ -345,8 +225,6 @@ pub fn opencode_event_to_runtime_with(
     }
 }
 
-/// The stateful native reducer is shared by the live listener and reconnect
-/// snapshots. Only this bridge knows Codemux runtime types.
 pub fn v2_update_to_runtime(
     update: super::v2::Update,
     ctx: &EventContext,
@@ -560,12 +438,6 @@ fn translate_known(
         KnownEvent::MessageUpdated(env) => translate_message_updated(env, ctx, subagent_id, usage),
         KnownEvent::MessageRemoved(_) => vec![],
         KnownEvent::SessionIdle(_) => {
-            // A child session going idle fires *before* the parent's
-            // task tool part flips to `completed` — completing the
-            // parent turn here would end the turn while the subagent's
-            // result is still in flight. The task part drives subagent
-            // completion, so a child idle is a no-op; only the parent
-            // session's idle ends the user turn.
             if subagent_id.is_some() {
                 return vec![];
             }
@@ -578,8 +450,6 @@ fn translate_known(
         }
         KnownEvent::SessionStatus(status) => translate_session_status(status, ctx, subagent_id),
         KnownEvent::SessionError(err) => {
-            // A child session error marks that subagent failed; it must
-            // not complete the parent turn.
             if let Some(id) = subagent_id {
                 let activity = err
                     .error
@@ -607,11 +477,6 @@ fn translate_known(
                 "metadata": p.metadata,
             });
             vec![ProviderRuntimeEvent::RequestOpened {
-                // Child (subagent) permission requests are tagged so the
-                // UI can label them "from subagent X" and surface them
-                // inside the drill-in. The reply still targets the child
-                // session id — resolved in `session::respond_to_request`
-                // from the id → session map the SSE listener records.
                 subagent_id: subagent_id.map(str::to_string),
                 thread_id: ctx.thread_id.clone(),
                 turn_id: ctx.turn_id.clone(),
@@ -637,8 +502,6 @@ fn translate_known(
             }]
         }
         KnownEvent::TodoUpdated(update) => {
-            // The shared panel follows the orchestrator. A child session's
-            // private todo list must not replace the parent's plan.
             if subagent_id.is_some() {
                 return vec![];
             }
@@ -676,8 +539,6 @@ fn translate_known(
                 },
             }]
         }
-        // session.created/updated/deleted — Codemux already knows
-        // about the session it initiated; skip to avoid double-emit.
         KnownEvent::SessionCreated(_)
         | KnownEvent::SessionUpdated(_)
         | KnownEvent::SessionDeleted(_) => vec![],
@@ -708,8 +569,6 @@ fn translate_part_updated(
     let sid = || subagent_id.map(str::to_string);
     match updated.part {
         PartPayload::Text(text) => {
-            // Synthetic parts are placeholders OpenCode inserts during
-            // multi-step replies — they carry no user-visible text.
             if text.synthetic.unwrap_or(false) || text.text.is_empty() {
                 return vec![];
             }
@@ -733,15 +592,8 @@ fn translate_part_updated(
                 },
             }]
         }
-        // The `task` tool spawns a subagent — it drives the subagent
-        // card, not a generic tool row, so it is routed away from
-        // `translate_tool_part` (whose generic card is suppressed for
-        // it) and into the SubagentUpdated lifecycle.
         PartPayload::Tool(tool) if tool.tool == "task" => translate_task_part(tool, ctx, subagent_id),
         PartPayload::Tool(tool) => translate_tool_part(tool, ctx, subagent_id),
-        // Decoded but inert: `@agent` mention chips and `subtask`
-        // markers produce no runtime event (the paired `task` tool part
-        // carries the real signal).
         PartPayload::Agent(_) | PartPayload::Subtask(_) => vec![],
         PartPayload::Other => vec![],
     }
@@ -802,23 +654,12 @@ fn translate_tool_part(
     }
 }
 
-/// Translate a `task` tool part into the subagent lifecycle.
-///
-/// The `task` tool's lifecycle is: `pending` (no metadata yet — emits
-/// nothing) → `running` (first carries `state.metadata.sessionId`, the
-/// child session id / demux key, plus model, title, and the delegated
-/// input) → `completed` (output wrapped in a
-/// `<task …><task_result>…</task_result></task>` envelope; a
-/// `<task_error>` / `state="error"` envelope means the subagent failed)
-/// or `error` (the task tool itself failed).
 fn translate_task_part(
     tool: super::protocol::ToolPart,
     ctx: &EventContext,
     parent_subagent_id: Option<&str>,
 ) -> Vec<ProviderRuntimeEvent> {
     match tool.state {
-        // `pending` carries no metadata — we don't know the child
-        // session id yet, so there is nothing to key a row on.
         ToolStateValue::Pending { .. } => vec![],
         ToolStateValue::Running {
             input,
@@ -894,9 +735,6 @@ fn translate_task_part(
             time,
         } => {
             let md = TaskMetadata::from_value(&metadata);
-            // Without a child session id we cannot key the row. Fall
-            // back to the spawning tool call id so a failure is never
-            // silently swallowed.
             let child = md
                 .session_id
                 .clone()
@@ -926,21 +764,11 @@ fn translate_task_part(
     }
 }
 
-/// Result of stripping OpenCode's `<task …>` completion envelope.
 struct TaskEnvelope {
-    /// Inner report text (`<task_result>` body) or error text
-    /// (`<task_error>` body); the raw output when no envelope is found.
     text: String,
-    /// `true` when the envelope carried `state="error"` or a
-    /// `<task_error>` body.
     is_error: bool,
 }
 
-/// Parse the `<task id="…" state="…"><task_result>…</task_result></task>`
-/// completion envelope into its inner report + an error flag. Falls back
-/// to returning the whole string (as a success) when no envelope tags
-/// are present, so a future runtime that drops the wrapper still shows
-/// the subagent's report.
 fn parse_task_envelope(output: &str) -> TaskEnvelope {
     let opening_is_error = output
         .split_once('>')
@@ -971,8 +799,6 @@ fn extract_between<'a>(haystack: &'a str, open: &str, close: &str) -> Option<&'a
     Some(&haystack[start..end])
 }
 
-/// Pick a display name for a subagent: the runtime-provided `title`
-/// falls back to the delegated `input.description`.
 fn task_name(title: Option<&str>, input: &serde_json::Value) -> Option<String> {
     title
         .map(str::to_string)
@@ -983,10 +809,6 @@ fn string_field(value: &serde_json::Value, key: &str) -> Option<String> {
     value.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-/// A `SubagentSnapshot` with every field at its "unknown" default
-/// except the id — the frontend merges non-`None` fields, so leaving
-/// fields `None` here never clobbers a value learned from an earlier
-/// snapshot.
 fn empty_snapshot(id: &str) -> SubagentSnapshot {
     SubagentSnapshot {
         task_id: None,
@@ -996,8 +818,6 @@ fn empty_snapshot(id: &str) -> SubagentSnapshot {
         name: None,
         agent_type: None,
         description: None,
-        // Neither provider reports a watch-loop-vs-agent distinction yet;
-        // `None` reads as ordinary agent work everywhere downstream.
         task_kind: None,
         model: None,
         effort: None,
@@ -1012,8 +832,6 @@ fn empty_snapshot(id: &str) -> SubagentSnapshot {
         provider_ref: None,
         workflow_id: None,
         phase: None,
-        // OpenCode's `task` tool always spawns a real child session — it
-        // has no background-task shape on this path.
         background_task: false,
     }
 }
@@ -1031,10 +849,6 @@ fn translate_session_status(
     subagent_id: Option<&str>,
 ) -> Vec<ProviderRuntimeEvent> {
     use super::protocol::SessionStatusValue as S;
-    // Child-session status changes are subagent status ticks — never
-    // the parent session's lifecycle. Completion is driven by the task
-    // tool part, so a child going idle/retry is a no-op here (avoid
-    // regressing a Running row); only `busy` bumps it to Running.
     if let Some(id) = subagent_id {
         return match status.status {
             S::Busy => vec![subagent_event(
@@ -1075,15 +889,10 @@ fn translate_message_updated(
     subagent_id: Option<&str>,
     usage: &mut OpenCodeUsageState,
 ) -> Vec<ProviderRuntimeEvent> {
-    // Assistant envelopes carry errors, usage, and compaction lifecycle.
-    // Transcript content is already covered by the per-part events.
     if env.info.role != "assistant" {
         return vec![];
     }
     if let Some(err) = env.info.error {
-        // A child assistant error marks the subagent failed — it must
-        // not complete the parent turn (the task part will also flip to
-        // a failed envelope; the reducer merges).
         if let Some(id) = subagent_id {
             let (_, message) = err.display_pair();
             return vec![subagent_event(
@@ -1115,11 +924,6 @@ fn translate_message_updated(
     events
 }
 
-/// Context-meter update from an assistant message's `tokens` block.
-///
-/// Subagent messages are excluded: a child session runs against its
-/// own context window, so folding its tokens into the parent's meter
-/// would overstate the parent.
 fn translate_message_tokens(
     info: &super::protocol::MessageInfo,
     ctx: &EventContext,
@@ -1176,11 +980,6 @@ fn translate_message_tokens_with_cost(
     if used == 0 {
         return events;
     }
-    // Add only this message's growth since its last report, so the
-    // repeated incremental updates of one message don't compound. The
-    // stored value is a high-water mark: a report that comes back
-    // *lower* (partial re-send) must not let the next one re-add the
-    // difference.
     let seen = usage.seen_per_message.entry(info.id.clone()).or_insert(0);
     if used > *seen {
         usage.tracker.add_processed(used - *seen);
@@ -1241,8 +1040,6 @@ fn record_usage(
                     output: rates.output,
                     cache_read: rates.cache_read,
                     cache_write: rates.cache_write,
-                    // The OpenCode catalogue publishes one cache-write rate
-                    // per model, with no TTL tiers to distinguish.
                     cache_write_1h: rates.cache_write,
                 }
                 .cost_usd(
@@ -1355,8 +1152,6 @@ mod tests {
         }
     }
 
-    /// [`ctx`] with a known context window, for the clamping /
-    /// denominator assertions.
     fn ctx_with_window(window: u64) -> EventContext {
         EventContext {
             context_window_tokens: Some(window),
@@ -1497,9 +1292,6 @@ mod tests {
 
     #[test]
     fn build_prompt_async_request_carries_the_reasoning_variant() {
-        // A picked reasoning level rides on `variant` (OpenCode's
-        // per-prompt effort selector) and serializes into the body; a
-        // cleared picker (empty/whitespace) must not send `variant: ""`.
         for (variant, expected) in [(Some("high"), Some("high")), (Some("   "), None)] {
             let req = build_prompt_async_request("hi".into(), Some("openai/gpt-5"), variant, &[])
                 .unwrap();
@@ -1602,7 +1394,6 @@ mod tests {
                 "{subagent:?}: {out:?}"
             );
         }
-        // Non-text fields (e.g. a tool title) are not transcript text.
         assert!(
             opencode_event_to_runtime(delta_event("s1", "title", "filename.rs"), &ctx(), None)
                 .is_empty()
@@ -1809,11 +1600,6 @@ mod tests {
         ));
     }
 
-    // ── Subagent (task tool) lifecycle ──────────────────────────────
-
-    /// Build a `message.part.updated` event carrying a `task` tool part
-    /// whose `state` is the supplied JSON, decoded through the real
-    /// wire path so the tests exercise deserialization too.
     fn task_part_event(state: serde_json::Value) -> OpenCodeEvent {
         serde_json::from_value(serde_json::json!({
             "type": "message.part.updated",
@@ -1834,8 +1620,6 @@ mod tests {
 
     #[test]
     fn task_pending_emits_nothing_no_metadata_yet() {
-        // The pending→running gotcha: `pending` has no metadata, so no
-        // child session id — the row must NOT appear yet.
         let event = task_part_event(serde_json::json!({
             "status": "pending",
             "input": {},
@@ -1886,8 +1670,6 @@ mod tests {
 
     #[test]
     fn task_running_falls_back_to_input_description_for_name() {
-        // No `title` on the running state → name falls back to
-        // `input.description`.
         let event = task_part_event(serde_json::json!({
             "metadata": { "sessionId": "ses_child" },
             "status": "running",
@@ -1902,8 +1684,6 @@ mod tests {
         }
     }
 
-    // Also pins that even on completion the `task` tool produces only the
-    // subagent card, never generic ToolUse/ToolResult items.
     #[test]
     fn task_completed_parses_result_envelope_and_duration() {
         let event = task_part_event(serde_json::json!({
@@ -1986,13 +1766,10 @@ mod tests {
         assert_eq!(err.text, "boom");
         assert!(err.is_error);
 
-        // No envelope → the whole string is the report, treated as success.
         let bare = parse_task_envelope("just some text");
         assert_eq!(bare.text, "just some text");
         assert!(!bare.is_error);
     }
-
-    // ── Child-session routing ───────────────────────────────────────
 
     #[test]
     fn child_tool_part_routes_with_subagent_id() {
@@ -2096,8 +1873,6 @@ mod tests {
         assert!(opencode_event_to_runtime(event, &ctx(), None).is_empty());
     }
 
-    // ── Context-window usage (assistant `tokens` block) ──
-
     fn usage_snapshots(
         events: &[ProviderRuntimeEvent],
     ) -> Vec<crate::agent_provider::ContextUsageSnapshot> {
@@ -2110,9 +1885,6 @@ mod tests {
             .collect()
     }
 
-    /// A `message.updated` event for an assistant message carrying a
-    /// `tokens` block, decoded from the wire shape so the test covers
-    /// the decoder as well as the translation.
     fn assistant_tokens_event(
         message_id: &str,
         input: u64,
@@ -2186,9 +1958,6 @@ mod tests {
 
     #[test]
     fn a_model_swap_drops_the_previous_model_s_window_until_the_probe_lands() {
-        // The window is a property of the model, so the number harvested
-        // for the old one must not survive the swap — otherwise a 1M →
-        // 200k swap keeps dividing by 1M and understates occupancy.
         let mut usage = OpenCodeUsageState::default();
         let thread = ThreadId("thread_1".into());
         let big = ctx_with_window(1_000_000);
@@ -2200,8 +1969,6 @@ mod tests {
         );
         assert_eq!(usage_snapshots(&events)[0].max_tokens, Some(1_000_000));
 
-        // Swap: the session clears its routing-context copy and calls
-        // this, which re-publishes the same occupancy with no denominator.
         let swap = usage.model_changed(&thread);
         let snap = &usage_snapshots(&swap)[0];
         assert!(
@@ -2210,18 +1977,14 @@ mod tests {
         );
         assert_eq!(snap.used_tokens, 300_000, "occupancy carries over");
 
-        // A later message before the probe returns still has no window…
         let events = opencode_event_to_runtime_with(
             assistant_tokens_event("msg_2", 310_000, 0, 0, 0, 0),
-            // `context_window_tokens` is `None` again after the swap.
             &ctx(),
             None,
             &mut usage,
         );
         assert!(usage_snapshots(&events)[0].max_tokens.is_none());
 
-        // …and the re-probe's smaller window re-establishes the
-        // denominator once the catalogue lookup lands.
         let events = opencode_event_to_runtime_with(
             assistant_tokens_event("msg_3", 320_000, 0, 0, 0, 0),
             &ctx_with_window(200_000),
@@ -2235,9 +1998,6 @@ mod tests {
 
     #[test]
     fn a_model_swap_keeps_the_lifetime_total_and_its_per_message_high_water() {
-        // `seen_per_message` is a de-duplication map for OpenCode's
-        // incremental re-broadcasts, not model state: clearing it would
-        // let an already-counted message be re-added in full.
         let mut usage = OpenCodeUsageState::default();
         let thread = ThreadId("thread_1".into());
         let ctx = ctx_with_window(200_000);
@@ -2248,7 +2008,6 @@ mod tests {
             &mut usage,
         );
         usage.model_changed(&thread);
-        // The same message re-broadcast after the swap adds only growth.
         let events = opencode_event_to_runtime_with(
             assistant_tokens_event("msg_1", 1_000, 0, 0, 200, 0),
             &ctx,
@@ -2272,8 +2031,6 @@ mod tests {
 
     #[test]
     fn incremental_updates_of_one_message_do_not_compound_the_lifetime_total() {
-        // OpenCode re-broadcasts the same message id with a growing
-        // token block; only the growth may be accumulated.
         let mut usage = OpenCodeUsageState::default();
         let ctx = ctx();
         opencode_event_to_runtime_with(
@@ -2288,7 +2045,6 @@ mod tests {
             None,
             &mut usage,
         );
-        // A second message adds its own figure on top.
         let events = opencode_event_to_runtime_with(
             assistant_tokens_event("msg_2", 2_000, 0, 0, 100, 0),
             &ctx,
@@ -2306,9 +2062,6 @@ mod tests {
 
     #[test]
     fn a_lower_re_report_does_not_let_the_next_one_re_add() {
-        // Defensive: a partial re-send that reports fewer tokens must
-        // not reset the high-water mark, or the following report would
-        // add the same tokens to the lifetime total twice.
         let mut usage = OpenCodeUsageState::default();
         let ctx = ctx();
         opencode_event_to_runtime_with(
@@ -2331,8 +2084,6 @@ mod tests {
         );
         let snap = &usage_snapshots(&events)[0];
         assert_eq!(snap.used_tokens, 6_000);
-        // 6_000 total processed == used, so it is omitted rather than
-        // surfacing an inflated 11_000/12_000 figure.
         assert!(snap.total_processed_tokens.is_none());
     }
 
@@ -2358,7 +2109,6 @@ mod tests {
 
     #[test]
     fn zeroed_token_block_emits_nothing() {
-        // Early partial envelopes carry an all-zero block.
         let mut usage = OpenCodeUsageState::default();
         let events = opencode_event_to_runtime_with(
             assistant_tokens_event("msg_1", 0, 0, 0, 0, 0),
@@ -2403,7 +2153,6 @@ mod tests {
 
     #[test]
     fn subagent_tokens_do_not_feed_the_parent_meter() {
-        // Usage hygiene: a child session has its own context window.
         let mut usage = OpenCodeUsageState::default();
         let events = opencode_event_to_runtime_with(
             assistant_tokens_event("msg_child", 500_000, 0, 0, 1_000, 0),
@@ -2437,8 +2186,6 @@ mod tests {
         }
     }
 }
-
-// ── usage ledger ──
 
 #[cfg(test)]
 mod usage_ledger_tests {
@@ -2513,8 +2260,6 @@ mod usage_ledger_tests {
             .collect()
     }
 
-    /// OpenCode's cache tiers are SIBLINGS of input (the opposite of
-    /// Codex), and `reasoning` is billed as output.
     #[test]
     fn normalization_keeps_cache_tiers_as_siblings_and_folds_reasoning() {
         let split =
@@ -2525,7 +2270,6 @@ mod usage_ledger_tests {
         assert_eq!(split.cache_write, 25);
     }
 
-    /// OpenCode re-broadcasts one message id with growing counters.
     #[test]
     fn growing_message_records_only_the_growth() {
         let mut usage = OpenCodeUsageState::default();
@@ -2558,8 +2302,6 @@ mod usage_ledger_tests {
         assert_eq!(r[0].1, 50, "only the output growth");
     }
 
-    /// The high-water map must cover SUBAGENT messages, which the
-    /// context meter never sees — the gap this feature had to close.
     #[test]
     fn subagent_messages_are_recorded_deduped_and_flagged() {
         let mut usage = OpenCodeUsageState::default();
@@ -2593,7 +2335,6 @@ mod usage_ledger_tests {
             "subagent usage must not move the composer meter"
         );
 
-        // Re-broadcast of the SAME child message: growth only.
         let second = translate_message_tokens(
             &info(
                 "msg_child",
@@ -2618,9 +2359,6 @@ mod usage_ledger_tests {
 
     }
 
-    /// OpenCode re-broadcasts a growing message, so reasoning needs the
-    /// same per-message delta as everything else — and stays folded into
-    /// output for billing.
     #[test]
     fn reasoning_is_deltaed_per_message_and_folded_into_output() {
         let mut usage = OpenCodeUsageState::default();
@@ -2674,8 +2412,6 @@ mod usage_ledger_tests {
         assert_eq!(e2, 35, "growth only");
     }
 
-    /// Catalogue pricing is flagged `provider`; the static fallback
-    /// `table`. That distinction drives the Cost-confidence block.
     #[test]
     fn cost_source_records_which_price_list_was_used() {
         let mut usage = OpenCodeUsageState::default();
@@ -2706,7 +2442,6 @@ mod usage_ledger_tests {
         let catalogue = translate_message_tokens(&known, &priced, None, &mut usage);
         assert_eq!(src(&catalogue), Some(Some(CostSource::Provider)));
 
-        // Unpriced model with no catalogue → no cost, no source.
         let mut usage = OpenCodeUsageState::default();
         let unknown = info(
             "m2",
@@ -2733,8 +2468,6 @@ mod usage_ledger_tests {
         assert_eq!(rows(&events)[0].5.as_deref(), Some("openrouter/kimi-k2"));
     }
 
-    /// A model the static table has never heard of is recorded with
-    /// tokens but no cost — until the catalogue price lands.
     #[test]
     fn catalogue_price_beats_the_static_fallback() {
         let mut usage = OpenCodeUsageState::default();
@@ -2761,7 +2494,6 @@ mod usage_ledger_tests {
             ..ctx()
         };
         let with = translate_message_tokens(&unknown, &priced, None, &mut usage);
-        // 1M input tokens at $2/Mtok.
         assert_eq!(rows(&with)[0].6, Some(2.0));
     }
 

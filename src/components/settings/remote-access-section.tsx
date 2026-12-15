@@ -97,8 +97,6 @@ import {
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { Spinner } from "@/components/ui/spinner";
 
-// ── Small presentational bits ────────────────────────────────────────
-
 export function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
 
@@ -157,8 +155,6 @@ function SubHeading({ children }: { children: React.ReactNode }) {
   );
 }
 
-// ── Endpoint row ─────────────────────────────────────────────────────
-
 function EndpointRow({ endpoint }: { endpoint: WebRemoteEndpoint }) {
   const hint = endpointSecurityHint(endpoint);
   return (
@@ -197,14 +193,6 @@ function EndpointRow({ endpoint }: { endpoint: WebRemoteEndpoint }) {
     </div>
   );
 }
-
-// ── Grouped endpoint list ────────────────────────────────────────────
-//
-// The backend hands back a curated set already sorted into coarse groups
-// (this device / local network / Tailscale / other). We render each group
-// under a labelled header with a one-line explanation; the catch-all
-// "other" group is tucked behind a default-closed disclosure so stray IPv6
-// and link-local addresses don't clutter the common case.
 
 function EndpointGroupRows({ endpoints }: { endpoints: WebRemoteEndpoint[] }) {
   return (
@@ -266,8 +254,6 @@ function GroupedEndpoints({
   );
 }
 
-// ── Pairing panel ────────────────────────────────────────────────────
-
 function PairingPanel({
   pairing,
   endpoints,
@@ -290,15 +276,12 @@ function PairingPanel({
     msUntil(pairing.expires_at),
   );
 
-  // Re-pick a sensible default whenever the endpoint set changes (e.g. the
-  // server just came up and enumerated its interfaces).
   useEffect(() => {
     if (!browserEndpoints.some((e) => e.host === selectedHost)) {
       setSelectedHost(pickPrimaryEndpoint(browserEndpoints)?.host ?? null);
     }
   }, [browserEndpoints, selectedHost]);
 
-  // 1 Hz countdown.
   useEffect(() => {
     setRemainingMs(msUntil(pairing.expires_at));
     const timer = window.setInterval(() => {
@@ -315,9 +298,6 @@ function PairingPanel({
   const qrSvg = useQrSvg(localOnly ? null : fullUrl);
   const expired = remainingMs <= 0;
 
-  // Same curated grouping as the "Reachable at" list: real endpoints inline,
-  // stray "other" addresses collapsed behind a disclosure. Docker/virtual
-  // interfaces never reach the frontend, so they can't appear here either.
   const grouped = useMemo(
     () => groupEndpoints(browserEndpoints),
     [browserEndpoints],
@@ -348,7 +328,6 @@ function PairingPanel({
   return (
     <div className="rounded-lg bg-popover p-4">
       <div className="flex flex-col gap-4 sm:flex-row">
-        {/* A loopback QR cannot be opened by another device. */}
         {!localOnly && (
           <div className="shrink-0 self-center sm:self-start">
             <div
@@ -360,7 +339,6 @@ function PairingPanel({
               {qrSvg ? (
                 <div
                   className="h-full w-full [&>svg]:h-full [&>svg]:w-full"
-                  // Self-generated, trusted SVG string.
                   dangerouslySetInnerHTML={{ __html: qrSvg }}
                   aria-label="Pairing QR code"
                   role="img"
@@ -399,10 +377,6 @@ function PairingPanel({
             )}
           </div>
 
-          {/* Endpoint chooser — a QR is scanned from a phone, so it should
-              target a reachable network address, not loopback. Grouped the
-              same way as "Reachable at": inline chips for the useful
-              endpoints, an "Other addresses" disclosure for the rest. */}
           {browserEndpoints.length > 1 && (
             <div className="space-y-1.5">
               {inlineEndpoints.length > 0 && (
@@ -456,8 +430,6 @@ function PairingPanel({
     </div>
   );
 }
-
-// ── Pending-approval row ─────────────────────────────────────────────
 
 function PendingRow({
   session,
@@ -522,8 +494,6 @@ function PendingRow({
   );
 }
 
-// ── Paired-device row ────────────────────────────────────────────────
-
 function DeviceRow({
   session,
   onRevoke,
@@ -576,12 +546,6 @@ function DeviceRow({
     </div>
   );
 }
-
-// ── Ways-to-connect card ─────────────────────────────────────────────
-//
-// One card per way in. Each owns its switch, its settings, and its live
-// state, so every control on the page is visually scoped to the one
-// transport it changes.
 
 function WayCard({
   icon: Icon,
@@ -647,7 +611,6 @@ function WayCard({
 
 type LiveTone = "ok" | "pending" | "error";
 
-/** A status symbol + label reporting what a transport is actually doing right now. */
 function LiveState({ tone, children }: { tone: LiveTone; children: React.ReactNode }) {
   return (
     <span
@@ -669,8 +632,6 @@ function LiveState({ tone, children }: { tone: LiveTone; children: React.ReactNo
   );
 }
 
-/** A transport that is switched on but couldn't start: the real reason, plus
- *  a retry. Replaces any optimistic "starting…" copy. */
 function FailureCallout({
   title,
   reason,
@@ -732,7 +693,6 @@ function AttentionNote({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** A labelled switch row inside a card. */
 function SettingRow({
   title,
   detail,
@@ -764,58 +724,28 @@ function SettingRow({
   );
 }
 
-// ── Remote rebind lifecycle ──────────────────────────────────────────
-//
-// A port or scope change from a browser connected over the *network listener*
-// rebinds that listener, dropping this browser's socket before
-// `web_remote_set_config` can answer — so the invoke rejects with a transport
-// disconnect, NOT because the change failed. Rather than surfacing that as an
-// error and snapping the control back, we reflect the requested value
-// optimistically and drive a small lifecycle:
-//
-//   applying     → set_config in flight (socket may still be up).
-//   reconnecting → the expected disconnect landed; the shim's reconnect loop
-//                  is re-establishing. On success we refetch status and
-//                  reconcile the control to the server's persisted value.
-//   cutoff       → this device can't come back (the new scope excludes its
-//                  origin, or the reconnect never succeeded). A clear terminal
-//                  message replaces the endless spinner.
-//
-// The desktop never rebinds its own IPC, and a browser on app.codemux.org
-// rides the relay (which a LAN rebind doesn't touch), so neither runs this.
 type RebindPhase =
   | { status: "applying" }
   | { status: "reconnecting"; kind: "port" | "scope"; requestedPort?: number }
   | { status: "cutoff"; message: string };
 
-/** How long to wait for the reconnect loop to re-establish before declaring
- *  the device cut off. The first backoff attempt fires ~1s after the drop, so
- *  a reachable origin reconnects well inside this; an unreachable one (stale
- *  origin port, excluded scope) trips the terminal state instead of spinning
- *  forever. */
 const REBIND_RECONNECT_CAP_MS = 12_000;
 
 const SCOPE_CUTOFF_MESSAGE =
   "Access scope changed — this device can no longer reach the server. Reconnect from an allowed endpoint to continue.";
 
-/** Where browsers signed into the account find and open this machine. */
 const HOSTED_CLIENT_URL = "https://app.codemux.org";
 
-/** A change that would disconnect the browser making it. Confirmed first. */
 type PendingCutoff =
   | { kind: "scope"; scope: WebRemoteBindScope }
   | { kind: "lan" }
   | { kind: "relay" }
   | { kind: "master" };
 
-/** Which way in this UI itself is using: the desktop's own IPC, the network
- *  listener, or the relay. Decides which changes would cut it off. */
 function currentTransport(): "desktop" | "lan" | "relay" {
   if (!isRemoteClient()) return "desktop";
   return isHostedOrigin() ? "relay" : "lan";
 }
-
-// ── Main section ─────────────────────────────────────────────────────
 
 export function RemoteAccessSection() {
   const [status, setStatus] = useState<WebRemoteStatus | null>(null);
@@ -826,22 +756,17 @@ export function RemoteAccessSection() {
   const [retryPending, setRetryPending] = useState(false);
   const [portPending, setPortPending] = useState(false);
   const [scopePending, setScopePending] = useState(false);
-  // Web-client rebind lifecycle (see RebindPhase). Null on desktop / at rest.
   const [scopeOverride, setScopeOverride] = useState<WebRemoteBindScope | null>(
     null,
   );
   const [rebindPhase, setRebindPhase] = useState<RebindPhase | null>(null);
   const [pendingCutoff, setPendingCutoff] = useState<PendingCutoff | null>(null);
-  // Live transport status (populated only on the web client). Drives the
-  // reconnect-and-reconcile step after a rebind-induced disconnect.
   const connectionStatus = useRemoteConnectionStore((s) => s.status);
   const [approvalPending, setApprovalPending] = useState(false);
   const [accountModePending, setAccountModePending] = useState(false);
   const [trustAccountPending, setTrustAccountPending] = useState(false);
   const [relayModePending, setRelayModePending] = useState(false);
   const [lanPending, setLanPending] = useState(false);
-  // Control-plane registration state for the relay (plus this machine's
-  // display name). Null until read, or when the read failed.
   const [registration, setRegistration] =
     useState<WebRemoteRegistrationStatus | null>(null);
   const [pairingPending, setPairingPending] = useState(false);
@@ -859,32 +784,23 @@ export function RemoteAccessSection() {
     }
   }, []);
 
-  /** Settle a rebind against the server's actual persisted state: adopt the
-   *  fresh status, drop the optimistic override, and clear the lifecycle. Used
-   *  both when `set_config` returned normally (no disconnect) and after the
-   *  socket reconnects. Silent by design — the reflected value is the feedback. */
   const reconcileAfterRebind = useCallback(
     (fresh: WebRemoteStatus) => {
       setStatus(fresh);
       setPortDraft(String(fresh.port));
       setScopeOverride(null);
       setRebindPhase(null);
-      // A rebind changes the reachable set and invalidates any composed URL.
       setPairing(null);
       if (fresh.running) void refreshEndpoints();
     },
     [refreshEndpoints],
   );
 
-  /** Enter the terminal cutoff state: this device can't reconnect. Annotate
-   *  the connection banner so the ongoing reconnect loop reads as a clear
-   *  terminal message instead of an endless "Reconnecting…" spinner. */
   const enterCutoff = useCallback((message: string) => {
     setRebindPhase({ status: "cutoff", message });
     useRemoteConnectionStore.getState().setOffline(message);
   }, []);
 
-  // Initial load + live subscription.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -913,10 +829,6 @@ export function RemoteAccessSection() {
     };
   }, [refreshEndpoints]);
 
-  // After a rebind-induced disconnect, the shim's reconnect loop re-establishes
-  // the socket and the store flips back to "connected". Refetch the authoritative
-  // status then and reconcile the optimistic control to it. Also self-heals a
-  // mispredicted cutoff: if the device unexpectedly comes back, it settles.
   useEffect(() => {
     if (!rebindPhase || rebindPhase.status === "applying") return;
     if (connectionStatus !== "connected") return;
@@ -934,9 +846,6 @@ export function RemoteAccessSection() {
     };
   }, [rebindPhase, connectionStatus, reconcileAfterRebind]);
 
-  // Cap the reconnect wait: if the socket hasn't come back within the window,
-  // this device is cut off (stale origin port, or a scope that excludes it).
-  // Trip a clear terminal state instead of spinning indefinitely.
   useEffect(() => {
     if (rebindPhase?.status !== "reconnecting") return;
     const { kind, requestedPort } = rebindPhase;
@@ -953,22 +862,15 @@ export function RemoteAccessSection() {
   const enabled = status?.enabled ?? false;
   const running = status?.running ?? false;
   const lanEnabled = lanEnabledOf(status);
-  // Why the listener isn't bound even though it's switched on. The backend
-  // keeps retrying while this is set; the card shows it instead of an
-  // open-ended "starting".
   const bindError = status?.bind_error ?? null;
   const requireApproval = status?.require_approval ?? false;
   const accountModeEnabled = status?.account_mode_enabled ?? false;
   const trustAccountBrowsers = status?.trust_account_browsers ?? false;
   const accountSignedIn = status?.account_signed_in ?? false;
   const relayModeEnabled = status?.relay_mode_enabled ?? false;
-  // Coarse signals the status broadcast carries. They double as the refetch
-  // trigger for the richer registration read and as its fallback.
   const deviceRegistered = status?.device_registered ?? false;
   const irohNodeId = status?.iroh_node_id ?? null;
   const registrationError = status?.registration_error ?? null;
-  // While a web-client rebind settles, show the requested scope optimistically
-  // rather than the server's last-broadcast value.
   const bindScope = scopeOverride ?? bindScopeOf(status);
   const pending = useMemo(() => pendingSessions(status), [status]);
   const approved = useMemo(() => approvedSessions(status), [status]);
@@ -989,10 +891,6 @@ export function RemoteAccessSection() {
     return () => { cancelled = true; };
   }, [status, transport]);
 
-  // The dedicated registration read adds the ids, the last heartbeat, the last
-  // error, and this machine's display name. Refetch whenever one of the
-  // broadcast signals that can move it changes. A failed read (older backend)
-  // degrades to the status flags rather than surfacing a raw error.
   const relayLive = enabled && relayModeEnabled;
   useEffect(() => {
     if (!enabled) {
@@ -1021,26 +919,18 @@ export function RemoteAccessSection() {
     registrationError,
   ]);
 
-  // Prefer the dedicated read, fall back to the live status broadcast.
   const relayRegistered = registration?.registered ?? deviceRegistered;
   const relayDeviceId = registration?.device_id ?? status?.device_id ?? null;
-  // The hostname reads as "this machine" to a human; the device id only means
-  // something when two hosts share a name.
   const machineName = registration?.name || null;
   const relayDisplayName = machineName || relayDeviceId;
   const relayNodeId = registration?.node_id ?? irohNodeId;
   const relayLastRegisteredAt = registration?.last_registered_at ?? null;
-  // The live broadcast carries the current failure (including the relay
-  // endpoint itself failing to start); the dedicated read is the fallback for
-  // a backend that doesn't broadcast it.
   const relayLastError = relayRegistered
     ? null
     : (registrationError ?? registration?.last_error ?? null);
 
   const portValidation = validatePort(portDraft);
   const portDirty = status != null && portDraft !== String(status.port);
-  // A web-client rebind is settling (or has cut this device off): freeze the
-  // listener controls so a second change can't stack on the in-flight one.
   const rebindBusy = rebindPhase !== null;
   const directEndpoints = useMemo(
     () => browserPairingEndpoints(endpoints),
@@ -1048,7 +938,6 @@ export function RemoteAccessSection() {
   );
   const primaryEndpoint = pickPrimaryEndpoint(directEndpoints);
 
-  /** After a change that (re)starts the listener, say so if it didn't come up. */
   const reportLanOutcome = useCallback(
     (result: WebRemoteStatus, success: string) => {
       if (result.bind_error) {
@@ -1088,7 +977,6 @@ export function RemoteAccessSection() {
 
   const handleToggle = useCallback(
     (next: boolean) => {
-      // Any browser is cut off when everything turns off — confirm first.
       if (!next && transport !== "desktop") {
         setPendingCutoff({ kind: "master" });
         return;
@@ -1098,9 +986,6 @@ export function RemoteAccessSection() {
     [applyMaster, transport],
   );
 
-  /** Retry a way in that is switched on but failed to start, right now
-   *  instead of waiting for the backend's own retry schedule: re-attempts the
-   *  listener bind (when it's on) and relay registration (when it's on). */
   const handleRetry = useCallback(
     async (what: "server" | "registration") => {
       setRetryPending(true);
@@ -1114,8 +999,6 @@ export function RemoteAccessSection() {
         if (what === "server") {
           toast.failure("Still couldn't start the server", err);
         } else {
-          // The rejection is about the listener; registration was retried
-          // regardless and reports back through the live status.
           void webRemoteStatus()
             .then((fresh) => setStatus(fresh))
             .catch(() => undefined);
@@ -1132,15 +1015,11 @@ export function RemoteAccessSection() {
     const nextPort = portValidation.value;
     setPortPending(true);
 
-    // Browser on the network listener: the rebind drops this socket before
-    // set_config can answer. Reflect the new port optimistically and settle on
-    // reconnect, rather than treating the expected disconnect as a failure.
     if (transport === "lan") {
       setPortDraft(String(nextPort));
       setRebindPhase({ status: "applying" });
       try {
         const result = await webRemoteSetConfig({ port: nextPort });
-        // No disconnect — the change didn't drop us. Settle immediately.
         reconcileAfterRebind(result);
       } catch (err) {
         if (isRebindDisconnectError(err)) {
@@ -1161,13 +1040,11 @@ export function RemoteAccessSection() {
       return;
     }
 
-    // Desktop (native IPC) or relay: this UI's own transport is unaffected.
     try {
       const result = await webRemoteSetConfig({ port: nextPort });
       setStatus(result);
       setPortDraft(String(result.port));
       if (result.running) void refreshEndpoints();
-      // A port change invalidates any composed pairing URL.
       setPairing(null);
       reportLanOutcome(result, `Port set to ${result.port}.`);
     } catch (err) {
@@ -1185,9 +1062,6 @@ export function RemoteAccessSection() {
     transport,
   ]);
 
-  // Web-client scope apply: reflect optimistically, then either settle on
-  // reconnect (reachable) or trip the terminal cutoff (excluded / capped out).
-  // Shared by the direct path and the cutoff-confirm path.
   const applyScopeRemote = useCallback(
     async (next: WebRemoteBindScope, opts: { expectCutoff: boolean }) => {
       setScopeOverride(next);
@@ -1195,17 +1069,12 @@ export function RemoteAccessSection() {
       setScopePending(true);
       try {
         const result = await webRemoteSetConfig({ bindScope: next });
-        // No disconnect (the change didn't require a rebind) — settle now.
         reconcileAfterRebind(result);
       } catch (err) {
         if (isRebindDisconnectError(err)) {
-          // Expected: the rebind dropped this socket before answering.
           if (opts.expectCutoff) enterCutoff(SCOPE_CUTOFF_MESSAGE);
           else setRebindPhase({ status: "reconnecting", kind: "scope" });
         } else {
-          // A genuine backend rejection (e.g. Tailscale scope with no tailnet
-          // address): the server kept the previous scope. Drop the optimistic
-          // value and surface why.
           console.error("[remote-access] set scope failed:", err);
           setScopeOverride(null);
           setRebindPhase(null);
@@ -1222,9 +1091,6 @@ export function RemoteAccessSection() {
     async (next: WebRemoteBindScope) => {
       if (next === bindScope) return;
 
-      // Browser on the network listener: a scope change rebinds and drops it.
-      // If the new scope would exclude the origin we loaded from, confirm the
-      // intentional cutoff first; otherwise apply and settle on reconnect.
       if (transport === "lan") {
         if (!originHostSurvivesScope(window.location.hostname, next)) {
           setPendingCutoff({ kind: "scope", scope: next });
@@ -1234,14 +1100,11 @@ export function RemoteAccessSection() {
         return;
       }
 
-      // Desktop (native IPC) or relay: this UI's own transport is unaffected.
       setScopePending(true);
       try {
         const result = await webRemoteSetConfig({ bindScope: next });
         setStatus(result);
-        // A scope change rebinds, so the reachable-endpoint set changes too.
         if (result.running) void refreshEndpoints();
-        // A rebind drops any composed pairing URL (the old address may be gone).
         setPairing(null);
         reportLanOutcome(
           result,
@@ -1249,8 +1112,6 @@ export function RemoteAccessSection() {
         );
       } catch (err) {
         console.error("[remote-access] set scope failed:", err);
-        // The backend keeps the previous, working scope on failure and the
-        // status it broadcasts reflects that, so the control snaps back.
         toast.failure("Couldn't change where the server is visible", err);
       } finally {
         setScopePending(false);
@@ -1346,8 +1207,6 @@ export function RemoteAccessSection() {
     [],
   );
 
-  /** "Approve browsers on my account" is the inverse of the stored
-   *  `trust_account_browsers` opt-out. */
   const handleToggleAccountApproval = useCallback(
     async (requireApprovalNext: boolean) => {
       setTrustAccountPending(true);
@@ -1507,8 +1366,6 @@ export function RemoteAccessSection() {
     }
   }, [approved]);
 
-  // Shared by both cards: the one setting that governs every browser signing
-  // in with the account, whichever way in it used.
   const accountApprovalRow = (
     <SettingRow
       title="Approve browsers that sign in with your account"
@@ -1603,12 +1460,7 @@ export function RemoteAccessSection() {
   );
 
   return (
-    // Inline-size containment: the settings scroll area sizes its content like
-    // a table (to the widest min-content), so the long truncated addresses and
-    // device lines would otherwise push this pane past a phone's width instead
-    // of truncating.
     <div className="space-y-8 [contain:inline-size]">
-      {/* Header + kill switch */}
       <div className="space-y-4">
         <SectionHeader
           title="Remote access"
@@ -1641,7 +1493,6 @@ export function RemoteAccessSection() {
           }
         />
 
-        {/* Exposure — what this configuration actually opens. */}
         <div className="flex items-start gap-2.5 rounded-lg bg-popover px-3.5 py-3">
           <ShieldAlert className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <div className="space-y-1 text-label leading-relaxed text-muted-foreground">
@@ -1657,11 +1508,6 @@ export function RemoteAccessSection() {
 
       {enabled && (
         <>
-          {/* Web-client rebind lifecycle. A port/scope change from a browser
-              on the network listener drops this socket before the backend
-              can answer; rather than a false error, show that the change is
-              applying + reconnecting, or a clear terminal state if this
-              device was cut off. */}
           {rebindPhase && rebindPhase.status !== "applying" ? (
             rebindPhase.status === "cutoff" ? (
               <div
@@ -1685,8 +1531,6 @@ export function RemoteAccessSection() {
           <div className="space-y-3">
             <SubHeading>Ways to connect</SubHeading>
 
-            {/* From anywhere — first and recommended: the easiest path, and
-                the only one that works off your own network. */}
             <WayCard
               icon={Globe}
               title="From anywhere"
@@ -1713,8 +1557,6 @@ export function RemoteAccessSection() {
               <div className="pt-2">{accountApprovalRow}</div>
             </WayCard>
 
-            {/* On my network — the direct LAN / tailnet listener. Every
-                listener setting lives here, next to the only thing it affects. */}
             <WayCard
               icon={Wifi}
               title="On my network"
@@ -1756,8 +1598,6 @@ export function RemoteAccessSection() {
                 <LiveState tone="pending">Starting the server…</LiveState>
               )}
 
-              {/* Visible on — which interfaces the listener binds. Changing
-                  it rebinds immediately (same path as a port change). */}
               <div className="space-y-2">
                 <p className="text-body-sm font-medium text-foreground">
                   Visible on
@@ -1794,7 +1634,6 @@ export function RemoteAccessSection() {
                 </p>
               </div>
 
-              {/* Pair a device */}
               <div className="space-y-2">
                 <p className="text-body-sm font-medium text-foreground">
                   Pair a device
@@ -1927,9 +1766,6 @@ export function RemoteAccessSection() {
             </WayCard>
           </div>
 
-          {/* Paired browsers — one answer to "what can reach this machine":
-              paired devices and account browsers, from either way in. Not
-              called "Devices": that name belongs to the SSH hosts page. */}
           <section className="space-y-2">
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-2">
@@ -2027,8 +1863,6 @@ export function RemoteAccessSection() {
         </>
       )}
 
-      {/* Cutoff confirm — a change that would sever the browser making it,
-          with no way back on its current address. Ask first. */}
       <AlertDialog
         open={pendingCutoff !== null}
         onOpenChange={(open) => {

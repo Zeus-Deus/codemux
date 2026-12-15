@@ -1,17 +1,3 @@
-//! Editing and reordering a provider's follow-up queue.
-//!
-//! Every provider keeps queued turns in its own `VecDeque`, popped before
-//! dispatch, so an item still in the queue has not started. These helpers
-//! do the queue surgery once; each provider calls them under its own state
-//! lock and emits [`ProviderRuntimeEvent::QueuedTurnEdited`] or
-//! [`ProviderRuntimeEvent::QueuedTurnsReordered`].
-//!
-//! An edit swaps only the user's words. The prompt the provider receives
-//! may frame them with Codemux context (mode, effort, attachments, skills);
-//! that framing, the images and the item's position are kept. When the
-//! user's words cannot be found in the prompt to swap safely, the edit is
-//! refused rather than guessed.
-
 use std::collections::VecDeque;
 
 use super::{ProviderError, SendTurnInput, ThreadId};
@@ -45,8 +31,6 @@ impl QueueEntry for (String, SendTurnInput) {
     }
 }
 
-/// `prompt` with the user's words `old` swapped for `text`, or `None` when
-/// they cannot be located safely.
 pub(crate) fn splice_prompt(prompt: &str, old: &str, text: &str) -> Option<String> {
     let old = old.trim();
     if prompt.trim() == old {
@@ -56,21 +40,17 @@ pub(crate) fn splice_prompt(prompt: &str, old: &str, text: &str) -> Option<Strin
         return None;
     }
     let command = crate::agent_provider::slash_commands::leading_command;
-    // Framing ahead of a slash command would turn it into prose.
     if command(text).is_none() {
         if let Some(framing) = prompt.strip_suffix(old) {
             return Some(format!("{framing}{text}"));
         }
     }
-    // A slash command keeps its attachment context after it.
     prompt
         .strip_prefix(old)
         .filter(|rest| rest.starts_with("\n\n"))
         .map(|rest| format!("{text}{rest}"))
 }
 
-/// Replace the text of `thread`'s queued item `id`. Returns the new
-/// user-visible text, or `None` when the item is no longer queued.
 pub(crate) fn edit<T: QueueEntry>(
     queue: &mut VecDeque<T>,
     thread: &ThreadId,
@@ -97,11 +77,6 @@ pub(crate) fn edit<T: QueueEntry>(
     Ok(Some(text.to_owned()))
 }
 
-/// Move `thread`'s queued item `id` to just before `before`, or behind the
-/// thread's last item when `before` is `None`. `pinned` is an item a held
-/// queue is about to send from the front; it stays there. Returns the
-/// thread's queue order afterwards, or `None` when `id` is not queued. A
-/// `before` that has already left the queue leaves the order unchanged.
 pub(crate) fn move_before<T: QueueEntry>(
     queue: &mut VecDeque<T>,
     thread: &ThreadId,
@@ -140,9 +115,6 @@ pub(crate) fn move_before<T: QueueEntry>(
     Ok(Some(order(queue, thread)))
 }
 
-/// The event announcing `thread`'s queue order, for a provider that put an
-/// item somewhere other than the back (a send that goes first through a
-/// held queue), so the UI and the saved queue follow.
 pub(crate) fn reordered<T: QueueEntry>(queue: &VecDeque<T>, thread: &ThreadId) -> super::ProviderRuntimeEvent {
     super::ProviderRuntimeEvent::QueuedTurnsReordered {
         thread_id: thread.clone(),
@@ -150,7 +122,6 @@ pub(crate) fn reordered<T: QueueEntry>(queue: &VecDeque<T>, thread: &ThreadId) -
     }
 }
 
-/// `thread`'s queued ids in dispatch order.
 pub(crate) fn order<T: QueueEntry>(queue: &VecDeque<T>, thread: &ThreadId) -> Vec<String> {
     queue
         .iter()
@@ -201,7 +172,6 @@ mod tests {
         assert_eq!(edit(&mut q, &t("t"), "a", " fix all ").unwrap().as_deref(), Some("fix all"));
         assert_eq!(q[0].1.text, "<mode>plan</mode>\n\nfix all");
         assert_eq!(q[0].1.display_text.as_deref(), Some("fix all"));
-        // A command would become prose behind the framing.
         assert!(edit(&mut q, &t("t"), "a", "/compact").is_err());
 
         assert!(edit(&mut q, &t("t"), "b", "/compact later").unwrap().is_some());
@@ -224,7 +194,6 @@ mod tests {
         assert_eq!(move_before(&mut q, &t("t"), "c", Some("a"), None).unwrap().unwrap(), ["c", "a", "b"]);
         assert_eq!(move_before(&mut q, &t("t"), "c", None, None).unwrap().unwrap(), ["a", "b", "c"]);
         assert_eq!(move_before(&mut q, &t("t"), "a", Some("c"), None).unwrap().unwrap(), ["b", "a", "c"]);
-        // A target that already left the queue changes nothing.
         assert_eq!(move_before(&mut q, &t("t"), "a", Some("gone"), None).unwrap().unwrap(), ["b", "a", "c"]);
         assert_eq!(move_before(&mut q, &t("t"), "gone", None, None).unwrap(), None);
     }
@@ -245,7 +214,6 @@ mod tests {
         let mut q = queue(&[("m", "t"), ("a", "t")]);
         assert!(move_before(&mut q, &t("t"), "m", None, Some("m")).is_err());
         assert!(move_before(&mut q, &t("t"), "a", Some("m"), Some("m")).is_err());
-        // Once it is no longer at the front, it does not pin anything.
         let mut q = queue(&[("a", "t"), ("m", "t")]);
         assert!(move_before(&mut q, &t("t"), "m", Some("a"), Some("m")).is_ok());
     }

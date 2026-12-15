@@ -26,21 +26,11 @@ import {
 import type { AgentChatProviderKind } from "@/tauri/types";
 
 interface Props {
-  /** Chat-capability provider kind, or `null` for Gemini (no favorites
-   *  store key — Gemini's list is short enough not to need them). */
   providerKind: AgentChatProviderKind | null;
-  /** Models offered for the selected agent. */
   models: LaunchModel[];
-  /** True while the capability harvest is still in flight. */
   loading?: boolean;
-  /** The user's explicit model override, or `null` for the agent default. */
   selectedModel: string | null;
-  /** Set the model, or `null` to reset to the agent default. Picking
-   *  `null` (the "Default" row) also clears reasoning/context upstream. */
   onModelChange: (model: string | null) => void;
-  /** Extra classes for the trigger button. Lets a non-composer host (e.g.
-   *  the preset editor, a settings form) override the default rounded-full
-   *  pill to match surrounding form fields. */
   triggerClassName?: string;
 }
 
@@ -50,11 +40,6 @@ interface Props {
  *  WebKit recipe: the two rendered differently on WebKitGTK. */
 const SCROLLBAR = "thin-scrollbar";
 
-/** A `data-slot="command-shortcut"` element makes shadcn's `CommandItem`
- *  suppress the checkmark it auto-appends (`command.tsx`). The picker
- *  renders its own trailing slot, so the auto-check must be out of the
- *  layout entirely — otherwise it claims the right edge and the star
- *  can never line up with it. `hidden` keeps it out of the flex flow. */
 function SuppressAutoCheck() {
   return <span data-slot="command-shortcut" className="hidden" aria-hidden />;
 }
@@ -69,26 +54,6 @@ function matchesQuery(model: LaunchModel, query: string): boolean {
   );
 }
 
-/**
- * Launch-time model picker for the New Workspace dialog.
- *
- * Models only — reasoning and context are attributes of the chosen
- * model and live in the sibling `LaunchReasoningPicker` pill (mirroring
- * the chat composer's `ModelPicker` + `ReasoningPicker` split). Picking
- * a model closes the popover; the reasoning/context pill then appears
- * next to this one.
- *
- * Renders a compact pill next to the agent picker. The popover adapts
- * to list size: a short list (Claude, Codex, Gemini) is a flat
- * glanceable list; a long federated list (OpenCode) gains a search
- * box, per-`subProvider` group headers, and star-to-favorite rows.
- *
- * Every row ends in one fixed-width trailing slot at the right edge —
- * a favorite star on model rows, a checkmark on the Default row — so the
- * two line up in a single column. The selected model row is marked by a
- * background tint (the star keeps the slot). "Default" leaves the choice
- * to the agent and emits no flag.
- */
 export function LaunchModelPicker({
   providerKind,
   models,
@@ -115,9 +80,6 @@ export function LaunchModelPicker({
     [models, query],
   );
 
-  // Favorited models bubble into their own group; the rest stay in
-  // their normal (sub-provider) grouping. A model is never rendered
-  // twice — cmdk needs unique item values.
   const { favorites, grouped } = useMemo(() => {
     const favs: LaunchModel[] = [];
     const rest: LaunchModel[] = [];
@@ -142,8 +104,6 @@ export function LaunchModelPicker({
     return models.find((m) => m.id === selectedModel)?.label ?? selectedModel;
   }, [models, selectedModel]);
 
-  /** A simple right-edge row: label + a checkmark in the shared
-   *  trailing slot. Used for the "Default" row. */
   const renderChoiceRow = (
     key: string,
     value: string,
@@ -186,8 +146,6 @@ export function LaunchModelPicker({
         key={model.id}
         value={`model:${model.id}`}
         data-checked={isSelected ? "true" : undefined}
-        // Close on pick: reasoning/context now live in a sibling pill,
-        // so a model choice completes this popover's job.
         onSelect={() => {
           onModelChange(model.id);
           setOpen(false);
@@ -213,8 +171,6 @@ export function LaunchModelPicker({
             </span>
           ) : null}
         </div>
-        {/* Trailing slot — identical size-5 box on every row, so the
-            star here lines up with the checkmark on the rows above. */}
         {showFavorites ? (
           <button
             type="button"
@@ -273,18 +229,10 @@ export function LaunchModelPicker({
               placeholder={`Search ${models.length} models…`}
             />
           ) : null}
-          {/* `onWheel` stops the wheel event before it reaches the
-              enclosing modal Dialog's scroll-lock (`react-remove-scroll`),
-              which would otherwise swallow it and freeze the list.
-              Same fix `project-picker.tsx` uses for its in-dialog list. */}
           <CommandList
             className={cn("max-h-[340px] overflow-y-auto", SCROLLBAR)}
             onWheel={(e) => e.stopPropagation()}
           >
-            {/* One master "Default" — resets to the agent's own default
-                (and clears reasoning/context upstream via
-                `onModelChange(null)`). Checked when no model is
-                overridden. */}
             <CommandGroup>
               {renderChoiceRow(
                 "default-all",

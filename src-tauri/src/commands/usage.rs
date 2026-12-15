@@ -1,14 +1,3 @@
-//! Read side of the usage ledger — the query surface behind
-//! Settings → Usage.
-//!
-//! The ledger is a materialized cache of provider-owned local history; this
-//! module only reads and aggregates it.
-//! Aggregation is a pure function over the rows so it can be unit-tested
-//! without a database, and so the three views the dashboard needs
-//! (time buckets, provider lanes, headline totals) are guaranteed to be
-//! three slices of exactly the same data rather than three queries that
-//! have to agree by hand.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -18,20 +7,11 @@ use tauri::State;
 use crate::agent_provider::{PlanAuthMode, PlanUsageWindow, PlanWindowKind};
 use crate::database::{DatabaseStore, UsageLedgerRow};
 
-/// Live plan-quota readings, keyed by provider.
-///
-/// Deliberately in-memory and **not** persisted. A quota reading is a
-/// level whose meaning decays in minutes: a snapshot replayed from disk
-/// after a restart would show confidently wrong bars, which is worse
-/// than showing none. The store repopulates as soon as a session runs,
-/// and the dashboard renders no meters for a provider it has not heard
-/// from.
 #[derive(Default)]
 pub struct PlanQuotaStore {
     inner: Mutex<HashMap<String, ProviderQuota>>,
 }
 
-/// One provider's newest plan-quota snapshot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProviderQuota {
     pub windows: Vec<PlanUsageWindow>,
@@ -39,7 +19,6 @@ pub struct ProviderQuota {
     pub plan_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_mode: Option<PlanAuthMode>,
-    /// When this snapshot landed, unix ms — so the UI can age it out.
     pub received_at_ms: i64,
 }
 
@@ -87,7 +66,6 @@ impl PlanQuotaStore {
         entry.received_at_ms = received_at_ms;
     }
 
-    /// Replace, not merge: no CLI quota is available for this managed route.
     pub(crate) fn replace_chatgpt_route(&self,connected:bool,received_at_ms:i64){
         let Ok(mut map)=self.inner.lock()else{return};
         if connected{map.insert("codex".into(),ProviderQuota{windows:Vec::new(),plan_label:Some("Using ChatGPT plan".into()),auth_mode:Some(PlanAuthMode::Subscription),received_at_ms});}else{map.remove("codex");}
@@ -118,7 +96,6 @@ impl PlanQuotaStore {
         entry.received_at_ms = received_at_ms;
     }
 
-    /// Snapshot of everything known, for the dashboard query.
     pub fn snapshot(&self) -> HashMap<String, ProviderQuota> {
         self.inner
             .lock()
@@ -126,12 +103,6 @@ impl PlanQuotaStore {
             .unwrap_or_default()
     }
 
-    /// The exhausted window with the latest future reset for `provider`,
-    /// as `(resets_at_ms, raw window label)`.
-    ///
-    /// Fallback for providers whose "usage limit hit" signal carries no
-    /// reset time of its own: the last quota reading is the only place the
-    /// provider reported one. See [`blocking_exhausted_reset`].
     pub fn exhausted_reset_for(
         &self,
         provider: &str,
@@ -142,18 +113,12 @@ impl PlanQuotaStore {
     }
 }
 
-/// The streamed name for the weekly bucket of the model included in overage.
-/// A direct read names the same bucket by the model's display name instead.
 const OVERAGE_INCLUDED_EVENT_LABEL: &str = "seven_day_overage_included";
-/// Label prefix the direct read gives model-scoped weekly windows.
 const MODEL_SCOPED_WEEKLY_PREFIX: &str = "Weekly · ";
-/// Label of the streamed overage window, which carries no utilization.
 const STREAMED_OVERAGE_LABEL: &str = "overage";
 
-/// Whether `incoming` is a new reading of the window `existing` describes.
 fn same_window(existing: &PlanUsageWindow, incoming: &PlanUsageWindow) -> bool {
     match incoming.kind {
-        // An account has a single overage bucket, however it is named.
         PlanWindowKind::Overage => existing.kind == PlanWindowKind::Overage,
         PlanWindowKind::Other
             if incoming.label.as_deref() == Some(OVERAGE_INCLUDED_EVENT_LABEL) =>
@@ -168,9 +133,6 @@ fn same_window(existing: &PlanUsageWindow, incoming: &PlanUsageWindow) -> bool {
     }
 }
 
-/// Put `incoming` in place of the window it updates, or add it. Rows in
-/// `skip` were already updated by the same report and are not matched again.
-/// Returns the index of the row `incoming` landed in.
 fn merge_window(
     windows: &mut Vec<PlanUsageWindow>,
     incoming: PlanUsageWindow,
@@ -185,8 +147,6 @@ fn merge_window(
         return windows.len() - 1;
     };
     let existing = &mut windows[index];
-    // The streamed overage window only says overage is in use; its 0% is a
-    // placeholder, not a reading, so it must not erase a real one.
     if incoming.kind == PlanWindowKind::Overage
         && incoming.label.as_deref() == Some(STREAMED_OVERAGE_LABEL)
     {
@@ -195,8 +155,6 @@ fn merge_window(
         }
         return index;
     }
-    // Keep the direct read's display name and length when a streamed update
-    // names the same window more tersely.
     let label = if incoming.label.as_deref() == Some(OVERAGE_INCLUDED_EVENT_LABEL) {
         existing.label.take()
     } else {
@@ -210,8 +168,6 @@ fn merge_window(
     index
 }
 
-/// A window counts as exhausted at or above this percentage. Slightly below
-/// 100 because providers round their reported utilization.
 pub const EXHAUSTED_WINDOW_PCT: f64 = 99.0;
 
 /// All exhausted windows must reset before the account can run again.
@@ -247,16 +203,11 @@ mod chatgpt_quota_tests {
     }
 }
 
-/// One bar in the overview chart.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageBucket {
-    /// Bucket start, unix milliseconds.
     pub start_ms: i64,
-    /// Short axis label (`"14:00"` hourly, `"8"` daily).
     pub label: String,
-    /// Full label for the hover readout (`"Today 14:00"`, `"Aug 8"`).
     pub sub_label: String,
-    /// Per-provider slice of this bucket, provider id → figures.
     pub providers: HashMap<String, BucketSlice>,
 }
 
@@ -266,19 +217,14 @@ pub struct BucketSlice {
     pub cost_usd: f64,
 }
 
-/// One model's contribution inside a provider lane.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelUsage {
     pub model: String,
     pub tokens: i64,
     pub cost_usd: f64,
-    /// Tokens attributable to subagent work. `0` when the model never
-    /// ran as a subagent; the lane renders a "· subagents" note only
-    /// when this is positive.
     pub subagent_tokens: i64,
 }
 
-/// One provider lane.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderUsage {
     pub provider: String,
@@ -288,74 +234,41 @@ pub struct ProviderUsage {
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub cost_usd: f64,
-    /// Distinct threads that produced any usage in range.
     pub session_count: i64,
-    /// Per-model rows, largest first.
     pub models: Vec<ModelUsage>,
 }
 
-/// Headline totals for the selected period.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageTotals {
-    /// API/list-price equivalent. This is an estimate of the work's token
-    /// value, never a claim about what the user was actually charged.
     pub estimated_cost_usd: f64,
     pub total_tokens: i64,
-    /// Share of `total_tokens` served from cache reads, 0.0–1.0.
     pub cache_read_share: f64,
     pub session_count: i64,
 }
 
-/// The token-composition strip: where the period's tokens went.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageComposition {
-    /// Every token the providers processed — the four-way sum.
     pub processed_tokens: i64,
     pub cache_read_tokens: i64,
-    /// Cache reads as a share of *observed input* (input + cache read +
-    /// cache write), 0–1. Input is the only meaningful denominator: a
-    /// cache hit replaces fresh input, never output.
     pub cache_read_share_of_input: f64,
     pub input_tokens: i64,
     pub cache_write_tokens: i64,
     pub output_tokens: i64,
-    /// Subset of `output_tokens`; `0` when no provider in range reported
-    /// a split, which is how the UI decides to hide the sub-note.
     pub reasoning_tokens: i64,
-    /// Estimated dollars saved by caching versus paying full input rate
-    /// for every prompt token.
     pub cache_savings_usd: f64,
-    /// `raw / actual` — how many times the bill would have been without
-    /// caching. `None` when actual spend rounds to nothing, or when no
-    /// model in range could be priced.
     pub cache_savings_multiplier: Option<f64>,
 }
 
-/// How trustworthy the period's cost figures are.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CostConfidence {
-    /// Share of total cost from rows the provider itself priced, 0–1.
     pub provider_reported_share: f64,
-    /// Share of total cost priced from the static table, 0–1.
     pub table_priced_share: f64,
-    /// Share of total cost priced from user overrides, 0–1.
     #[serde(default)]
     pub override_priced_share: f64,
-    /// Share of **tokens** from rows with no price at all, 0–1.
-    ///
-    /// Tokens rather than cost on purpose: an unpriced row contributes
-    /// zero cost, so a cost-share would always read 0% and hide exactly
-    /// the thing this row exists to surface.
     pub unpriced_token_share: f64,
     pub cache_savings_usd: f64,
 }
 
-/// Cost split by the kind of token that incurred it.
-///
-/// Rows priced from known rates (the static table or a user override) split
-/// exactly along those rates. A provider-reported cost is split with the
-/// table's rates as weights when the model is known; otherwise it has no
-/// rates to split by and lands in `unsplit`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CategoryCost {
     pub input: f64,
@@ -375,9 +288,6 @@ impl CategoryCost {
     }
 }
 
-/// A per-model price the user entered, USD per million tokens. Overrides
-/// win over both the static table and provider-reported costs, so a model
-/// the table does not know can be priced, and a stale rate corrected.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PriceOverride {
     pub input: f64,
@@ -407,7 +317,6 @@ impl PriceOverride {
         (input + output + cache_read + cache_write) / 1_000_000.0
     }
 
-    /// Per-category `tokens × rate`, before the per-million scale.
     fn category_weights(&self, row: &UsageLedgerRow) -> [f64; 4] {
         [
             row.input_tokens as f64 * self.input,
@@ -418,7 +327,6 @@ impl PriceOverride {
     }
 }
 
-/// Cost by the source that priced it, USD.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CostSources {
     pub provider_usd: f64,
@@ -426,91 +334,56 @@ pub struct CostSources {
     pub override_usd: f64,
 }
 
-/// The inputs of the cache-savings estimate. All zero for a model the
-/// static table does not know.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CacheSavings {
     pub savings_usd: f64,
-    /// What the table-priced work would have cost with no cache.
     pub uncached_usd: f64,
-    /// What that same work actually cost.
     pub cached_usd: f64,
 }
 
-/// One row of the flat, cross-provider model breakdown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlatModelUsage {
     pub provider: String,
     pub model: String,
     pub tokens: i64,
     pub cost_usd: f64,
-    /// `false` when every row for this model was unpriced — the UI shows
-    /// an em-dash and falls back to a token share.
     pub priced: bool,
-    /// True when any of this model's cost came from the provider's own
-    /// catalogue rather than the static table.
     pub provider_reported: bool,
-    /// True when a user price override priced this model.
     pub price_overridden: bool,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
-    /// Informational subset of `output_tokens`.
     pub reasoning_tokens: i64,
-    /// Tokens from rows with no price at all.
     pub unpriced_tokens: i64,
     pub session_count: i64,
     pub category_cost: CategoryCost,
-    /// The rates this model is priced at (override, else static table), so
-    /// the UI can show them and prefill the price editor.
     pub rates: Option<PriceOverride>,
-    /// Where this model's cost came from. Summed over any subset of
-    /// models it reproduces [`CostConfidence`] for that subset, which is
-    /// how the page recomputes it when providers are filtered out.
     #[serde(default)]
     pub cost_sources: CostSources,
-    /// This model's part of the period's cache savings; sums like
-    /// `cost_sources`.
     #[serde(default)]
     pub cache_savings: CacheSavings,
-    /// This model's slice of every summary bucket, index-aligned with
-    /// [`UsageSummary::buckets`], for the model's own trend chart.
     pub buckets: Vec<BucketSlice>,
 }
 
-/// Everything one Settings → Usage render needs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageSummary {
     pub period: String,
-    /// Inclusive lower bound of the range, unix ms.
     pub start_ms: i64,
-    /// Exclusive upper bound (i.e. "now"), unix ms.
     pub end_ms: i64,
     pub buckets: Vec<UsageBucket>,
     pub providers: Vec<ProviderUsage>,
     pub totals: UsageTotals,
     pub composition: UsageComposition,
-    /// The period's cost split by token kind.
     pub category_cost: CategoryCost,
     pub confidence: CostConfidence,
-    /// Flat cross-provider model breakdown, most expensive first.
     pub models: Vec<FlatModelUsage>,
-    /// Live plan-quota readings, keyed by provider id. Absent providers
-    /// simply have no meters — the dashboard renders nothing rather than
-    /// an empty bar.
     pub quota: HashMap<String, ProviderQuota>,
-    /// The period split by provider account, for providers with more than
-    /// one (see `crate::provider_accounts::usage`). Empty otherwise.
     #[serde(default)]
     pub accounts: Vec<crate::provider_accounts::usage::AccountUsage>,
-    /// When the figures were computed. The ledger is local, so this is
-    /// always "now" — the field exists so the UI can say so honestly
-    /// rather than implying a remote sync that does not happen.
     pub synced_at_ms: i64,
 }
 
-/// The three ranges the period control offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Period {
     Today,
@@ -539,7 +412,6 @@ impl Period {
         }
     }
 
-    /// Bucket width in milliseconds: hourly for today, daily otherwise.
     fn bucket_ms(&self) -> i64 {
         match self {
             Self::Today => HOUR_MS,
@@ -567,11 +439,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Aggregate `rows` into the dashboard's shape.
-///
-/// Pure: `now_ms` is a parameter so tests can pin the window rather than
-/// racing the clock. Rows outside `[start_ms, now_ms)` are ignored, so
-/// the caller can over-fetch safely.
 fn summarize(
     rows: &[UsageLedgerRow],
     period: Period,
@@ -582,9 +449,6 @@ fn summarize(
     summarize_priced(rows, period, now_ms, tz_offset_minutes, quota, &HashMap::new())
 }
 
-/// [`summarize`] with the user's price overrides, which `rows` must already
-/// carry (see [`apply_price_overrides`]); here they only supply the rates
-/// that split costs by type.
 fn summarize_priced(
     rows: &[UsageLedgerRow],
     period: Period,
@@ -596,18 +460,9 @@ fn summarize_priced(
     let bucket_ms = period.bucket_ms();
     let count = period.bucket_count();
     let offset_ms = tz_offset_minutes as i64 * 60_000;
-    // Bucket alignment happens in LOCAL time, then shifts back to real
-    // epoch ms. Aligning on raw epoch would split days at UTC midnight —
-    // 02:00 for a CEST user — and label "Today" with UTC hours.
-    //
-    // The convention: `tz_offset_minutes` is minutes EAST of UTC, i.e.
-    // `-new Date().getTimezoneOffset()` in JS. CEST (UTC+2) is `+120`;
-    // New York in winter (UTC-5) is `-300`.
     let local_now = now_ms + offset_ms;
     let newest_local_start = local_now.div_euclid(bucket_ms) * bucket_ms;
     let local_start = newest_local_start - (count - 1) * bucket_ms;
-    // Bounds are handed back in real epoch ms so row filtering below (and
-    // the caller's SQL window) stays in the same clock as `created_at`.
     let start_ms = local_start - offset_ms;
     let end_ms = newest_local_start + bucket_ms - offset_ms;
 
@@ -616,7 +471,6 @@ fn summarize_priced(
             let local = local_start + i * bucket_ms;
             let (label, sub_label) = bucket_labels(local, period, local_now);
             UsageBucket {
-                // Epoch ms, like every other timestamp on the wire.
                 start_ms: local - offset_ms,
                 label,
                 sub_label,
@@ -625,7 +479,6 @@ fn summarize_priced(
         })
         .collect();
 
-    // Provider accumulators, keyed for stable output ordering later.
     let mut provider_acc: BTreeMap<String, ProviderAcc> = BTreeMap::new();
     let mut all_threads: HashSet<&str> = HashSet::new();
     let mut totals = UsageTotals::default();
@@ -663,9 +516,6 @@ fn summarize_priced(
         acc.cost += cost;
         acc.threads.insert(row.thread_id.clone());
 
-        // An unattributed model is grouped under a single "unknown"
-        // bucket rather than dropped: its tokens are real and must still
-        // sum to the provider's total.
         let model_key_owned = row.model.clone().unwrap_or_else(|| "unknown".to_string());
         let model = acc.models.entry(model_key_owned.clone()).or_default();
         model.tokens += tokens;
@@ -674,7 +524,6 @@ fn summarize_priced(
             model.subagent_tokens += tokens;
         }
 
-        // Flat cross-provider model table + savings input.
         let flat = flat_acc
             .entry((row.provider.clone(), model_key_owned.clone()))
             .or_default();
@@ -712,7 +561,6 @@ fn summarize_priced(
             flat.cost_sources.table_usd += cost;
         }
 
-        // Composition strip.
         composition.processed_tokens += tokens;
         composition.input_tokens += row.input_tokens;
         composition.output_tokens += row.output_tokens;
@@ -720,7 +568,6 @@ fn summarize_priced(
         composition.cache_write_tokens += row.cache_write_tokens;
         composition.reasoning_tokens += row.reasoning_tokens;
 
-        // Cost confidence.
         match row.cost_source.as_deref() {
             Some("provider") => provider_cost += cost,
             Some("table") => table_cost += cost,
@@ -741,22 +588,12 @@ fn summarize_priced(
         0.0
     };
 
-    // Largest lane first — the dashboard reads top-down, and the design
-    // puts the dominant provider at the top.
     let mut providers: Vec<ProviderUsage> = provider_acc
         .into_iter()
         .map(|(provider, acc)| acc.finish(provider))
         .collect();
     providers.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.provider.cmp(&b.provider)));
 
-    // ── cache savings ──
-    //
-    // Per model, price what the SAME work would have cost with no cache
-    // at all: every prompt token at the full input rate, output
-    // unchanged. Only models the static table recognizes take part — a
-    // catalogue-priced model has no raw-rate counterpart to compare
-    // against, so including it would mean inventing one. The figure is
-    // therefore an estimate over a subset, which the UI says out loud.
     let mut raw_total = 0.0_f64;
     let mut actual_for_savings = 0.0_f64;
     let mut savings = 0.0_f64;
@@ -767,9 +604,6 @@ fn summarize_priced(
         let raw = (acc.table_observed_input as f64 * rates.input
             + acc.table_output as f64 * rates.output)
             / 1_000_000.0;
-        // Clamp per model: a model whose actual cost exceeds the
-        // no-cache hypothetical (possible with odd rate tables) must not
-        // subtract from another model's genuine saving.
         acc.cache_savings = CacheSavings {
             savings_usd: (raw - acc.table_cost).max(0.0),
             uncached_usd: raw,
@@ -819,9 +653,6 @@ fn summarize_priced(
         cache_savings_usd: savings,
     };
 
-    // Priced models first by cost, then unpriced by tokens — an
-    // unpriced row has no cost to sort by and would otherwise scatter
-    // through the middle of the table.
     let mut models: Vec<FlatModelUsage> = flat_acc
         .into_iter()
         .map(|((provider, model), acc)| {
@@ -878,7 +709,6 @@ fn summarize_priced(
     }
 }
 
-/// The rates a model is priced at: the user's override, else the table's.
 fn model_rates(model: &str, overrides: &HashMap<String, PriceOverride>) -> Option<PriceOverride> {
     overrides
         .get(model.trim())
@@ -886,12 +716,6 @@ fn model_rates(model: &str, overrides: &HashMap<String, PriceOverride>) -> Optio
         .or_else(|| crate::agent_provider::pricing::lookup(model).map(PriceOverride::from_rates))
 }
 
-/// Split one row's cost across token kinds. See [`CategoryCost`].
-///
-/// The split is proportional to `tokens × rate` and always sums to the
-/// row's recorded cost, so the categories reconcile with every other total
-/// on the page even where the recorded figure includes something the rates
-/// cannot see (a 1-hour cache-write premium, a provider's own pricing).
 fn split_cost(
     row: &UsageLedgerRow,
     cost: f64,
@@ -925,7 +749,6 @@ fn split_cost(
     }
 }
 
-/// Settings key holding the user's per-model price overrides as JSON.
 const PRICE_OVERRIDES_KEY: &str = "usage.price_overrides";
 
 /// Serializes read-modify-write of the overrides map. Tauri runs commands
@@ -940,9 +763,6 @@ fn load_price_overrides(db: &DatabaseStore) -> HashMap<String, PriceOverride> {
         .unwrap_or_default()
 }
 
-/// Re-price rows whose model has a user override. Ledger rows freeze their
-/// cost at import time, so overrides apply on read and never rewrite the
-/// cache: removing an override restores the original figures.
 fn apply_price_overrides(rows: &mut [UsageLedgerRow], overrides: &HashMap<String, PriceOverride>) {
     if overrides.is_empty() {
         return;
@@ -975,8 +795,6 @@ struct ModelAcc {
     subagent_tokens: i64,
 }
 
-/// Cross-provider per-model accumulator for the flat table and the
-/// cache-savings estimate.
 #[derive(Default)]
 struct FlatAcc {
     tokens: i64,
@@ -991,7 +809,6 @@ struct FlatAcc {
     category_cost: CategoryCost,
     buckets: Vec<BucketSlice>,
     price_overridden: bool,
-    /// Savings only compare rows priced by the same static table.
     table_observed_input: i64,
     table_output: i64,
     table_cost: f64,
@@ -1028,22 +845,6 @@ impl ProviderAcc {
     }
 }
 
-/// Axis and hover labels for a bucket.
-///
-/// Formatted here rather than in the frontend so the hourly and daily
-/// cases share one definition of what a bucket *is*. Dates are derived
-/// with plain arithmetic on the unix epoch (a civil-from-days
-/// conversion) — the alternative is a date library dependency for two
-/// label strings.
-///
-/// **`start_ms` and `local_now_ms` are LOCAL-shifted timestamps**, not
-/// epoch ms: the caller has already added the timezone offset, so the hour
-/// and date read here are the user's.
-///
-/// `local_now_ms` exists because the `Today` period is a trailing 24-hour
-/// window, not a calendar day: at 09:00 its oldest fourteen buckets belong
-/// to *yesterday*, and calling them all "Today" mislabels them in the hover
-/// readout, the header range, and the CSV's `bucket_start` column.
 fn bucket_labels(start_ms: i64, period: Period, local_now_ms: i64) -> (String, String) {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -1055,8 +856,6 @@ fn bucket_labels(start_ms: i64, period: Period, local_now_ms: i64) -> (String, S
             let day_name = match days_ago {
                 0 => "Today".to_string(),
                 1 => "Yesterday".to_string(),
-                // Unreachable for a 24-bucket hourly window, but a dated
-                // label beats a wrong one if the period ever widens.
                 _ => {
                     let (_, month, day) = civil_from_days(start_ms.div_euclid(DAY_MS));
                     format!("{} {}", MONTHS[(month - 1) as usize], day)
@@ -1075,11 +874,6 @@ fn bucket_labels(start_ms: i64, period: Period, local_now_ms: i64) -> (String, S
     }
 }
 
-/// Days since the unix epoch → `(year, month, day)`.
-///
-/// Howard Hinnant's `civil_from_days`, the standard branch-free
-/// algorithm behind `std::chrono`. Inlined because pulling a date crate
-/// in to render "Aug 8" would be the larger dependency.
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -1093,7 +887,6 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Aggregate usage for `period` (`"today"` | `"7d"` | `"30d"`).
 #[tauri::command]
 pub async fn usage_summary(
     period: String,
@@ -1104,11 +897,6 @@ pub async fn usage_summary(
     let period = Period::parse(&period)?;
     let tz_offset_minutes = sanitize_tz_offset(tz_offset_minutes);
     let now = now_ms();
-    // Over-fetch by two buckets and let `summarize` do the exact
-    // windowing — the query only needs to be a cheap index range scan,
-    // not the authority on where the window starts. Two rather than one
-    // because the local-time alignment can shift the window by up to a
-    // full bucket in either direction.
     let since = now - (period.bucket_count() + 2) * period.bucket_ms();
     let mut rows = db.usage_rows_since(since)?;
     let overrides = load_price_overrides(&db);
@@ -1130,7 +918,6 @@ pub async fn usage_summary(
     Ok(summary)
 }
 
-/// The user's per-model price overrides.
 #[tauri::command]
 pub async fn usage_price_overrides(
     db: State<'_, DatabaseStore>,
@@ -1138,8 +925,6 @@ pub async fn usage_price_overrides(
     Ok(load_price_overrides(&db))
 }
 
-/// Set (or, with `price: None`, remove) one model's price override.
-/// Returns every override after the change.
 #[tauri::command]
 pub async fn usage_set_price_override(
     model: String,
@@ -1166,20 +951,10 @@ pub async fn usage_set_price_override(
     Ok(overrides)
 }
 
-/// Clamp a client-supplied timezone offset to the range real zones use.
-///
-/// Real offsets span UTC-12:00 to UTC+14:00. Anything outside that is a
-/// bad caller, and letting it through would move the query window by an
-/// arbitrary amount; clamping degrades to UTC-ish behavior instead.
 fn sanitize_tz_offset(minutes: i32) -> i32 {
     minutes.clamp(-12 * 60, 14 * 60)
 }
 
-/// The same data as a CSV the frontend downloads as a blob.
-///
-/// One row per bucket × provider × model, which is the finest grain that
-/// is still meaningful to a human opening it in a spreadsheet (raw
-/// ledger rows would be per-assistant-message and unreadable).
 #[tauri::command]
 pub async fn usage_export_csv(
     period: String,
@@ -1191,9 +966,7 @@ pub async fn usage_export_csv(
     let now = now_ms();
     let since = now - (period.bucket_count() + 2) * period.bucket_ms();
     let mut rows = db.usage_rows_since(since)?;
-    // The export carries the same prices the page shows.
     apply_price_overrides(&mut rows, &load_price_overrides(&db));
-    // The CSV is a history export; live quota levels have no place in it.
     Ok(to_csv(&rows, period, now, tz_offset_minutes))
 }
 
@@ -1207,19 +980,13 @@ fn to_csv(
     let offset_ms = tz_offset_minutes as i64 * 60_000;
     let summary = summarize(rows, period, now, tz_offset_minutes, HashMap::new());
 
-    // Re-group the raw rows on the same bucket boundaries `summarize`
-    // used, so the CSV and the chart cannot disagree.
     let mut grouped: BTreeMap<(i64, String, String), [i64; 6]> = BTreeMap::new();
     let mut costs: BTreeMap<(i64, String, String), f64> = BTreeMap::new();
-    // Provenance is per row; a bucket mixing sources reports "mixed"
-    // rather than silently picking one.
     let mut sources: BTreeMap<(i64, String, String), Option<String>> = BTreeMap::new();
     for row in rows {
         if row.created_at < summary.start_ms || row.created_at >= summary.end_ms {
             continue;
         }
-        // Group on the same LOCAL boundaries the chart uses, so the CSV
-        // and the chart cannot disagree about which day a row is in.
         let bucket = (row.created_at + offset_ms).div_euclid(bucket_ms) * bucket_ms;
         let model = row.model.clone().unwrap_or_else(|| "unknown".to_string());
         let key = (bucket, row.provider.clone(), model);
@@ -1295,24 +1062,16 @@ mod tests {
             cache_write_tokens: tokens[3],
             reasoning_tokens: 0,
             cost_usd: Some(cost),
-            // Every fixture row is table-priced unless a test says
-            // otherwise; matches what Claude/Codex actually emit.
             cost_source: Some("table".into()),
             source: "live".into(),
             account_id: None,
         }
     }
 
-    /// A fixed "now" pinned to an exact UTC midnight, so local-offset
-    /// arithmetic in the timezone tests below reads directly (UTC hour 0
-    /// → hour 2 at UTC+2, hour 19 the previous day at UTC-5).
     const NOW: i64 = 1_799_971_200_000;
-
-    // ── cost by type, per-model detail, price overrides ──
 
     #[test]
     fn table_priced_cost_splits_along_the_rates_and_reconciles() {
-        // claude-opus-4-5: $5 in / $25 out / $0.50 read / $6.25 write.
         let r = row(NOW - 1_000, "claude", "claude-opus-4-5", [1_000_000, 1_000_000, 0, 0], 30.0);
         let s = summarize(&[r], Period::Today, NOW, 0, HashMap::new());
         let c = &s.category_cost;
@@ -1349,7 +1108,6 @@ mod tests {
         assert_eq!(m.rates.map(|r| r.input), Some(5.0));
         assert_eq!(m.buckets.len(), s.buckets.len());
         assert_eq!(m.buckets.iter().map(|b| b.tokens).sum::<i64>(), m.tokens);
-        // NOW is a bucket boundary, so NOW - 1s lands in the second-newest bucket.
         assert!((m.buckets[22].cost_usd - 1.0).abs() < 1e-9);
         assert!((m.buckets[20].cost_usd - 2.0).abs() < 1e-9);
     }
@@ -1368,7 +1126,6 @@ mod tests {
         apply_price_overrides(&mut rows, &overrides);
         assert_eq!(rows[0].cost_usd, Some(4.0));
         assert_eq!(rows[0].cost_source.as_deref(), Some("override"));
-        // A model without an override keeps its frozen table price.
         assert_eq!(rows[1].cost_usd, Some(5.0));
 
         let s = summarize_priced(&rows, Period::Today, NOW, 0, HashMap::new(), &overrides);
@@ -1402,7 +1159,6 @@ mod tests {
             assert_eq!(s.period, raw);
         }
         assert!(Period::parse("all").is_err());
-        // Daily for 90d, like 7d/30d — and the window spans 90 days.
         let s = summarize(&[], Period::Days90, NOW, 0, HashMap::new());
         assert_eq!(s.end_ms - s.start_ms, 90 * DAY_MS);
     }
@@ -1412,7 +1168,6 @@ mod tests {
         let s = summarize(
             &[
                 row(NOW, "claude", "claude-opus-4-5", [10, 5, 0, 0], 1.0),
-                // Two days back.
                 row(NOW - 2 * DAY_MS, "claude", "claude-opus-4-5", [7, 3, 0, 0], 0.5),
             ],
             Period::Days7,
@@ -1480,7 +1235,7 @@ mod tests {
         let mut a = row(NOW, "claude", "m", [10, 0, 0, 0], 0.0);
         a.thread_id = "t1".into();
         let mut b = row(NOW, "claude", "m", [10, 0, 0, 0], 0.0);
-        b.thread_id = "t1".into(); // same thread, second increment
+        b.thread_id = "t1".into();
         let mut c = row(NOW, "codex", "m", [10, 0, 0, 0], 0.0);
         c.thread_id = "t2".into();
         let s = summarize(&[a, b, c], Period::Today, NOW, 0, HashMap::new());
@@ -1499,7 +1254,6 @@ mod tests {
         );
         assert_eq!(s.totals.total_tokens, 100);
         assert!((s.totals.cache_read_share - 0.5).abs() < 1e-9);
-        // No rows must not divide by zero.
         assert_eq!(summarize(&[], Period::Today, NOW, 0, HashMap::new()).totals.cache_read_share, 0.0);
     }
 
@@ -1530,19 +1284,10 @@ mod tests {
         assert_eq!(p.tokens, 15);
     }
 
-    // ── timezone ──
-
-    /// `NOW` is a UTC day boundary, so a positive offset must push the
-    /// newest daily bucket into the NEXT local day, and a negative offset
-    /// pulls the boundary the other way.
     #[test]
     fn daily_buckets_split_at_local_midnight() {
         for (offset, later) in [
-            // UTC+2 (CEST). 00:30 UTC is 02:30 local on the SAME day;
-            // 23:00 UTC is 01:00 local on the NEXT day.
             (120, NOW + 23 * HOUR_MS),
-            // UTC-5 (New York, winter). 00:30 UTC is 19:30 local the
-            // PREVIOUS day; 06:00 UTC is 01:00 local the same day.
             (-300, NOW + 6 * HOUR_MS),
         ] {
             let s = summarize(
@@ -1555,38 +1300,27 @@ mod tests {
                 offset,
                 HashMap::new(),
             );
-            // The two rows must land in different buckets — under UTC
-            // bucketing they would share one.
             let occupied = s.buckets.iter().filter(|b| !b.providers.is_empty()).count();
             assert_eq!(occupied, 2, "local midnight split them at offset {offset}");
             assert_eq!(s.totals.total_tokens, 17);
         }
     }
 
-    /// Hourly labels must read as the user's local clock, not UTC.
     #[test]
     fn hour_labels_follow_the_local_clock() {
-        // NOW is a UTC day boundary, so UTC hour 0.
         let utc = summarize(&[], Period::Today, NOW, 0, HashMap::new());
         assert_eq!(utc.buckets.last().unwrap().label, "0:00");
 
-        // UTC+2 → the same instant is 02:00 local.
         let east = summarize(&[], Period::Today, NOW, 120, HashMap::new());
         assert_eq!(east.buckets.last().unwrap().label, "2:00");
         assert_eq!(east.buckets.last().unwrap().sub_label, "Today 2:00");
 
-        // UTC-5 → 19:00 local, on the previous day.
         let west = summarize(&[], Period::Today, NOW, -300, HashMap::new());
         assert_eq!(west.buckets.last().unwrap().label, "19:00");
     }
 
-    /// "Today" is a trailing 24-hour window, so most of it is usually
-    /// yesterday. Labelling every bucket "Today" mislabels the hover
-    /// readout, the header range, and the CSV's `bucket_start` column.
     #[test]
     fn today_window_names_the_previous_day_correctly() {
-        // NOW is local midnight at UTC+0, so the newest bucket is the only
-        // one belonging to the current day.
         let s = summarize(&[], Period::Today, NOW, 0, HashMap::new());
         assert_eq!(s.buckets.last().unwrap().sub_label, "Today 0:00");
         assert_eq!(s.buckets[0].sub_label, "Yesterday 1:00");
@@ -1596,7 +1330,6 @@ mod tests {
             1,
         );
 
-        // Midday: the split lands mid-window, and both halves are named.
         let noon = NOW + 12 * HOUR_MS;
         let s = summarize(&[], Period::Today, noon, 0, HashMap::new());
         assert_eq!(s.buckets[0].sub_label, "Yesterday 13:00");
@@ -1608,20 +1341,15 @@ mod tests {
         );
     }
 
-    /// The window bounds stay in real epoch ms, so row filtering and the
-    /// caller's SQL range keep the same clock as `created_at`.
     #[test]
     fn window_bounds_remain_epoch_ms() {
         let s = summarize(&[], Period::Today, NOW, 120, HashMap::new());
-        // 24 hourly buckets, and the newest one contains `NOW`.
         assert_eq!(s.end_ms - s.start_ms, 24 * HOUR_MS);
         assert!(s.start_ms <= NOW && NOW < s.end_ms);
-        // Bucket starts are epoch ms too, spaced one hour apart.
         assert_eq!(s.buckets[1].start_ms - s.buckets[0].start_ms, HOUR_MS);
         assert_eq!(s.buckets[0].start_ms, s.start_ms);
     }
 
-    /// A nonsense offset must not move the query window arbitrarily.
     #[test]
     fn tz_offset_is_clamped_to_real_zones() {
         assert_eq!(sanitize_tz_offset(0), 0);
@@ -1632,7 +1360,6 @@ mod tests {
         assert_eq!(sanitize_tz_offset(-99_999), -12 * 60);
     }
 
-    /// The CSV groups on the same local boundaries as the chart.
     #[test]
     fn csv_groups_on_local_boundaries_too() {
         let late = NOW + 23 * HOUR_MS;
@@ -1645,11 +1372,8 @@ mod tests {
             late,
             120,
         );
-        // Two distinct local days → two rows, not one merged row.
         assert_eq!(csv.trim().lines().count(), 3, "header + two day rows");
     }
-
-    // ── plan quota store + detected billing ──
 
     fn window(kind: PlanWindowKind, pct: f64) -> PlanUsageWindow {
         PlanUsageWindow {
@@ -1661,16 +1385,11 @@ mod tests {
         }
     }
 
-    /// The two halves of Codex's story arrive in separate events —
-    /// plan/auth from `account/read`, windows from `rateLimits/*`. A
-    /// blind overwrite would let each erase the other.
     #[test]
     fn store_merges_partial_snapshots_instead_of_clobbering() {
         let store = PlanQuotaStore::default();
-        // account/read: auth + label, no windows.
         store.record("codex", vec![], Some("ChatGPT Pro".into()),
                      Some(PlanAuthMode::Subscription), 100);
-        // rateLimits: windows, no auth.
         store.record("codex", vec![window(PlanWindowKind::FiveHour, 41.0)], None, None, 200);
 
         let snap = store.snapshot();
@@ -1681,7 +1400,6 @@ mod tests {
         assert_eq!(codex.received_at_ms, 200);
     }
 
-    /// Within a window the newest wins — a snapshot is a level, not a sum.
     #[test]
     fn store_replaces_a_window_with_its_fresh_reading() {
         let store = PlanQuotaStore::default();
@@ -1699,8 +1417,6 @@ mod tests {
         }
     }
 
-    /// Claude streams one window per event; it must update that window and
-    /// keep the others a direct read established.
     #[test]
     fn a_single_window_update_keeps_the_other_windows() {
         let store = PlanQuotaStore::default();
@@ -1795,9 +1511,7 @@ mod tests {
         };
         let now = 1_000;
         let windows = vec![
-            // Not exhausted — ignored even though it resets soonest.
             at(PlanWindowKind::Other, 50.0, Some(1_100), "a"),
-            // Exhausted but already reset — ignored.
             at(PlanWindowKind::Other, 100.0, Some(900), "b"),
             at(PlanWindowKind::SevenDay, 100.0, Some(9_000), "seven_day"),
             at(PlanWindowKind::FiveHour, 99.2, Some(5_000), "five_hour"),
@@ -1819,7 +1533,6 @@ mod tests {
         assert_eq!(store.exhausted_reset_for("claude", now), None);
     }
 
-    /// Cost estimation and subscription quota are deliberately independent.
     #[test]
     fn summary_reports_api_equivalent_cost_alongside_quota() {
         let mut quota = HashMap::new();
@@ -1844,8 +1557,6 @@ mod tests {
         assert_eq!(s.quota["claude"].plan_label.as_deref(), Some("Max 20x"));
     }
 
-    // ── composition strip ──
-
     #[test]
     fn composition_splits_the_period_by_where_tokens_went() {
         let s = summarize(
@@ -1861,14 +1572,11 @@ mod tests {
         assert_eq!(c.output_tokens, 50);
         assert_eq!(c.cache_read_tokens, 800);
         assert_eq!(c.cache_write_tokens, 40);
-        // Denominator is OBSERVED INPUT (100 + 800 + 40), not all tokens
-        // — a cache hit replaces input, never output.
         assert!((c.cache_read_share_of_input - 800.0 / 940.0).abs() < 1e-9);
     }
 
     #[test]
     fn composition_reports_reasoning_only_when_a_provider_split_it() {
-        // Claude never reports a split.
         let claude = summarize(
             &[row(NOW, "claude", "claude-opus-4-5", [10, 10, 0, 0], 0.0)],
             Period::Today,
@@ -1882,33 +1590,25 @@ mod tests {
         r.reasoning_tokens = 25;
         let codex = summarize(&[r], Period::Today, NOW, 0, HashMap::new());
         assert_eq!(codex.composition.reasoning_tokens, 25);
-        // …and it stays INSIDE output, never added to the total.
         assert_eq!(codex.composition.processed_tokens, 50);
         assert_eq!(codex.composition.output_tokens, 40);
     }
 
-    /// Savings price the same work with no cache at all: every prompt
-    /// token at full input rate.
     #[test]
     fn cache_savings_compare_against_the_uncached_list_price() {
-        // sonnet: $3/Mtok input, $15/Mtok output.
-        // 1M observed input (of which 900k was cache reads) + 100k output.
         let mut r = row(NOW, "claude", "claude-sonnet-4-5", [100_000, 100_000, 900_000, 0], 0.0);
-        // Actual cost: 100k fresh input @3 + 100k output @15 + 900k reads @0.3
         r.cost_usd = Some(0.3 + 1.5 + 0.27);
         let s = summarize(&[r], Period::Today, NOW, 0, HashMap::new());
-        // Raw = 1M input @3 + 100k output @15 = 3.0 + 1.5 = 4.5
         let actual = 0.3 + 1.5 + 0.27;
         assert!((s.composition.cache_savings_usd - (4.5 - actual)).abs() < 1e-6);
         let mult = s.composition.cache_savings_multiplier.unwrap();
         assert!((mult - 4.5 / actual).abs() < 1e-6);
     }
 
-    /// Never negative, per model, and no multiplier when nothing was spent.
     #[test]
     fn cache_savings_clamp_at_zero_and_omit_an_undefined_multiplier() {
         let mut r = row(NOW, "claude", "claude-sonnet-4-5", [10, 10, 0, 0], 0.0);
-        r.cost_usd = Some(500.0); // absurdly above any raw price
+        r.cost_usd = Some(500.0);
         let s = summarize(&[r.clone()], Period::Today, NOW, 0, HashMap::new());
         assert_eq!(s.composition.cache_savings_usd, 0.0);
 
@@ -1917,8 +1617,6 @@ mod tests {
         assert!(s.composition.cache_savings_multiplier.is_none());
     }
 
-    /// A model the static table cannot price has no raw-rate
-    /// counterpart, so it sits out of the savings estimate entirely.
     #[test]
     fn cache_savings_exclude_models_with_no_table_rates() {
         let mut r = row(NOW, "opencode", "openrouter/kimi-k2", [1_000_000, 0, 0, 0], 2.0);
@@ -1927,8 +1625,6 @@ mod tests {
         assert_eq!(s.composition.cache_savings_usd, 0.0);
         assert!(s.composition.cache_savings_multiplier.is_none());
     }
-
-    // ── cost confidence ──
 
     #[test]
     fn confidence_splits_cost_by_source_and_tokens_by_unpriced() {
@@ -1949,14 +1645,9 @@ mod tests {
         let c = &s.confidence;
         assert!((c.provider_reported_share - 0.75).abs() < 1e-9, "3 of $4");
         assert!((c.table_priced_share - 0.25).abs() < 1e-9);
-        // Unpriced is a TOKEN share — a cost share would always be 0 and
-        // hide the very thing this row exists to show.
         assert!((c.unpriced_token_share - 800.0 / 1000.0).abs() < 1e-9);
     }
 
-    /// The page rebuilds confidence and savings for a filtered set of
-    /// providers from the model rows, so the rows must add back up to the
-    /// period's own figures.
     #[test]
     fn model_cost_sources_and_savings_sum_to_the_period() {
         let mut provider_row = row(NOW, "opencode", "anthropic/x", [100, 0, 0, 0], 3.0);
@@ -2000,8 +1691,6 @@ mod tests {
         assert_eq!(c.unpriced_token_share, 0.0);
     }
 
-    // ── flat model table ──
-
     #[test]
     fn flat_models_span_providers_and_sort_priced_first_by_cost() {
         let mut unpriced = row(NOW, "opencode", "openrouter/kimi-k2", [9_000, 0, 0, 0], 0.0);
@@ -2019,7 +1708,6 @@ mod tests {
             HashMap::new(),
         );
         let names: Vec<&str> = s.models.iter().map(|m| m.model.as_str()).collect();
-        // Priced by cost desc, then the unpriced row last.
         assert_eq!(names, vec!["gpt-5-codex", "claude-opus-4-5", "openrouter/kimi-k2"]);
         assert_eq!(s.models[0].provider, "codex");
         assert!(s.models[0].priced);
@@ -2054,10 +1742,6 @@ mod tests {
         assert!(lines[1].ends_with("table"));
     }
 
-    // ── provider-history inclusion ──
-
-    /// Every provider-history row counts independent of which app launched
-    /// it, and blends into the existing provider lane (and the CSV).
     #[test]
     fn imported_rows_count_and_blend_into_the_provider_lane() {
         let mut imported = row(NOW, "claude", "cli-model", [100, 0, 0, 0], 2.0);
@@ -2080,7 +1764,6 @@ mod tests {
     fn civil_from_days_matches_known_dates() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(19_723), (2024, 1, 1));
-        // 2024 was a leap year — the day after Feb 28 is Feb 29.
         assert_eq!(civil_from_days(19_782), (2024, 2, 29));
     }
 
@@ -2098,7 +1781,6 @@ mod tests {
         );
         let lines: Vec<&str> = csv.trim().lines().collect();
         assert!(lines[0].starts_with("bucket_start,provider,model,"));
-        // Two claude rows collapse into one; opencode is its own row.
         assert_eq!(lines.len(), 3);
         assert!(lines.iter().any(|l| l.contains("claude-opus-4-5") && l.contains(",17,")));
         assert!(lines.iter().any(|l| l.contains("2.0000")));

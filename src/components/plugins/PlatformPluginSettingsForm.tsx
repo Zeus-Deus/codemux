@@ -17,18 +17,11 @@ import {
   usePluginSettingsSaving,
 } from "./plugin-settings-drafts";
 
-/** Compact geometry on a phone, where buttons grow to 44px; the hit area stays that large. */
 export const COMPACT_SWITCH = "min-h-0! after:-inset-y-3.5";
 
-/** Whether the host holds a value for a secret. Secrets are never echoed, only marked. */
 const hasStoredSecret = (installation: PluginInstallation, key: string) =>
   installation.storedSecrets?.includes(key) === true;
 
-/**
- * A plugin's settings, edited in place. Edits apply only on Save, and only
- * the values the user changed; while nothing is edited the form follows the
- * stored values, so a change made elsewhere shows up instead of a stale one.
- */
 export function PlatformPluginSettingsForm({ installation }: { installation: PluginInstallation }) {
   const { manifest, installationId } = installation;
   const idPrefix = useId();

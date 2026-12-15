@@ -1,18 +1,9 @@
 import { cn } from "@/lib/utils";
 import type { ThemeDefinition, ThemeScheme } from "@/lib/themes";
 
-/**
- * The theme picker's identity mark: the theme's raised surface and its brand
- * accent as two overlapping discs. Small enough for a 40px palette row, and
- * legible at settings-row scale.
- */
 export function ThemeCoins({ theme, size }: { theme: ThemeDefinition; size: number }) {
   const disc = { width: size, height: size };
   return (
-    // The hairlines are the *applied* theme's ink, not a fixed white and
-    // black: a light theme's near-white surface disc needs a dark edge to
-    // exist at all on a light page, and a dark one needs a light edge on a
-    // dark page. `foreground` flips with the page, so both stay drawn.
     <span className="flex flex-none items-center" aria-hidden="true">
       <span
         className="rounded-full border border-line-strong"
@@ -26,16 +17,6 @@ export function ThemeCoins({ theme, size }: { theme: ThemeDefinition; size: numb
   );
 }
 
-/**
- * A theme's scheme, said out loud.
- *
- * Light is a property of a theme rather than a switch beside the picker, so
- * the only place it can be read is on the theme itself — quiet enough to
- * ignore when every row says the same thing, and there when one doesn't.
- *
- * Takes the scheme rather than a theme so the Marketplace list, which only
- * has what an extension's manifest declared, prints the same badge.
- */
 export function ThemeSchemeBadge({
   scheme,
   className,
@@ -55,7 +36,6 @@ export function ThemeSchemeBadge({
   );
 }
 
-/** The four ANSI hues a theme row shows as proof the terminal changes too. */
 export function ThemeAnsiDots({ theme }: { theme: ThemeDefinition }) {
   return (
     <span className="flex flex-none gap-0.75" aria-hidden="true">

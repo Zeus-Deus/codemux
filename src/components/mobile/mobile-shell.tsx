@@ -85,7 +85,6 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
     store.setActiveDraft(next.draftId);
     setHome(false);
   };
-  // Shared commands and project actions also enter the GUI flow on mobile.
   useEffect(() => {
     if (!newWorkspaceOpen) return;
     startChat(newWorkspaceProjectDir);
@@ -175,14 +174,10 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
             <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
           </button>
         ) : (
-          // With no back button on the list, inset the title to the
-          // content's 16px edge instead of the header's 8px.
           <div className={cn("min-w-0 flex-1 truncate font-semibold", home && "pl-2")}>
             {home ? "Workspaces" : "New workspace"}
           </div>
         )}
-        {/* The list's title and its one primary action live in the app bar,
-            so the first workspace row starts right under the search. */}
         {home && (
           <button aria-label="New workspace" onClick={() => startChat()}>
             <Plus size={20} />
@@ -361,8 +356,6 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
   );
 }
 
-/** The active session's name, unless it only repeats the workspace title (a
- *  terminal tab is named after its workspace) — then the branch says more. */
 function sessionSubtitle(workspace: WorkspaceSnapshot) {
   const tab = workspace.tabs.find((t) => t.tab_id === workspace.active_tab_id);
   if (tab && tab.title !== workspace.title) return tab.title;

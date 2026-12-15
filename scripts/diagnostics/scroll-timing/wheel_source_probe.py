@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 
-# The isolated fixture needs SHM on the NVIDIA machine used for these probes.
 os.environ.setdefault("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1")
 import gi
 
@@ -44,7 +43,6 @@ def main():
     window.add(view)
     pointer = Gdk.Display.get_default().get_default_seat().get_pointer()
     assert pointer.get_source() == Gdk.InputSource.MOUSE
-    # input-source is construct-only: create a separate unregistered device.
     touchpad = GObject.new(
         pointer.__gtype__, name="CodeMux temporary touchpad source",
         type=Gdk.DeviceType.SLAVE, input_source=Gdk.InputSource.TOUCHPAD,

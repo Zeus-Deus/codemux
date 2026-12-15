@@ -8,8 +8,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 use tauri::{AppHandle, Emitter, Runtime};
 
-/// Default worktree include patterns when no `.codemuxinclude` file or project
-/// setting is configured.
 pub const DEFAULT_WORKTREE_INCLUDES: &[&str] = &[".env", ".env.*", ".env.local"];
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,8 +32,6 @@ struct SetupComplete {
     workspace_id: String,
 }
 
-/// Build the common environment variables for setup/teardown/run scripts
-/// and terminal PTY sessions.
 pub fn script_env(
     workspace_path: &Path,
     root_path: &Path,
@@ -58,16 +54,11 @@ pub fn script_env(
     vars
 }
 
-/// Allocate a stable port for a workspace based on a hash of its ID.
-/// Uses a range of 3100–6499 (340 slots of 10 ports each).
-/// The port is deterministic for a given workspace ID and will not change
-/// if other workspaces are created or deleted.
 pub fn allocate_workspace_port(workspace_id: &str) -> u16 {
     const BASE_PORT: u16 = 3100;
     const PORT_STRIDE: u16 = 10;
-    const SLOT_COUNT: u16 = 340; // (65535 - 3100) / 10, capped to stay in user range
+    const SLOT_COUNT: u16 = 340;
 
-    // Simple FNV-1a-inspired hash for deterministic port assignment
     let mut hash: u32 = 2166136261;
     for byte in workspace_id.as_bytes() {
         hash ^= *byte as u32;
@@ -78,7 +69,6 @@ pub fn allocate_workspace_port(workspace_id: &str) -> u16 {
     BASE_PORT + slot * PORT_STRIDE
 }
 
-/// Which source provided the worktree include patterns.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum IncludeSource {
@@ -209,8 +199,6 @@ fn copy_worktree_includes(
             std::str::from_utf8(raw_path)
                 .map_err(|error| format!("Invalid worktree include path: {error}"))?,
         );
-        // A nested destination directory can move outside the checkout even
-        // while its handle is open. Automatic copies stay at the held root.
         if !include_nested && path.components().count() != 1 {
             skipped_nested.push(path.to_string_lossy().into_owned());
             continue;
@@ -238,8 +226,6 @@ fn write_patterns<'a>(
     Ok(())
 }
 
-/// Walk one directory component at a time so no ancestor can be a symlink
-/// or Windows reparse point even when its target is inside the checkout.
 fn include_parent(root: &Dir, path: &Path, create: bool) -> io::Result<Dir> {
     let mut directory = root.try_clone()?;
     for component in path.components() {
@@ -317,7 +303,6 @@ fn copy_include(source: &Dir, destination: &Dir, path: &Path) -> io::Result<bool
         Err(error) => return Err(error),
     }
 
-    // Replace an entry atomically without truncating any existing inode.
     let temporary = format!(".codemux-include-{}.tmp", uuid::Uuid::new_v4());
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -340,7 +325,6 @@ fn copy_include(source: &Dir, destination: &Dir, path: &Path) -> io::Result<bool
     }
 }
 
-/// Resolve the git root for a workspace path, with fallback.
 pub fn resolve_root_path(workspace_path: &Path) -> PathBuf {
     find_git_root(workspace_path).unwrap_or_else(|| workspace_path.to_path_buf())
 }
@@ -353,8 +337,6 @@ struct WorktreeIncludesApplied {
     skipped_nested: Vec<String>,
 }
 
-/// Run the full setup pipeline: worktree includes copy + setup scripts.
-/// The caller selects the configuration according to its authority.
 pub fn run_setup_scripts<R: Runtime>(
     workspace_path: &Path,
     workspace_name: &str,
@@ -417,8 +399,6 @@ impl ScriptLocation<'_> {
             if !paths.permits_include_copy() {
                 return Ok(None);
             }
-            // The Git lookup may have waited. Confirm the directories still
-            // match before reading source files or applying the copy.
             paths.check()?;
             let directories = paths
                 .include_directories()
@@ -443,8 +423,6 @@ impl ScriptLocation<'_> {
     }
 }
 
-/// Apply includes and run the selected commands. The guard is checked before
-/// the include copy and again before starting each command.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_setup_pipeline<R: Runtime>(
     location: ScriptLocation<'_>,
@@ -461,7 +439,6 @@ pub(crate) fn run_setup_pipeline<R: Runtime>(
     })?;
     let setting_patterns = config.map_or(&[][..], |config| config.worktree_includes.as_slice());
 
-    // Step 1: Process worktree includes (copy gitignored files from main worktree)
     match location.copy_includes(setting_patterns) {
         Ok(Some(result)) => {
             let _ = app_handle.emit(
@@ -479,8 +456,6 @@ pub(crate) fn run_setup_pipeline<R: Runtime>(
             eprintln!("[codemux::scripts] worktree includes error: {e}");
         }
     }
-
-    // Step 2: Run setup commands
 
     let config = match config {
         Some(c) if !c.setup.is_empty() => c,
@@ -525,14 +500,6 @@ pub enum SetupEvent<'a> {
     Complete,
 }
 
-/// UI-free core of the setup-command runner — shared by the desktop and
-/// the headless daemon's `worktree_create` tool so both paths run
-/// identical commands with identical env (`CODEMUX_ROOT_PATH` /
-/// `CODEMUX_WORKSPACE_PATH` / `CODEMUX_BRANCH` / `CODEMUX_PORT` plus
-/// `CODEMUX_WORKSPACE_NAME` / `CODEMUX_WORKSPACE_ID`). Commands run
-/// sequentially via `sh -c` in `workspace_path`, as agent processes (see
-/// [`run_script_command`]); the first failure stops the pipeline and is
-/// returned as `Err`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_setup_commands(
     workspace_path: &Path,
@@ -556,10 +523,6 @@ pub fn run_setup_commands(
     )
 }
 
-/// [`run_setup_commands`], asking `checkpoint` before each command starts.
-/// Setup runs in the background after a create returned, and a command can
-/// take long: once whoever asked for it lost their authority, no further
-/// command starts, and setup fails as [`stop_setup`] reports.
 #[allow(clippy::too_many_arguments)]
 fn run_checked_setup_commands(
     location: ScriptLocation<'_>,
@@ -626,10 +589,6 @@ fn run_checked_setup_commands(
     Ok(())
 }
 
-/// Ends setup before `command`, the first one that did not start, because
-/// whoever asked for it lost their authority. It is reported as a failed
-/// setup is, as that command's failure, so the person sees which commands
-/// never ran. Returns the error.
 fn stop_setup(command: &str, refusal: &str, notify: &mut dyn FnMut(SetupEvent<'_>)) -> String {
     let stderr = format!("{refusal}\nSetup stopped before this command started.");
     notify(SetupEvent::Failed {
@@ -641,7 +600,6 @@ fn stop_setup(command: &str, refusal: &str, notify: &mut dyn FnMut(SetupEvent<'_
     format!("Setup stopped before `{command}`: {refusal}")
 }
 
-/// Report why the setup guard stopped the pipeline before it began.
 fn report_setup_stopped<R: Runtime>(
     app_handle: &AppHandle<R>,
     workspace_id: &str,
@@ -654,7 +612,6 @@ fn report_setup_stopped<R: Runtime>(
     }
 }
 
-/// Tells the frontend about a workspace's setup.
 fn frontend_events<'a, R: Runtime>(
     app_handle: &'a AppHandle<R>,
     workspace_id: &'a str,
@@ -703,11 +660,6 @@ fn frontend_events<'a, R: Runtime>(
     }
 }
 
-/// Runs locally saved `commands` in order, stopping at the
-/// first failure. It blocks until they finish, so an async caller runs it on
-/// the blocking pool. A command can take long while the close waits: once
-/// whoever asked for the close lost their authority (`checkpoint`), no
-/// further command starts.
 pub(crate) fn run_teardown_scripts(
     paths: &LifecyclePaths,
     workspace_name: &str,
@@ -749,24 +701,9 @@ pub(crate) fn run_teardown_scripts(
     Ok(())
 }
 
-/// The agent-process kinds of setup and teardown commands. Diagnostic only,
-/// like every `CODEMUX_AGENT_PROCESS` value.
 const SETUP_SCRIPT: &str = "setup-script";
 const TEARDOWN_SCRIPT: &str = "teardown-script";
 
-/// Runs one setup or teardown command with `sh -c` in `folder`, its output
-/// captured, and waits for it.
-///
-/// These commands can execute repository content, so each one runs as an
-/// agent process. The env marker and the ancestry
-/// registration make a `codemux` it starts an agent on the control socket,
-/// refused admin commands, never the owner.
-///
-/// The `run` command is not marked. It runs only in the person's own
-/// "Workspace Run" terminal when they press Run (`run_project_dev_command`),
-/// and a person's terminal is the owner, as for anything they type there.
-/// Agents cannot start it: no socket command or tool does, and typing into a
-/// terminal is admin.
 fn run_script_command(
     command: &str,
     location: &ScriptLocation<'_>,
@@ -835,17 +772,11 @@ mod tests {
         );
     }
 
-    /// Setup and teardown commands come from the repository, which agents can
-    /// write, so a `codemux` they start must reach the control socket as an
-    /// agent process: the env marker on every platform, and on Linux the
-    /// registration that still holds once the marker is cleared.
     #[cfg(unix)]
     #[test]
     fn setup_and_teardown_commands_run_as_agent_processes() {
         use std::time::{Duration, Instant};
         let dir = tempfile::tempdir().unwrap();
-        // Each probe reports its pid and env, then holds until `<name>.go`
-        // so the test can check the live process (bounded at 30 s).
         let probe = |name: &str| {
             format!(
                 "{{ echo $$; env; }} > {name}.part && mv {name}.part {name}.out; \
@@ -873,7 +804,6 @@ mod tests {
             }
             let report = fs::read_to_string(&out).unwrap();
             let pid: u32 = report.lines().next().unwrap().trim().parse().unwrap();
-            // Exact: a test run from an agent's shell inherits another value.
             let marker = format!("{}={kind}", crate::control_identity::AGENT_PROCESS_ENV);
             assert!(report.lines().any(|line| line == marker), "the {name} command is not marked `{marker}`:\n{report}");
             assert!(report.lines().any(|line| line == "CODEMUX_WORKSPACE_ID=ws-1"), "its own env stays:\n{report}");
@@ -888,14 +818,11 @@ mod tests {
         }
     }
 
-    /// Once the checkpoint refuses, no further setup or teardown command
-    /// starts, and setup reports the first one it did not start as failed.
     #[cfg(unix)]
     #[test]
     fn setup_and_teardown_commands_stop_where_their_checkpoint_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let commands = vec!["touch one".to_string(), "touch two".to_string()];
-        // Passes once, then refuses as a revoked grant does.
         let once = || {
             let calls = std::sync::atomic::AtomicUsize::new(0);
             Checkpoint::new(move || match calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
@@ -1152,7 +1079,6 @@ mod tests {
         assert_eq!(value(&env_vars, "CODEMUX_PORT").as_deref(), Some("3110"));
 
         let env_vars = script_env(workspace_dir.path(), &root_path, None, None);
-        // COMPOSE_PROJECT_NAME is never set automatically.
         for key in ["CODEMUX_BRANCH", "CODEMUX_PORT", "COMPOSE_PROJECT_NAME"] {
             assert_eq!(value(&env_vars, key), None, "{key}");
         }
@@ -1160,21 +1086,16 @@ mod tests {
 
     #[test]
     fn test_allocate_workspace_port_deterministic() {
-        // Same ID always produces the same port
         let port1 = allocate_workspace_port("ws-abc-123");
         let port2 = allocate_workspace_port("ws-abc-123");
         assert_eq!(port1, port2);
 
-        // Port is in valid range
         assert!(port1 >= 3100);
         assert!(port1 < 6500);
-        // Port is 10-aligned
         assert_eq!(port1 % 10, 0);
 
-        // Different IDs produce different ports (probabilistically)
         let port_a = allocate_workspace_port("workspace-alpha");
         let port_b = allocate_workspace_port("workspace-beta");
-        // Not guaranteed unique, but extremely unlikely to collide for different inputs
         assert_ne!(port_a, port_b);
     }
 
@@ -1187,13 +1108,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        // Set up a git repo so git ls-files works
         git_init(root.path());
 
-        // Create .gitignore so default patterns can match
         fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
 
-        // No .codemuxinclude, no setting patterns — should use defaults
         let result = process_worktree_includes(root.path(), worktree.path(), &[]);
         let result = result.unwrap();
         assert_eq!(result.source, IncludeSource::Defaults);
@@ -1209,7 +1127,6 @@ mod tests {
         fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
         fs::write(root.path().join(".env"), "SECRET=abc").unwrap();
 
-        // No .codemuxinclude file, but setting patterns provided
         let patterns = vec![".env".to_string()];
         let result = process_worktree_includes(root.path(), worktree.path(), &patterns).unwrap();
 
@@ -1230,15 +1147,12 @@ mod tests {
 
         fs::write(root.path().join(".gitignore"), ".env\nconfig/\n").unwrap();
 
-        // Create .codemuxinclude file
         fs::write(root.path().join(".codemuxinclude"), ".env\nconfig/master.key\n").unwrap();
 
-        // Create the gitignored files
         fs::write(root.path().join(".env"), "SECRET=abc").unwrap();
         fs::create_dir_all(root.path().join("config")).unwrap();
         fs::write(root.path().join("config/master.key"), "key123").unwrap();
 
-        // Even though setting patterns are provided, file should win
         let patterns = vec!["something-else".to_string()];
         let result = process_worktree_includes(root.path(), worktree.path(), &patterns).unwrap();
 
@@ -1264,7 +1178,6 @@ mod tests {
         git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
-        // .codemuxinclude asks for files that don't exist
         fs::write(root.path().join(".codemuxinclude"), "nonexistent.txt\n").unwrap();
 
         let result = process_worktree_includes(root.path(), worktree.path(), &[]).unwrap();
@@ -1282,26 +1195,15 @@ mod tests {
         fs::write(root.path().join(".gitignore"), ".env\nsecrets/\n").unwrap();
         fs::write(root.path().join(".codemuxinclude"), ".env\nsecrets/key.pem\n").unwrap();
 
-        // Create .env but NOT secrets/key.pem — simulates a file that was
-        // listed by git ls-files but deleted before the copy step
         fs::write(root.path().join(".env"), "DB_URL=postgres://...").unwrap();
 
         let result = process_worktree_includes(root.path(), worktree.path(), &[]).unwrap();
         assert_eq!(result.source, IncludeSource::File);
-        // Only .env should be copied; the missing file is silently skipped
         assert_eq!(result.copied, vec![".env"]);
         assert!(worktree.path().join(".env").exists());
         assert!(!worktree.path().join("secrets/key.pem").exists());
     }
 
-    /// Regression test for the bug where opening an existing project's main
-    /// branch as a workspace (workspace path == project root) would silently
-    /// truncate `.env` files to zero bytes. The copy step internally called
-    /// `std::fs::copy(src, src)`, and Rust opens the destination with
-    /// `O_TRUNC` before reading the source, so the file was destroyed.
-    ///
-    /// The fix: `process_worktree_includes` short-circuits when root and
-    /// worktree paths resolve to the same directory.
     #[test]
     fn test_worktree_includes_same_root_does_not_truncate() {
         let root = tempfile::tempdir().unwrap();
@@ -1314,17 +1216,14 @@ mod tests {
         fs::write(root.path().join(".env"), env_content).unwrap();
         fs::write(root.path().join(".env.local"), "LOCAL=keep-me").unwrap();
 
-        // Workspace path == project root (the buggy scenario).
         let result = process_worktree_includes(root.path(), root.path(), &[]).unwrap();
 
-        // Nothing was copied — there's no separate destination to copy into.
         assert!(
             result.copied.is_empty(),
             "expected no-op when workspace == root, got copied={:?}",
             result.copied
         );
 
-        // Crucially, the original files must still have their content.
         assert_eq!(
             fs::read_to_string(root.path().join(".env")).unwrap(),
             env_content,
@@ -1337,8 +1236,6 @@ mod tests {
         );
     }
 
-    /// Same-root guard must hold even when an explicit `.codemuxinclude` file
-    /// is present (file source, not defaults).
     #[test]
     fn test_worktree_includes_same_root_with_codemuxinclude_does_not_truncate() {
         let root = tempfile::tempdir().unwrap();
@@ -1369,9 +1266,6 @@ mod tests {
         );
     }
 
-    /// Same-root detection must work through symlinks. If `worktree_path` is a
-    /// symlink to `root_path` (or vice versa), the canonicalized check should
-    /// catch it and skip the copy.
     #[cfg(unix)]
     #[test]
     fn test_worktree_includes_same_root_via_symlink_does_not_truncate() {
@@ -1391,15 +1285,12 @@ mod tests {
         let content = "SYMLINKED=preserved";
         fs::write(root.join(".env"), content).unwrap();
 
-        // root and alias resolve to the same directory after canonicalization.
         let result = process_worktree_includes(&root, &alias, &[]).unwrap();
         assert!(result.copied.is_empty());
 
         assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), content);
     }
 
-    /// Sanity check: with distinct directories, the copy still works
-    /// (the fix must not break the legitimate worktree case).
     #[test]
     fn test_worktree_includes_distinct_paths_still_copies() {
         let root = tempfile::tempdir().unwrap();
@@ -1416,7 +1307,6 @@ mod tests {
             fs::read_to_string(worktree.path().join(".env")).unwrap(),
             "FROM_ROOT=ok"
         );
-        // Source must be untouched too.
         assert_eq!(
             fs::read_to_string(root.path().join(".env")).unwrap(),
             "FROM_ROOT=ok"
@@ -1462,7 +1352,6 @@ mod tests {
         fs::write(root.path().join(".env"), "SECRET=val").unwrap();
         fs::write(root.path().join(".env.local"), "LOCAL=val").unwrap();
 
-        // No file, no settings — defaults should pick up .env and .env.local
         let result = process_worktree_includes(root.path(), worktree.path(), &[]).unwrap();
         assert_eq!(result.source, IncludeSource::Defaults);
         assert!(result.copied.contains(&".env".to_string()));

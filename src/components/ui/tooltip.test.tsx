@@ -19,7 +19,6 @@ function renderTrigger() {
 }
 
 describe("TooltipTrigger focus", () => {
-  // Tab, or arrow-key roving.
   it.each(["Tab", "ArrowDown"])("opens when focus arrives by %s", (key) => {
     const trigger = renderTrigger();
     fireEvent.keyDown(document, { key });
@@ -31,7 +30,6 @@ describe("TooltipTrigger focus", () => {
     "stays shut when a popup focuses it after %s",
     (key) => {
       const trigger = renderTrigger();
-      // Focus moves straight from the opener, as a popup's auto-focus does.
       act(() => screen.getByRole("button", { name: "Open details" }).focus());
       fireEvent.keyDown(document, { key });
       act(() => trigger.focus());

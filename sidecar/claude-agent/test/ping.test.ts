@@ -1,11 +1,3 @@
-// End-to-end tests for the sidecar's `ping` method.
-//
-// Each test spawns `bun run src/main.ts` as a subprocess, exchanges
-// JSON-RPC messages over stdio, and asserts the response shape. The
-// compiled binary is exercised separately from the Rust side (see
-// `src-tauri/tests/integration/sidecar_ping.rs`) — running these via `bun run` keeps
-// the test loop fast.
-
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -24,9 +16,6 @@ interface SpawnedSidecar {
   close: () => Promise<void>;
 }
 
-/** Spawn the sidecar with its source-mode entry point and expose a
- *  stdin writer + stdout line iterator. Caller is responsible for
- *  calling `close()`. */
 function spawnSidecar(): SpawnedSidecar {
   const proc = Bun.spawn(["bun", "run", entryPoint], {
     stdin: "pipe",
@@ -91,14 +80,10 @@ function spawnSidecar(): SpawnedSidecar {
   async function close(): Promise<void> {
     try {
       (proc.stdin as unknown as { end: () => void }).end();
-    } catch {
-      // ignore: already closed
-    }
+    } catch {}
     try {
       await proc.exited;
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
 
   return { proc, writeLine, readLines, readNextJson, readStderr, close };
@@ -117,7 +102,6 @@ describe("ping", () => {
     expect(resp.id).toBe(1);
     expect(resp.result.pong).toBe(true);
     expect(resp.result.echo).toEqual({});
-    // ISO-8601 (with optional fractional seconds and Z suffix).
     expect(resp.result.server_time).toMatch(
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/,
     );
@@ -207,8 +191,6 @@ test.skipIf(
 describe("protocol errors", () => {
   test("notification (no id) does not produce a response", async () => {
     const s = spawnSidecar();
-    // Send a notification — no `id` field — then follow up with a real
-    // request whose response should be the FIRST line on stdout.
     await s.writeLine({ jsonrpc: "2.0", method: "ping", params: { tag: 1 } });
     await s.writeLine({
       jsonrpc: "2.0",
@@ -252,14 +234,10 @@ describe("lifecycle", () => {
     const s = spawnSidecar();
     await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
     await s.readNextJson();
-    // Close stdin; sidecar should exit cleanly.
     (s.proc.stdin as unknown as { end: () => void }).end();
     expect(await s.proc.exited).toBe(0);
     const stderr = await s.readStderr();
     const lines = stderr.split("\n").filter((l) => l.trim() !== "");
-    // Every stderr line must be parseable JSON and carry the expected
-    // fields. This prevents anyone from sneaking a `console.log` into
-    // the code path.
     for (const line of lines) {
       const parsed = JSON.parse(line) as {
         level: string;
@@ -270,9 +248,6 @@ describe("lifecycle", () => {
       expect(typeof parsed.msg).toBe("string");
       expect(typeof parsed.ts).toBe("string");
     }
-    // There should be at least "sidecar started" and "stdin closed,
-    // exiting" — proving we saw the full lifecycle and all of it
-    // stayed on stderr.
     expect(lines.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -284,7 +259,6 @@ describe("lifecycle", () => {
     "SIGTERM causes clean exit with code 0",
     async () => {
       const s = spawnSidecar();
-      // Give main() a beat to install signal handlers.
       await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
       await s.readNextJson();
       s.proc.kill("SIGTERM");
@@ -297,9 +271,6 @@ describe("lifecycle", () => {
 describe("stdio discipline", () => {
   test("stdout carries only valid JSON-RPC, including -32601 and -32700 errors — no log bleed", async () => {
     const s = spawnSidecar();
-    // Hit multiple code paths: happy request, notification, bad
-    // method, malformed json. None should produce a non-JSON stdout
-    // line.
     await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
     await s.writeLine({ jsonrpc: "2.0", method: "ping", params: {} });
     await s.writeLine({ jsonrpc: "2.0", id: 2, method: "no_such" });
@@ -316,9 +287,7 @@ describe("stdio discipline", () => {
     (s.proc.stdin as unknown as { end: () => void }).end();
     await s.proc.exited;
 
-    // Every captured line must have jsonrpc: "2.0".
     for (const env of seen) expect(env.jsonrpc).toBe("2.0");
-    // Responses may arrive in any order; find each by id.
     const unknown = seen.find((env) => env.id === 2)!;
     expect(unknown.error?.code).toBe(-32601);
     expect(unknown.error?.message).toContain("no_such");
@@ -329,7 +298,6 @@ describe("stdio discipline", () => {
 
   test("partial-line writes across chunk boundaries reassemble correctly", async () => {
     const s = spawnSidecar();
-    // Split one logical JSON-RPC frame into several partial writes.
     const frame = JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
@@ -339,7 +307,6 @@ describe("stdio discipline", () => {
     const writer = s.proc.stdin as unknown as { write: (c: string) => number };
     const half = Math.floor(frame.length / 2);
     writer.write(frame.slice(0, half));
-    // Force the runtime to schedule another IO tick between writes.
     await new Promise((r) => setTimeout(r, 10));
     writer.write(frame.slice(half));
 

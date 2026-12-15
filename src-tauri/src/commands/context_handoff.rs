@@ -1,6 +1,3 @@
-//! Continue a saved chat after a terminal context overflow. The delivery
-//! journal owns the retry's native write boundary and the transcript keeps
-//! the original user message identity.
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::agent_control::delivery::{DeliveryPayload, SendContext};
@@ -70,8 +67,6 @@ pub(super) async fn recover<R: Runtime>(app: &AppHandle<R>) {
 }
 
 async fn run<R: Runtime>(app: &AppHandle<R>, handoff: Handoff, recovering: bool) {
-    // A provider can report failure before send_turn has bound its receipt
-    // and saved the user envelope. Wait for that writer before reading them.
     let dispatch = agent_chat::fork_dispatch_guard(app, &handoff.thread_id).await;
     drop(dispatch);
     let db = app.state::<DatabaseStore>();
@@ -178,8 +173,6 @@ async fn retry<R: Runtime>(
     if original.generation != handoff.generation {
         return Ok(());
     }
-    // A late overflow from the replacement turn can arrive ahead of its receipt.
-    // Recheck the retry identity after the receipt and prompt envelope settle.
     if db.context_retry_is_turn(&handoff.thread_id, &handoff.failed_turn)? {
         return Ok(());
     }

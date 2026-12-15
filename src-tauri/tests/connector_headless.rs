@@ -27,8 +27,6 @@ use codemux_lib::mcp_connector;
 use codemux_lib::web_remote::{self, serve::{serve_startup, ServeOptions}};
 use serde_json::{json, Value};
 
-/// Point every state-dir resolver at `tmp` and defuse boot side effects a
-/// headless test should not perform. Must run BEFORE the app boots.
 fn isolate_env(tmp: &std::path::Path) {
     for (key, sub) in [
         ("HOME", ""),
@@ -92,7 +90,6 @@ impl Mcp {
     }
 }
 
-/// The SDK's interpreter, found before the test isolates `HOME`.
 fn dual_era_python() -> Option<PathBuf> {
     let python = std::env::var_os("CODEMUX_TEST_MCP_PYTHON").map(PathBuf::from).or_else(|| {
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".hermes/hermes-agent/.venv/bin/python"))
@@ -106,8 +103,6 @@ fn dual_era_python() -> Option<PathBuf> {
     probe.is_ok_and(|status| status.success()).then_some(python)
 }
 
-/// Connects once per connect mode given after the URL and token and reports
-/// what each session negotiated, listed and got back.
 const DUAL_ERA_CLIENT: &str = r#"
 import asyncio, json, sys
 import httpx2
@@ -138,10 +133,6 @@ async def main():
 asyncio.run(main())
 "#;
 
-/// The SDK connects over Streamable HTTP with a personal token, once probing
-/// (it goes stateless, 2026-07-28) and once with `initialize`. Both list the
-/// grant's catalog and call a tool. With the stateless era switched off, the
-/// probing client falls back to `initialize`.
 fn a_real_dual_era_sdk_uses_the_connector(python: &std::path::Path, home: &std::path::Path, url: &str, token: &str) {
     let output = Command::new(python)
         .args(["-I", "-c", DUAL_ERA_CLIENT, url, token, "auto", "legacy"])
@@ -165,7 +156,6 @@ fn a_real_dual_era_sdk_uses_the_connector(python: &std::path::Path, home: &std::
         assert!(session["tools"].as_array().unwrap().contains(&json!("thread_launch")), "{mode}: {session}");
         assert_eq!(session["workspaces_error"], false, "{mode}: {session}");
         assert!(session["workspaces"]["workspaces"].is_array(), "{mode}: {session}");
-        // Tool failures arrive as tool results in both eras.
         assert!(session["refused"]["error"]["code"].is_string(), "{mode}: {session}");
     }
 }
@@ -185,7 +175,6 @@ fn connector_runs_without_web_remote_and_serves_oauth_and_tokens() {
     let app = codemux_lib::build_headless_app().expect("headless serve app should build");
     let handle = app.handle().clone();
 
-    // Setup bound the connector; web remote stayed off.
     assert!(!web_remote::web_remote_status(handle.clone()).running);
     let status = mcp_connector::agent_connector_status(handle.clone()).expect("status");
     assert!(status.listener_running, "{:?}", status.bind_error);
@@ -244,7 +233,6 @@ fn connector_runs_without_web_remote_and_serves_oauth_and_tokens() {
     let refused = mcp.post(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     assert_eq!(refused.status(), 401);
 
-    // Web remote binds beside it, and each switch leaves the other alone.
     let web_port = free_loopback_port();
     let started = tauri::async_runtime::block_on(serve_startup(
         &handle,

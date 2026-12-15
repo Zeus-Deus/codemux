@@ -15,14 +15,9 @@ describe("pane registry", () => {
   it("declares every pane the deck can host, with unique ids", () => {
     const ids = PANE_REGISTRY.map((meta) => meta.id);
     expect(new Set(ids).size).toBe(ids.length);
-    // The four original right-panel tabs must all still be panes.
     expect(ids).toEqual(expect.arrayContaining(["files", "changes", "review", "tasks"]));
   });
 
-  // The browser is a deck pane, not a jump-out to a workspace pane: it
-  // must be in the registry so the `+` menu builds it like any other, and
-  // it must NOT be conditional (there is always a browser to open). Dynamic
-  // workflows likewise stay independent of native orchestration.
   it("resolves metadata by id, with browser and workflows always available", () => {
     expect(paneMeta("browser")?.label).toBe("Browser");
     expect(paneMeta("workflows")?.label).toBe("Workflows");
@@ -38,8 +33,6 @@ describe("doc pane ids", () => {
     expect(isCorePane(id)).toBe(false);
   });
 
-  // Paths containing a colon must survive — only the leading `doc:` is
-  // the marker, so the payload is taken by prefix length, not by split.
   it("keeps colons inside the path intact", () => {
     const id = docPaneId("/p/weird:name.md");
     expect(docPanePath(id)).toBe("/p/weird:name.md");

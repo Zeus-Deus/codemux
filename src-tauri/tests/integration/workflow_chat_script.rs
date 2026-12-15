@@ -1,7 +1,3 @@
-//! Runs the `/workflow` program (the exact source the app ships) through the
-//! production script engine and scheduler with a deterministic driver. No
-//! model is called.
-
 use async_trait::async_trait;
 use codemux_lib::workflows::{
     scripts::{validate_source, WorkflowScriptRuntime, SCRIPT_API_VERSION},
@@ -18,8 +14,6 @@ use tokio::sync::watch;
 const CHAT_WORKFLOW_SCRIPT: &str =
     include_str!("../../../src/lib/workflows/chat-workflow.script.js");
 
-/// Plays every agent: a fixed plan, one summary per subtask, then a report
-/// that echoes what it was given. Records each dispatch for assertions.
 struct ScriptedAgents {
     plan: Value,
     fail_task: Option<&'static str>,
@@ -120,8 +114,6 @@ async fn chat_workflow_plans_fans_out_and_reports_through_the_engine() {
         fail_task: None,
         seen: Mutex::new(vec![]),
     });
-    // max_workers is 2, so the planner's schema allows at most two subtasks
-    // and the host rejects this three-item plan.
     let rejected = run(driver, false).await;
     assert_eq!(rejected.status, RunStatus::Failed);
     assert!(rejected.script.as_ref().and_then(|script| script.error.as_deref()).unwrap_or_default().contains("Planning failed"));
@@ -145,7 +137,6 @@ async fn chat_workflow_plans_fans_out_and_reports_through_the_engine() {
         .filter(|task| task.spec.id.starts_with("work-"))
         .map(|task| (task.spec.title.as_str(), task.spec.route_id.as_deref().unwrap(), task.spec.access))
         .collect();
-    // A read-only run never grants write access, even when the plan asks for edits.
     assert_eq!(work, [("Sessions", "claude-opus", TaskAccess::ReadOnly), ("Tests", "claude-haiku", TaskAccess::ReadOnly)]);
     let seen = driver.seen.lock().unwrap();
     let planner = seen.iter().find(|dispatch| dispatch.task_id == "plan").unwrap();
@@ -167,7 +158,6 @@ async fn chat_workflow_reports_failed_subtasks_and_scopes_writes() {
         seen: Mutex::new(vec![]),
     });
     let finished = run(driver, true).await;
-    // Subtasks are optional, so one failure still reaches the report.
     assert_eq!(finished.status, RunStatus::Completed, "run error: {:?} / {:?}", finished.error, finished.script);
     let fix = finished.tasks.iter().find(|task| task.spec.id == "work-1").unwrap();
     assert_eq!((fix.spec.access, fix.spec.scope.clone()), (TaskAccess::Write, vec![".".to_owned()]));

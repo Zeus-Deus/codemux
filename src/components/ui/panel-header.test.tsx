@@ -20,7 +20,6 @@ describe("PanelHeader", () => {
     const floating = screen.getByTestId("floating");
     const inline = screen.getByTestId("inline");
 
-    // 40px of GUI chrome that overlaps content, 36px of in-flow bar.
     expect(floating).toHaveClass("h-10");
     expect(inline).toHaveClass("h-9");
     expect(geometryFingerprint(floating)).not.toBe(
@@ -29,8 +28,6 @@ describe("PanelHeader", () => {
     for (const header of [floating, inline]) {
       expect(header).toHaveAttribute("data-slot", "panel-header");
       expect(header).toHaveClass("items-center", "gap-2", "px-2.5");
-      // Space and type separate a header from its content. A call site that
-      // genuinely needs the seam asks for it.
       expect(header.className).not.toMatch(/border-b/);
     }
     expect(screen.getByTestId("ruled")).toHaveClass("border-b", "border-line");

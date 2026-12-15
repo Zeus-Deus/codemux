@@ -25,8 +25,6 @@ const DOUBLESCAN: u32 = 1 << 5;
 const RECHECK_NS: u64 = 1_000_000_000;
 const MAX_CACHED_DISPLAYS: usize = 32;
 
-// C layouts from libdrm's xf86drm.h and xf86drmMode.h. In particular the
-// timestamp and signal fields use C long, which differs on 32-bit targets.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Request {
@@ -120,7 +118,6 @@ struct Libdrm {
 fn libdrm() -> Option<&'static Libdrm> {
     static API: OnceLock<Option<Libdrm>> = OnceLock::new();
     API.get_or_init(|| unsafe {
-        // Search after the executable so this cannot resolve our own symbol.
         let wait = libc::dlsym(libc::RTLD_NEXT, c"drmWaitVBlank".as_ptr());
         if wait.is_null() {
             return None;
@@ -185,7 +182,6 @@ fn mode_period_ns(mode: &Mode) -> Option<u64> {
     if mode.clock_khz == 0 || mode.htotal == 0 || mode.vtotal == 0 {
         return None;
     }
-    // clock is kHz. Retain sub-Hz precision instead of using rounded vrefresh.
     let mut numerator = u64::from(mode.htotal)
         .checked_mul(u64::from(mode.vtotal))?
         .checked_mul(1_000_000)?;
@@ -253,8 +249,6 @@ impl DisplayKey {
         if stat.st_mode & libc::S_IFMT != libc::S_IFCHR {
             return None;
         }
-        // Identity, not descriptor number: fd reuse and different cards must
-        // never reuse another display's cached period.
         Some(Self {
             device: stat.st_dev as u64,
             inode: stat.st_ino as u64,
@@ -289,13 +283,8 @@ impl ModeCache {
                 }
             }
         }
-        // Remove the old entry before querying: a disconnected/invalid mode
-        // cannot keep a stale clock alive after revalidation fails.
         let previous = self.0.remove(&key);
         let period_ns = query()?;
-        // Keep the emulated counter continuous across refresh-rate changes.
-        // The physical driver's counter is unavailable; uptime supplies the
-        // initial epoch, with an offset preserving subsequent continuity.
         let sequence_offset = previous.map_or(0, |mode| {
             mode.sequence_offset
                 .wrapping_add((now / mode.period_ns) as u32)
@@ -354,8 +343,6 @@ fn emulate(api: &ModeApi, fd: c_int, request: Request, index: usize) -> Option<R
         let period = cache.period(key, now, request.sequence == 0, || api.period(fd, index))?;
         (period, cache.0.get(&key)?.sequence_offset)
     };
-    // The mutex is released before waiting: separate displays never serialize
-    // their clocks. Absolute deadlines avoid accumulating sleep/work drift.
     if request.sequence == 1 {
         let deadline = next_deadline(monotonic_ns()?, period)?;
         let time = libc::timespec {
@@ -379,7 +366,6 @@ fn emulate(api: &ModeApi, fd: c_int, request: Request, index: usize) -> Option<R
     }
     let actual = monotonic_ns()?;
     let reply = Reply {
-        // libdrm clears RELATIVE before returning, including successful waits.
         kind: request.kind & !RELATIVE,
         sequence: ((actual / period) as u32).wrapping_add(sequence_offset),
         seconds: (actual / 1_000_000_000).try_into().ok()?,
@@ -419,9 +405,6 @@ unsafe fn wait_with(
     if vblank.is_null() {
         return (drm.wait)(fd, vblank);
     }
-    // libdrm may mutate its input even on failure. Preserve the original
-    // request for classification, and leave libdrm's output untouched on every
-    // failure/pass-through path.
     let original = (*vblank).request;
     let result = (drm.wait)(fd, vblank);
     let original_errno = *libc::__errno_location();

@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 
 pub const CODEMUX_CLAUDE_ENTRYPOINT: &str = "codemux";
 
-/// Exported by the Claude Code session that launched Codemux. A child
-/// started with them acts as part of that session.
 pub const CLAUDE_HOST_SESSION_ENV_VARS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
@@ -29,12 +27,9 @@ pub const CLAUDE_HOST_SESSION_ENV_VARS: &[&str] = &[
     "CLAUDE_CODE_DESKTOP_APP_VERSION",
     "CLAUDE_EFFORT",
     "CLAUDE_PID",
-    // Unlike the sidecar's list: a `--print` child is not an SDK client, so
-    // an inherited SDK version would misreport it.
     "CLAUDE_AGENT_SDK_VERSION",
 ];
 
-/// Claude Code's managed-settings file (its hardcoded per-OS location).
 fn managed_settings_path() -> PathBuf {
     if cfg!(target_os = "macos") {
         PathBuf::from("/Library/Application Support/ClaudeCode/managed-settings.json")
@@ -45,9 +40,6 @@ fn managed_settings_path() -> PathBuf {
     }
 }
 
-/// User settings first, managed settings last: later files win. A relative
-/// `CLAUDE_CONFIG_DIR` is resolved the way the Claude child resolves it,
-/// against the folder it runs in.
 fn settings_paths(config_dir: Option<PathBuf>, cwd: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let config_dir = config_dir
@@ -66,7 +58,6 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `env.CLAUDE_CODE_ENTRYPOINT` from one settings file.
 fn entrypoint_in(path: &Path) -> Option<String> {
     let contents = std::fs::read_to_string(path).ok()?;
     let settings: serde_json::Value = serde_json::from_str(&contents).ok()?;
@@ -89,8 +80,6 @@ pub fn claude_entrypoint(cwd: &Path) -> String {
     entrypoint_from(&settings_paths(non_empty_env("CLAUDE_CONFIG_DIR"), cwd))
 }
 
-/// Label a `claude` child that runs in `cwd` as Codemux and detach it from
-/// a launching Claude Code session.
 pub fn apply_claude_cli_env(command: &mut tokio::process::Command, cwd: &Path) {
     for name in CLAUDE_HOST_SESSION_ENV_VARS {
         command.env_remove(name);

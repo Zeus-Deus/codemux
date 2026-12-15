@@ -1,4 +1,3 @@
-// Matched mock-input schedule for native_glide_probe.py; no user pages.
 const {app,BrowserWindow}=require('electron');
 const fs=require('fs');
 app.setPath('userData',`/tmp/codemux-native-glide-electron-${process.pid}`);
@@ -29,8 +28,6 @@ requestAnimationFrame(function sample(t){probe.frames.push({time:performance.tim
     for(const e of r.events)e.time-=start;
     for(const f of r.frames)f.time-=start;
     r.validation={no_javascript_scroll_writes:true,no_prevented_events:r.prevented===0,fractional_pixel_paint_measured:false};
-    // Record even an engine delivery discrepancy; do not leave a probe window
-    // open when comparison input is coalesced or normalized differently.
     r.validation.distance_preserved=Math.abs(r.total-1131.5)<=0.01&&Math.abs(r.offset-1131.5)<=1;
     fs.writeFileSync(output,JSON.stringify(r,null,2)+'\n');
     console.log(JSON.stringify({inputs:inputs.length,events:r.events.length,total:r.total,offset:r.offset}));

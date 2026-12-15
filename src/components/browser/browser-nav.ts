@@ -28,11 +28,6 @@ interface ShortcutKeys {
   shiftKey: boolean;
 }
 
-/**
- * The browser-chrome shortcut a keydown on the page canvas means, if any:
- * Alt+←/→ for history, Ctrl+R / F5 for reload, Ctrl+L for the address bar.
- * Everything else belongs to the page.
- */
 export function browserChromeShortcut(
   e: ShortcutKeys,
 ): BrowserNavAction | "address" | null {
@@ -56,14 +51,6 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 export const BROWSER_SEARCH_URL = "https://duckduckgo.com/?q=";
 
-/**
- * What the user typed, as something the browser can actually open.
- *
- * Explicit schemes pass through. Local hosts, IP literals and any bare
- * `host:port` get `http://`; other dotted hosts get `https://`. Anything
- * that cannot be a host (spaces, or a single word with no dot or port)
- * is a search.
- */
 export function normalizeBrowserUrl(input: string): string {
   const url = input.trim();
   if (url.includes("://") || /^(?:data|about):/i.test(url)) return url;
@@ -79,13 +66,6 @@ export function normalizeBrowserUrl(input: string): string {
   return `https://${url}`;
 }
 
-/**
- * The URL as a breadcrumb: scheme and `www.` dropped, trailing slash gone.
- *
- * The deck's pane bar gives the crumb a single truncating line, so the
- * host has to survive; `https://` in front of it is 8 characters of noise
- * that would push the host out first on a narrow panel.
- */
 export function browserUrlCrumb(url: string | null | undefined): string {
   if (!url || url === "about:blank") return "about:blank";
   const stripped = url.replace(/^[a-z]+:\/\//i, "").replace(/^www\./i, "");
@@ -93,7 +73,6 @@ export function browserUrlCrumb(url: string | null | undefined): string {
   return trimmed || url;
 }
 
-/** Viewport sizes the toolbar offers. `fit` follows the pane's own size. */
 export const BROWSER_VIEWPORT_PRESETS = [
   { id: "fit", label: "Fit pane", size: null },
   { id: "desktop", label: "Desktop", size: { width: 1280, height: 800 } },

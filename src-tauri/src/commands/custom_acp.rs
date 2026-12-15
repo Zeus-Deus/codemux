@@ -1,4 +1,5 @@
 //! Custom ACP settings are local launch authority, not caller-supplied subprocess payloads.
+
 use std::{path::PathBuf, sync::Arc};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -66,7 +67,6 @@ pub async fn acp_catalog(db: State<'_, DatabaseStore>, provider: State<'_, Arc<G
     Ok(acp_thread_catalog(db, provider, thread_id).await?.catalog)
 }
 
-/// Readback authority for a cold renderer; live is process-local, never durable.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AcpThreadCatalog {
     pub catalog: AcpCatalog,
@@ -101,7 +101,6 @@ pub async fn acp_set_config<R: Runtime>(app: AppHandle<R>, db: State<'_, Databas
     let catalog = provider.set_config(thread, config_id, value).await.map_err(|e| e.to_string())?;
     let lock = super::agent_chat::resume_lock_for(&thread_id);
     let _guard = lock.lock().await;
-    // Accepted configuration, not an optimistic UI request, becomes restart intent.
     persist_catalog(&db, &thread_id, &catalog)?;
     let _ = app.emit("custom_acp_catalog_changed", serde_json::json!({"thread_id":thread_id,"catalog":catalog}));
     Ok(catalog)

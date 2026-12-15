@@ -1,6 +1,3 @@
-//! Cursor's official SDK is an opt-in managed harness. Ordinary ACP sessions
-//! retain their CLI login and configuration; no CLI credentials are copied.
-
 use crate::agent_provider::{
     managed::ManagedSession,
     managed_bridge::{self, ManagedBridgeSession},

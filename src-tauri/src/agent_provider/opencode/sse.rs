@@ -40,29 +40,6 @@ use super::translate::{opencode_event_to_runtime_with, EventContext, OpenCodeUsa
 /// that must surface to the user.
 pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
-/// Mutable subagent-routing state for one session's SSE stream.
-///
-/// OpenCode multiplexes **every** session onto one global `/event`
-/// channel, so the listener has to decide, per event, whether it
-/// belongs to the session Codemux owns (the root/parent), one of its
-/// subagents' child sessions, or an unrelated session that must be
-/// ignored. That decision is data-driven:
-///
-/// * `watched` starts as `{ root }` and grows every time a
-///   `session.created` arrives whose `parentID` is already watched
-///   (parent ∪ descendants, so nested subagents are picked up too).
-/// * `subagent_id_for` maps a watched session id to the demux key the
-///   frontend routes on: `None` for the root, `Some(child_id)` for a
-///   subagent.
-/// * `permission_sessions` remembers which session raised each
-///   permission request, so a reply can target the **child** session
-///   (`POST /session/{childID}/permissions/{permID}`) rather than the
-///   root — otherwise a subagent's approval never resolves and the turn
-///   stalls.
-///
-/// Shared (`Arc<Mutex<…>>`) between the SSE listener and the
-/// [`super::session::OpenCodeSession`] so the approval reply path can
-/// read `permission_sessions`.
 #[derive(Debug, Default)]
 pub struct SseRouter {
     root_session_id: String,
@@ -79,8 +56,6 @@ pub struct SseRouter {
 }
 
 impl SseRouter {
-    /// Seed the router with the root session (the one Codemux created);
-    /// it is watched from the start.
     pub fn new(root_session_id: impl Into<String>) -> Self {
         let root = root_session_id.into();
         let mut watched = HashSet::new();
@@ -97,8 +72,6 @@ impl SseRouter {
         }
     }
 
-    /// Grow the watched set when a newly-created session's parent is
-    /// already watched. Returns `true` when a new session was added.
     pub fn observe_session_created(&mut self, info: &SessionInfo) -> bool {
         match &info.parent_id {
             Some(parent) if self.watched.contains(parent) => self.watched.insert(info.id.clone()),
@@ -106,13 +79,10 @@ impl SseRouter {
         }
     }
 
-    /// Whether events for `session_id` should reach the translator.
     pub fn is_watched(&self, session_id: &str) -> bool {
         self.watched.contains(session_id)
     }
 
-    /// Demux key for an event on `session_id`: `None` for the root,
-    /// `Some(session_id)` for a subagent's child session.
     pub fn subagent_id_for(&self, session_id: &str) -> Option<String> {
         if session_id == self.root_session_id {
             None
@@ -121,7 +91,6 @@ impl SseRouter {
         }
     }
 
-    /// Remember which session a permission request belongs to.
     pub fn record_permission(&mut self, permission_id: String, session_id: String) {
         self.permission_sessions.insert(permission_id, session_id);
     }
@@ -154,20 +123,11 @@ impl SseRouter {
         self.watched.iter().cloned().collect()
     }
 
-    /// The session a permission reply must target, if known.
     pub fn session_for_permission(&self, permission_id: &str) -> Option<String> {
         self.permission_sessions.get(permission_id).cloned()
     }
 }
 
-/// Snapshot of the routing state for a single live session. Cheap to
-/// clone (Arc-wrapped) so the listener can hand a clone to
-/// [`opencode_event_to_runtime`] for each event without locking.
-///
-/// The session id is the OpenCode-minted root id (returned from
-/// `POST /session`); `event_ctx` carries the Codemux-side thread/turn
-/// ids the user-facing event stream is keyed on; `router` carries the
-/// mutable watched-session + permission-routing state.
 #[derive(Debug, Clone)]
 pub struct SsePeer {
     pub api: super::api::OpenCodeApi,
@@ -176,20 +136,10 @@ pub struct SsePeer {
     pub session_id: String,
     pub event_ctx: Arc<Mutex<EventContext>>,
     pub router: Arc<Mutex<SseRouter>>,
-    /// Shared with [`super::session::OpenCodeSession`]: set true when this
-    /// listener exhausts its reconnect budget so the provider treats the
-    /// session as dead and the next send auto-resumes.
     pub dead: Arc<std::sync::atomic::AtomicBool>,
-    /// Per-session context-window accounting, shared with the session
-    /// so a rebuilt listener keeps the thread's lifetime token total
-    /// instead of restarting it from zero.
     pub usage: Arc<Mutex<OpenCodeUsageState>>,
 }
 
-/// Spawn the SSE listener task. Returns the join handle so the
-/// caller can abort it (typically on session shutdown). The task ends
-/// on its own when the broadcast channel has no remaining receivers
-/// or the reconnect budget is exhausted.
 pub fn spawn_sse_listener(
     base_url: String,
     server_password: String,
@@ -220,8 +170,6 @@ async fn run_sse_listener(
         ));
     }
     let client = match reqwest::Client::builder()
-        // No request timeout — SSE is long-polled by design and
-        // OpenCode's idle keep-alive may go minutes between bytes.
         .build()
     {
         Ok(c) => c,
@@ -284,9 +232,6 @@ async fn run_sse_listener(
             peer.ready.send_replace(false);
         }
 
-        // The server closed the stream (or it ended cleanly). Try to
-        // reconnect — the OpenCode server may still be live and a new
-        // turn may have been queued.
         if !backoff_or_quit(&mut attempt, &peer, &event_tx).await {
             return;
         }
@@ -313,9 +258,6 @@ async fn consume_stream(
             }
         };
         framer.push(&bytes);
-        // Walk the buffer for complete events (record terminator is a
-        // blank line — `\n\n`). Keep any trailing partial record in
-        // the buffer for the next chunk.
         while let Some(record) = framer.next_record() {
             let record = String::from_utf8_lossy(record);
             if peer.api == super::api::OpenCodeApi::V2
@@ -332,15 +274,11 @@ async fn consume_stream(
                     ));
                     return;
                 }
-                // HTTP 200 alone is not a healthy native attachment. Only a
-                // completed recovery/readiness handshake resets its budget.
                 *attempt = 0;
             }
             handle_record(&record, peer, event_tx).await;
         }
         if framer.unfinished_len() > MAX_SSE_RECORD_BYTES {
-            // The record cannot be delivered intact. Reconnect instead of
-            // buffering without bound; a native reconnect re-snapshots state.
             let _ = event_tx.send(warn(peer, "opencode_sse_record_too_large".to_string()));
             return;
         }
@@ -354,24 +292,17 @@ async fn consume_stream(
     }
 }
 
-/// Largest unfinished SSE record retained, matching the strict JSON-RPC frame cap.
 const MAX_SSE_RECORD_BYTES: usize = 32 * 1024 * 1024;
 
-/// Incremental SSE record framing. A record that arrives in many chunks is
-/// scanned once in total rather than from its start on every chunk.
 #[derive(Default)]
 struct SseFramer {
     buffer: Vec<u8>,
-    /// Start of the first record not yet returned.
     start: usize,
-    /// Where the next terminator search resumes; bytes before it hold none.
     scan: usize,
 }
 
 impl SseFramer {
     fn push(&mut self, bytes: &[u8]) {
-        // Shift returned records out once per network chunk instead of
-        // copying the remaining buffer for every complete event.
         self.buffer.drain(..self.start);
         self.scan -= self.start;
         self.start = 0;
@@ -388,8 +319,6 @@ impl SseFramer {
                 Some(&self.buffer[record])
             }
             None => {
-                // A terminator is at most three bytes (`\n\r\n`); back up so
-                // one split across chunks is still found on the next scan.
                 self.scan = self.buffer.len().saturating_sub(2).max(self.start);
                 None
             }
@@ -405,8 +334,6 @@ impl SseFramer {
     }
 }
 
-/// Find the earliest blank line, allowing LF and CRLF line endings to mix.
-/// Returns the byte index after its terminator, or `None` for a partial record.
 fn find_record_end(buffer: &[u8]) -> Option<usize> {
     for (i, byte) in buffer.iter().enumerate() {
         if *byte == b'\n' {
@@ -421,9 +348,6 @@ fn find_record_end(buffer: &[u8]) -> Option<usize> {
     None
 }
 
-/// Parse a single SSE record (one or more lines, terminated by a
-/// blank line) into its `data:` payload. Lines beginning with `:`
-/// (comments / heartbeats) and unknown field lines are ignored.
 pub fn parse_sse_record(record: &str) -> Option<String> {
     let mut data_lines: Vec<&str> = Vec::new();
     for line in record.split('\n') {
@@ -435,13 +359,9 @@ pub fn parse_sse_record(record: &str) -> Option<String> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("data:") {
-            // Per spec the value is everything after the colon, with a
-            // single optional space stripped.
             let value = rest.strip_prefix(' ').unwrap_or(rest);
             data_lines.push(value);
         }
-        // Other field lines (`event:`, `id:`, `retry:`) are accepted
-        // and ignored — OpenCode does not currently use them.
     }
     if data_lines.is_empty() {
         None
@@ -471,15 +391,10 @@ async fn handle_record(
         return;
     }
 
-    // Resolve routing against the watched-session set, growing it for
-    // newly-spawned subagents, before deciding whether the event is
-    // ours and how to tag it.
     let Some(subagent_id) = resolve_routing(&event, &peer.router).await else {
         return;
     };
 
-    // v1 emits status(idle) followed by session.idle. Settle only on the
-    // latter, or the duplicate can complete the next queued turn.
     if subagent_id.is_none()
         && matches!(&event, OpenCodeEvent::Known(KnownEvent::SessionStatus(status)) if matches!(status.status, super::protocol::SessionStatusValue::Idle))
     {
@@ -529,9 +444,6 @@ async fn handle_record(
         opencode_event_to_runtime_with(event, &ctx, subagent_id.as_deref(), &mut usage);
     events.extend(nested_link);
     if subagent_id.is_none() && !root_idle {
-        // v1 sends session.error, then idle, then often repeats the same
-        // error on message.updated. Idle is the execution boundary; retain
-        // the failure until that boundary instead of emitting three terminals.
         for event in &events {
             if let ProviderRuntimeEvent::TurnCompleted { status, .. } = event {
                 if ctx.turn_active && !stale_message {
@@ -584,11 +496,6 @@ async fn handle_record(
         ) {
             turn_running = true;
         }
-        // A parent-scoped turn completion or terminal session state means
-        // the in-flight turn is over — disarm the give-up path so a later
-        // server death while idle does NOT synthesize a spurious
-        // `child_exited` turn. Subagents never produce these, so any such
-        // event here is the root session's.
         if matches!(
             runtime,
             ProviderRuntimeEvent::SessionStateChanged {
@@ -601,8 +508,6 @@ async fn handle_record(
             turn_settled = true;
         }
     }
-    // Commit the state before the queue worker observes completion. Hold
-    // the lock across the batch so Ready cannot trail a new Running event.
     let mut live = peer.event_ctx.lock().await;
     if live.turn_id == ctx.turn_id {
         if turn_settled {
@@ -617,8 +522,6 @@ async fn handle_record(
 }
 
 fn admit_native_root(ctx: &mut EventContext) {
-    // A background execution restored while idle needs its own identity;
-    // a user turn already admitted locally keeps the identity it was given.
     if !ctx.turn_active {
         ctx.turn_id = crate::agent_provider::TurnId(format!("turn_{}", uuid::Uuid::new_v4()));
         ctx.turn_active = true;
@@ -653,8 +556,6 @@ pub(super) async fn handle_native(
     let Some(session) = event.session_id().map(str::to_string) else {
         return;
     };
-    // Root lifecycle reduction and turn admission share this lock, so a
-    // queue drain cannot enter between an accepted start and its Running state.
     let mut live = peer.event_ctx.lock().await;
     let mut router = peer.router.lock().await;
     let mut nested_link = None;
@@ -687,7 +588,6 @@ pub(super) async fn handle_native(
         }
         router.record_form(event.data["form"].clone());
     }
-    // Retain routing until a reply has actually succeeded, not merely clicked.
     let awaiting_execution = router.native.awaiting_execution(&session);
     let updates = match router.native.reduce(&event) {
         Ok(updates) => updates,
@@ -708,9 +608,6 @@ pub(super) async fn handle_native(
             .iter()
             .any(|update| matches!(update, super::v2::Update::Started))
     {
-        // Native wake publishes Started even when another execution already
-        // consumed this input. Wait for delivered input/output before assigning
-        // a Codemux turn; native activity still fences outbound admission.
         router
             .native
             .defer_live_execution(&session, event.sequence(&session));
@@ -723,8 +620,6 @@ pub(super) async fn handle_native(
             if let super::v2::Update::UserDelivered(turn) = &update {
                 let turn = crate::agent_provider::TurnId(turn.clone());
                 if live.turn_active && live.turn_id != turn {
-                    // The native busy period delivered the queued user after
-                    // background output. Handoff once without waking the queue.
                     events.push(ProviderRuntimeEvent::TurnCompleted {
                         thread_id: live.thread_id.clone(),
                         turn_id: live.turn_id.clone(),
@@ -744,8 +639,6 @@ pub(super) async fn handle_native(
             }
             if !live.turn_active {
                 if matches!(&update, super::v2::Update::Started) {
-                    // Started precedes inbox drain. Exact user delivery or
-                    // genuine callback evidence owns the turn identity.
                     continue;
                 }
                 let callback_evidence = matches!(
@@ -767,8 +660,6 @@ pub(super) async fn handle_native(
                 }
             }
         }
-        // Root content that precedes attachment is already in durable history.
-        // Child callbacks and lifecycle remain live after the parent settles.
         if !live.turn_active
             && subagent.is_none()
             && matches!(
@@ -831,8 +722,6 @@ async fn native_get(
         .map_err(|e| e.to_string())
 }
 
-/// The CLI does not retain log payloads by default, but always emits a synced
-/// per-session sequence. Bracket projection reads with these exact watermarks.
 async fn native_watermark(
     client: &reqwest::Client,
     base: &str,
@@ -873,7 +762,6 @@ async fn native_watermark(
             if value["aggregateID"] != session {
                 return Err("synced log marker has a different session".into());
             }
-            // A newly created session has no durable execution records yet.
             return value
                 .get("seq")
                 .map(|seq| seq.as_u64().ok_or("invalid synced durable sequence".into()))
@@ -949,8 +837,6 @@ async fn reconcile_native(
     let sessions = peer.router.lock().await.watched_sessions();
     for session in sessions {
         let session_running = active["data"].get(&session).is_some();
-        // A callback may have started and finished entirely while disconnected.
-        // The volatile feed cannot recover it; idle roots need a checkpoint too.
         reconcile_native_history(
             &client,
             base,
@@ -965,7 +851,6 @@ async fn reconcile_native(
     let sessions = peer.router.lock().await.watched_sessions();
     for session in sessions {
         let encoded = urlencoding::encode(&session);
-        // Pending asks can be raised by grandchildren and background children.
         for (suffix, kind, key) in [
             ("permission", "permission.asked", None),
             ("form", "form.created", Some("form")),
@@ -1012,8 +897,6 @@ async fn reconcile_native(
     Ok(())
 }
 
-/// Include the local turn as well as native input identity, even for commands
-/// and background work without a User row. Claiming a User preserves this pair.
 async fn native_recovery_ownership(
     peer: &SsePeer,
     session: &str,
@@ -1035,7 +918,6 @@ async fn native_recovery_ownership(
     (None, None)
 }
 
-/// Replay the same durable content boundary for root and descendant sessions.
 async fn reconcile_native_history(
     client: &reqwest::Client,
     base: &str,
@@ -1045,9 +927,6 @@ async fn reconcile_native_history(
     session: &str,
     _running: bool,
 ) -> Result<(), String> {
-    // Completed roots may have several missed executions. Recover back to
-    // their last observed Idle identity, across cursor pages. Other snapshots
-    // retain the current execution's live-lifecycle recovery behavior.
     let encoded = urlencoding::encode(session);
     let observed_sequence = peer
         .router
@@ -1062,8 +941,6 @@ async fn reconcile_native_history(
         let submitted_input = &submitted_user.0;
         let previous = peer.router.lock().await.native.recovered_sequence(session);
         let before = native_watermark(client, base, password, session, previous).await?;
-        // Coordinator ownership is process-local and includes pre-start/settlement
-        // gaps. Read it inside the projection window, never from the earlier scan.
         let active = native_get(client, base, password, "/api/session/active").await?;
         if !active["data"].is_object() {
             return Err("missing active-session snapshot".into());
@@ -1102,14 +979,8 @@ async fn reconcile_native_history(
                         }
                     }
                     if submitted_input.is_some() {
-                        // The exact delivered User can lie below newer callbacks
-                        // or even an Idle baselined before delivery was claimed.
-                        // Read through its busy period, not merely the latest one.
                         if found_submitted_input {
                             submitted_boundary_position.get_or_insert(messages.len());
-                            // Known roots still need every missed execution back
-                            // to their observed Idle, even when the submitted User
-                            // belongs to the newer current execution.
                             if !recover_completed_root || found_observed_idle {
                                 break 'history;
                             }
@@ -1134,14 +1005,10 @@ async fn reconcile_native_history(
         }
         if submitted_input.is_some() && !found_submitted_input {
             if let Some(position) = observed_position {
-                // An undelivered input must not expand ordinary attachment
-                // recovery into older, already-observed history.
                 messages.truncate(position);
             }
         } else if found_submitted_input && !found_observed_idle {
             if let Some(position) = submitted_boundary_position {
-                // If a known anchor disappeared, the exact User still recovers
-                // its own execution without adopting older cold history.
                 messages.truncate(position);
             }
         }
@@ -1152,16 +1019,11 @@ async fn reconcile_native_history(
         let final_running = final_active["data"].get(session).is_some();
         let after = native_watermark(client, base, password, session, before).await?;
         if native_recovery_ownership(peer, session).await != submitted_user {
-            // A prepared send can finish admission as the reconnect begins.
-            // Discard this history selection before claiming output or retiring
-            // delivery records; the next attempt searches its exact ownership.
             if attempt == 2 {
                 return Err("native_user_ownership_changed_during_recovery".into());
             }
             continue;
         }
-        // Coordinator removal trails durable terminal publication, so equal
-        // sequence checkpoints alone cannot prove its running flag stayed put.
         let stable = before == after && running == final_running;
         snapshot = Some((
             messages,
@@ -1201,9 +1063,6 @@ async fn reconcile_native_history(
         let input = pending.map(|(input, _)| input).or(active_input);
         (turn, input, background)
     };
-    // Recheck the full input/turn pair at the commit boundary too. Dispatch
-    // rechecks the closed readiness gate while holding this same context lock,
-    // so a new prepared admission cannot enter during recovery publication.
     if session == peer.session_id
         && (admitted_input.clone(), reserved_turn.clone()) != submitted_user
     {
@@ -1249,9 +1108,6 @@ async fn reconcile_native_history(
             let unseen = router
                 .native
                 .recover_terminal(session, terminal["id"].clone());
-            // A previous attachment baseline may have retired this Idle without
-            // claiming its parked User. Exact input ownership repairs that gap
-            // before a floor can suppress either its answer or live delivery.
             if !unseen && user_index.is_none() {
                 continue;
             }
@@ -1270,12 +1126,8 @@ async fn reconcile_native_history(
                 && !ctx.turn_active
                 && active_background_turn.is_none()
             {
-                // A duplicate native doorbell can settle without consuming
-                // input. Claim its Idle boundary without creating a callback.
                 continue;
             }
-            // The first unseen execution completes the already-active
-            // background turn; later callbacks receive independent identities.
             let recovered_turn = active_background_turn.take();
             if let Some(turn) = recovered_turn.as_ref() {
                 ctx.turn_id = turn.clone();
@@ -1298,9 +1150,6 @@ async fn reconcile_native_history(
             replay_native_terminal(&terminal, session, peer, event_tx).await?;
         }
         if running && current.is_empty() && (reserved_turn.is_none() || reserved_completed) {
-            // This can be the recovered terminal's coordinator cleanup or a
-            // newer execution before its first projected message. Keep claimed
-            // terminals retired; only genuine new output/lifecycle admits a turn.
             peer.router
                 .lock()
                 .await
@@ -1351,7 +1200,6 @@ async fn reconcile_native_history(
                         ctx.turn_active = true;
                     }
                 } else {
-                    // Coordinator ownership can trail an already observed Idle.
                     let completed = idle_message
                         .as_ref()
                         .and_then(|m| m["id"].as_str())
@@ -1380,8 +1228,6 @@ async fn reconcile_native_history(
             }
         }
         if !running {
-            // Retire buffered durable records only after every recovered answer
-            // has its own execution/terminal identity. Active tails remain live.
             peer.router
                 .lock()
                 .await
@@ -1392,15 +1238,8 @@ async fn reconcile_native_history(
     }
     if exact_user_found {
         if messages.iter().any(|message| message["type"] == "idle") {
-            // A moving range can contain the User's completion or earlier missed
-            // callbacks. Do not publish a later User ahead of them or release a
-            // feed that could move its terminal anchor past unrecovered answers.
-            // Preserve the reservation and retry within the existing budget.
             return Err("native_user_completion_snapshot_unconfirmed".into());
         }
-        // Even an advancing window proves the exact User was delivered. Claim
-        // its original turn and replay only its busy period; a coherent Idle or
-        // the live terminal must still establish completion and a replay floor.
         let user_index = messages
             .iter()
             .position(|message| {
@@ -1437,8 +1276,6 @@ async fn reconcile_native_history(
         .await?;
         return Ok(());
     }
-    // A moving checkpoint cannot settle executions. If the known boundary
-    // disappeared, retain the conservative latest-execution snapshot too.
     let mut boundaries = 0;
     messages.retain(|message| {
         if message["type"] == "idle" {
@@ -1447,8 +1284,6 @@ async fn reconcile_native_history(
         boundaries <= if running { 0 } else { 1 }
     });
     let mut terminal_claimed = false;
-    // Moving/running snapshots must not retire lifecycle records. Completed
-    // item tombstones still deduplicate their replay; live terminals settle it.
     if !running && idle_message.is_some() {
         if let Some(sequence) = sequence {
             peer.router
@@ -1472,8 +1307,6 @@ async fn reconcile_native_history(
                     .zip(completed)
                     .is_some_and(|(current, completed)| current <= completed)
             {
-                // Ownership can trail the completed Idle. With no newer
-                // durable event/content, it cannot admit another root turn.
                 return Ok(());
             }
             if !ctx.turn_active && messages.is_empty() {
@@ -1512,8 +1345,6 @@ async fn reconcile_native_history(
                 .native
                 .recover_terminal(session, message["id"].clone());
             if !advanced || !unseen {
-                // Initial attachment records its baseline silently. An unchanged
-                // Idle remains retired even if unrelated durable state advances.
                 return Ok(());
             }
             if message["outcome"] == "succeeded"
@@ -1543,8 +1374,6 @@ async fn reconcile_native_history(
     let messages: Vec<_> = messages.into_iter().rev().collect();
     replay_native_messages(&messages, session, peer, event_tx).await?;
     if !running && sequence.is_some() {
-        // An admitted prompt can still be waiting to execute. Only a durable
-        // idle marker proves completion; an empty/idle active snapshot cannot.
         let Some(message) = idle_message else {
             return Ok(());
         };
@@ -1566,9 +1395,6 @@ async fn reconcile_native_history(
     Ok(())
 }
 
-/// A native busy period can drain background work and then a queued User
-/// without another execution start. The exact User row is the ownership
-/// boundary; assistant messages before it must not borrow the User's turn.
 async fn replay_native_user_history(
     messages: &[serde_json::Value],
     user_index: usize,
@@ -1582,8 +1408,6 @@ async fn replay_native_user_history(
         let ctx = peer.event_ctx.lock().await;
         ctx.turn_active && ctx.turn_id == *user_turn
     };
-    // A live exact delivery already handed off this ordered prefix. Keeping
-    // its remembered User mapping must not mint another background turn.
     if !user_already_active {
         let mut ctx = peer.event_ctx.lock().await;
         if ctx.turn_active || prefix.iter().any(|message| message["type"] == "assistant") {
@@ -1599,8 +1423,6 @@ async fn replay_native_user_history(
             replay_native_messages(prefix, session, peer, event_tx).await?;
             let mut ctx = peer.event_ctx.lock().await;
             ctx.turn_active = false;
-            // The busy period continues with the User: this handoff has no
-            // Ready state and cannot release another queued input.
             let _ = event_tx.send(ProviderRuntimeEvent::TurnCompleted {
                 thread_id: ctx.thread_id.clone(),
                 turn_id: ctx.turn_id.clone(),
@@ -1744,9 +1566,6 @@ async fn replay_native_messages(
                 }
                 _ => continue,
             };
-            // A still-streaming message can race buffered live deltas.
-            // Do not append its partial snapshot or prematurely end it;
-            // the authoritative ended event restores the full segment.
             if !message["time"]["completed"].is_number() {
                 continue;
             }
@@ -1760,32 +1579,21 @@ async fn replay_native_messages(
     Ok(())
 }
 
-/// Decide whether an event belongs to a watched session and, if so,
-/// return its subagent tag (`None` for the root, `Some(child)` for a
-/// subagent). Returns `None` (the outer `Option`) to signal "drop this
-/// event". Side effects: grows the watched set on `session.created` and
-/// records permission→session routing.
 async fn resolve_routing(
     event: &OpenCodeEvent,
     router: &Arc<Mutex<SseRouter>>,
 ) -> Option<Option<String>> {
     let mut router = router.lock().await;
 
-    // Grow the watched set first so a child's own `session.created`
-    // (which carries the parent id) is enough to start tracking it.
     if let OpenCodeEvent::Known(KnownEvent::SessionCreated(env)) = event {
         router.observe_session_created(&env.info);
     }
 
-    // Unknown events are dropped at the SSE layer (as before) — the
-    // translator's `Other` warning arm is reserved for direct callers.
     let known = match event {
         OpenCodeEvent::Known(k) => k,
         OpenCodeEvent::V2(_) | OpenCodeEvent::Other(_) => return None,
     };
 
-    // Record which session a permission belongs to so the reply can
-    // target the child session id later.
     if let KnownEvent::PermissionAsked(p) = known {
         router.record_permission(p.id.clone(), p.session_id.clone());
     }
@@ -1797,14 +1605,10 @@ async fn resolve_routing(
             }
             Some(router.subagent_id_for(session_id))
         }
-        // A known, session-less event (e.g. `session.error` with no
-        // sessionID) is treated as root-scoped.
         None => Some(None),
     }
 }
 
-/// The session id an event belongs to, or `None` for a known event
-/// carrying no session id.
 fn event_session_id(known: &KnownEvent) -> Option<&str> {
     use KnownEvent as K;
     match known {
@@ -1851,15 +1655,6 @@ async fn backoff_or_quit(
     true
 }
 
-/// Settle a session whose server became unreachable (reconnect budget
-/// exhausted). Unlike a plain `RuntimeWarning`, this drives the session
-/// through the standard terminal pipeline so the sidebar clears, the
-/// background browser releases, and — if a turn was in flight — the
-/// frontend surfaces an interrupted turn with a Continue affordance.
-///
-/// Marks the session dead so the provider's `has_session` reports it
-/// absent and the next send rebuilds a fresh session via
-/// `ensure_live_session` instead of POSTing to a corpse.
 async fn emit_give_up_terminal(peer: &SsePeer, event_tx: &broadcast::Sender<ProviderRuntimeEvent>) {
     use std::sync::atomic::Ordering;
     peer.dead.store(true, Ordering::Relaxed);
@@ -1882,9 +1677,6 @@ async fn emit_give_up_terminal(peer: &SsePeer, event_tx: &broadcast::Sender<Prov
 }
 
 fn warn(peer: &SsePeer, message: String) -> ProviderRuntimeEvent {
-    // We don't peek the lock here because we're already inside an
-    // async path that may have lost it; pass `None` for the thread id
-    // and rely on the message body for correlation.
     let _ = peer;
     ProviderRuntimeEvent::RuntimeWarning {
         thread_id: None,
@@ -2025,8 +1817,6 @@ mod tests {
         let original_turn = p.event_ctx.lock().await.turn_id.clone();
         assert!(!p.event_ctx.lock().await.turn_active);
         while rx.try_recv().is_ok() {}
-        // Both start and completion happened before resubscribing, so the
-        // volatile feed contributes no callback event to this recovery.
         reconcile_native(&server.url(), "fixture", &p, &tx)
             .await
             .unwrap();
@@ -2125,8 +1915,6 @@ mod tests {
                     &parked_turn.0,
                 );
             }
-            // B already has live output. Both its terminal and C's entire
-            // execution are missed; X has not been delivered by the server.
             let before: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
             assert!(
                 before.iter().any(|event| matches!(event,
@@ -3648,7 +3436,6 @@ mod tests {
             &tx,
         )
         .await;
-        // A stale idle snapshot and buffered A events must both preserve B.
         reconcile_native_history(
             &reqwest::Client::new(),
             &server.url(),
@@ -3774,8 +3561,6 @@ mod tests {
             .pending_user_admission("root")
             .is_none());
 
-        // This independent checkpoint peer holds the first read, while the
-        // already-permitted model/admission HTTP peer can still acknowledge.
         let mut history_server = mockito::Server::new_async().await;
         let reading = Arc::new(tokio::sync::Notify::new());
         let checkpoint_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3868,8 +3653,6 @@ mod tests {
             .pending_user_admission("root")
             .unwrap();
         assert_eq!(a_reserved, a.turn_id.0);
-        // Close the gate after this already-permitted admission, before its
-        // snapshot commits. The queued successor uses the real shared gate.
         p.ready.send_replace(false);
         let b = session
             .enqueue_or_send(input("queued successor", None))
@@ -4063,8 +3846,6 @@ mod tests {
             .await
             .unwrap();
         assert!(b.queued_id.is_some());
-        // A reconnect must hold the actual dispatch readiness until recovery
-        // has assigned all missed responses and coherent terminal boundaries.
         p.ready.send_replace(false);
         if retired {
             let mut router = p.router.lock().await;
@@ -4149,8 +3930,6 @@ mod tests {
                 .unwrap();
             let mut attempt = 2;
             consume_stream(response, &p, &tx, &url, "fixture", &mut attempt).await;
-            // The actual connected handshake rejects the whole buffered feed,
-            // retaining its finite retry count and never processing C as A.
             assert_eq!(attempt, 2);
             assert!(!*p.ready.borrow());
         } else {
@@ -4205,8 +3984,6 @@ mod tests {
                 .is_none());
         }
         if moving {
-            // Keep the exact reservation through an ambiguous completed
-            // window; a coherent retry claims it before settling/flooring.
             changing.store(false, std::sync::atomic::Ordering::Relaxed);
             reconcile_native_history(&client, &url, "fixture", &p, &tx, "root", running)
                 .await
@@ -4756,7 +4533,6 @@ mod tests {
             let mut p = peer("root");
             p.api = super::super::api::OpenCodeApi::V2;
             p.event_ctx.lock().await.turn_active = root_active;
-            // The child started before the outage; the grandchild was created during it.
             p.router.lock().await.watched.insert("child".into());
             p.router.lock().await.native.mark_running("child");
             let (tx, mut rx) = broadcast::channel(64);
@@ -4905,7 +4681,6 @@ mod tests {
                 checkpoint.assert_async().await;
             }
         }
-        // Live native failures use the same fallback, not just the snapshot adapter.
         let mut p = peer("root");
         p.api = super::super::api::OpenCodeApi::V2;
         p.event_ctx.lock().await.turn_active = true;
@@ -5061,8 +4836,6 @@ mod tests {
     #[tokio::test]
     async fn native_empty_wake_after_completed_user_does_not_publish_a_phantom_turn() {
         let (p, tx, mut rx, user_turn) = native_completed_user_fixture().await;
-        // The held stage ACK arrives after another execution delivered X.
-        // Repeating X's resume:true wake can start a native empty busy period.
         handle_record(
             &native_record(
                 "evt_empty_start",
@@ -5172,8 +4945,6 @@ mod tests {
                     .await,
             );
         }
-        // The same empty wake can finish wholly in the outage. Its durable
-        // projection contains only an Idle, with no new input or answer.
         reconcile_native(&server.url(), "fixture", &p, &tx)
             .await
             .unwrap();
@@ -5512,9 +5283,7 @@ mod tests {
         p.event_ctx.lock().await.turn_active = true;
         let (tx, mut rx) = broadcast::channel(8);
         emit_give_up_terminal(&p, &tx).await;
-        // Dead flag set so the provider auto-resumes on the next send.
         assert!(p.dead.load(Ordering::Relaxed));
-        // TurnCompleted(child_exited) first…
         match rx.try_recv().unwrap() {
             ProviderRuntimeEvent::TurnCompleted { status, .. } => match status {
                 crate::agent_provider::TurnStatus::Error { subtype, .. } => {
@@ -5524,7 +5293,6 @@ mod tests {
             },
             other => panic!("expected TurnCompleted first, got {other:?}"),
         }
-        // …then the terminal Error.
         assert!(matches!(
             rx.try_recv().unwrap(),
             ProviderRuntimeEvent::SessionStateChanged {
@@ -5560,7 +5328,6 @@ mod tests {
             ("event: ping\nid: 1\ndata: {\"a\":1}\n\n", Some("{\"a\":1}")),
             (": heartbeat\ndata: {\"a\":1}\n\n", Some("{\"a\":1}")),
             (": only-comment\n\n", None),
-            // One leading space is stripped per spec; none is fine too.
             ("data:nospace\n\n", Some("nospace")),
             ("data: with-space\n\n", Some("with-space")),
         ] {
@@ -5629,7 +5396,6 @@ mod tests {
             if let Some(found) = framer.next_record() {
                 delivered = Some(found.to_vec());
             } else {
-                // The next search starts at most two bytes before new data.
                 assert!(framer.scan + 2 >= framer.buffer.len());
             }
         }
@@ -5654,7 +5420,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // The partial record is discarded, not decoded as a final record.
         assert_eq!(warnings, ["opencode_sse_record_too_large"]);
         feed.assert_async().await;
     }
@@ -5714,28 +5479,21 @@ mod tests {
     #[tokio::test]
     async fn resolve_routing_passes_root_untagged_drops_unrelated() {
         let router = Arc::new(Mutex::new(SseRouter::new("s1")));
-        // Root event → watched, untagged.
         assert_eq!(
             resolve_routing(&delta_event("s1"), &router).await,
             Some(None)
         );
-        // Unrelated session → dropped.
         assert_eq!(resolve_routing(&delta_event("OTHER"), &router).await, None);
     }
 
     #[tokio::test]
     async fn resolve_routing_grows_watched_set_on_child_created_then_tags_child() {
         let router = Arc::new(Mutex::new(SseRouter::new("s1")));
-        // Before the child is announced its events are dropped.
         assert_eq!(resolve_routing(&delta_event("child"), &router).await, None);
-        // session.created with a watched parent adds the child; the
-        // creation event itself is a child-session event so it is
-        // already tagged with the child id.
         assert_eq!(
             resolve_routing(&child_created_event("child", "s1"), &router).await,
             Some(Some("child".to_string()))
         );
-        // Now child events pass, tagged with the child session id.
         assert_eq!(
             resolve_routing(&delta_event("child"), &router).await,
             Some(Some("child".to_string()))
@@ -5745,7 +5503,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_routing_ignores_child_whose_parent_is_unwatched() {
         let router = Arc::new(Mutex::new(SseRouter::new("s1")));
-        // A session.created whose parent we don't track must NOT be added.
         resolve_routing(&child_created_event("stranger", "someone_else"), &router).await;
         assert_eq!(
             resolve_routing(&delta_event("stranger"), &router).await,
@@ -5757,7 +5514,6 @@ mod tests {
     async fn resolve_routing_tracks_grandchildren_via_transitive_parents() {
         let router = Arc::new(Mutex::new(SseRouter::new("s1")));
         resolve_routing(&child_created_event("child", "s1"), &router).await;
-        // Grandchild's parent is `child`, which is now watched.
         resolve_routing(&child_created_event("grand", "child"), &router).await;
         assert_eq!(
             resolve_routing(&delta_event("grand"), &router).await,
@@ -5781,7 +5537,6 @@ mod tests {
             resolve_routing(&perm, &router).await,
             Some(Some("child".to_string()))
         );
-        // The reply path can now recover the child session id.
         assert_eq!(
             router
                 .lock()
@@ -5837,10 +5592,8 @@ mod tests {
             ),
             "root delta carries no subagent id"
         );
-        // Other sessions are filtered: nothing is published.
         handle_record(&delta("OTHER"), &peer, &tx).await;
         assert!(rx.try_recv().is_err());
-        // Announce the child so it becomes watched; its events are tagged.
         let created = "data: {\"type\":\"session.created\",\"properties\":{\"info\":{\"id\":\"child\",\"parentID\":\"s1\",\"title\":\"c\"}}}\n\n";
         handle_record(created, &peer, &tx).await;
         handle_record(&delta("child"), &peer, &tx).await;

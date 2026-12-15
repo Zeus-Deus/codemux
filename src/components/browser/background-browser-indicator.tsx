@@ -4,20 +4,6 @@ import { useActiveWorkspaceId, useAppStore } from "@/stores/app-store";
 import { useBrowserPeekStore } from "@/stores/browser-peek-store";
 import type { AgentBrowserSession, AppStateSnapshot } from "@/tauri/types";
 
-/**
- * GUI-mode background browser session lookup for a workspace: a detached
- * agent browser session that is live (`is_active`) but has no
- * visible surface of its own.
- *
- * "No surface" is the union of both hosts, mirroring
- * `AgentBrowserSession::is_surfaced()` in `state_impl.rs`: not attached to
- * a pane-tree node (`pane_id === null`) *and* not docked in the
- * right-panel deck (`right_panel_docked !== true`). Every surface that
- * offers to *reveal* a background browser — the terminal pane header, the
- * Workspace details card's Live row, the phone shell's status cluster and
- * the peek overlay — resolves it here so none of them can drift into offering
- * to reveal a browser the user is already looking at.
- */
 export function selectBackgroundBrowserSession(
   appState: AppStateSnapshot | null | undefined,
   workspaceId: string | null | undefined,
@@ -40,16 +26,6 @@ export function useBackgroundBrowserSession(
   );
 }
 
-/**
- * The background-browser indicator — a "Browser" control whose presence
- * already communicates that the session is live, so it needs no tint,
- * border or blinking dot. Click opens the floating peek overlay
- * (`BrowserPeekOverlay`) for the workspace. The phone shell's status
- * cluster gets the labelled chip; the terminal pane header gets a bare globe
- * button sized to sit beside the other pane actions. Render it only
- * when `useBackgroundBrowserSession` resolves a session; the control
- * itself is presentation + click only.
- */
 export function BackgroundBrowserIndicator({
   workspaceId,
   variant = "chip",
@@ -86,13 +62,6 @@ export function BackgroundBrowserIndicator({
   );
 }
 
-/**
- * Terminal-header home for the detached browser affordance. The retired
- * workspace context bar used to reserve 42px across every terminal just to
- * keep this control reachable. The pane header already exists, so the active
- * terminal can surface the same peek action without consuming work-surface
- * height or covering terminal output.
- */
 export function TerminalBackgroundBrowserIndicator({
   active,
 }: {

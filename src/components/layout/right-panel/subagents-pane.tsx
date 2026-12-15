@@ -1,33 +1,3 @@
-/**
- * The Subagents pane is a live-first watch surface: what is running RIGHT
- * NOW, at the top, and almost nothing else.
- *
- * The pane used to be an archive — every wave the thread ever spawned,
- * folded into groups, headed by a lifetime "12 / 40" counter. That is the
- * wrong shape for a surface you keep open while agents work: the thing you
- * are watching kept sliding down the list, and the number at the top only
- * ever went up. So the default view is now just `model.running`, newest
- * first, and the whole record moved to the History sub-view behind the
- * status foot's `History ›`.
- *
- * Two rules keep the live list from being a surface that erases itself:
- *
- * - **Completions linger.** A row that finishes while you are watching does
- *   not vanish mid-glance. Its spinner becomes a green check, the activity line
- *   becomes the first line of its report, the timer freezes, and it holds
- *   its place for 8s before collapsing out. Hovering it pauses the hold,
- *   because "wait, what did that one say?" is the exact moment the row must
- *   not disappear. Rows that were already settled when the pane mounted
- *   never linger — they were never live to the user.
- * - **Failures hold.** Anything that failed or was stopped is pulled ABOVE
- *   the live list as a card that never fades. A failure is the one outcome
- *   the user has to act on, so it waits for an explicit Dismiss instead of
- *   timing itself out.
- *
- * When nothing is running the pane shows the last wave as a receipt — the
- * titles, the result lines, the frozen durations, and when it settled — so
- * an idle pane still answers "what just happened?" rather than going blank.
- */
 import { Ban, ChevronLeft } from "lucide-react";
 import {
   createContext,
@@ -78,10 +48,7 @@ import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
-/** How long a just-finished row keeps its place in the live list. */
 export const COMPLETION_LINGER_MS = 8000;
-/** Collapse animation budget. jsdom never fires `transitionend`, so the
- *  unmount is driven by this timer rather than by the event. */
 const COLLAPSE_MS = 300;
 
 type LingerPhase = "hold" | "collapsing";
@@ -129,9 +96,6 @@ export function SubagentsPane({
     () => subagentPaneModel(waves, new Set(dismissed)),
     [waves, dismissed],
   );
-  /** Every row, newest wave first and newest row within a wave first — the
-   *  order the live list reads in, and the one a lingering row is slotted
-   *  back into so it does not jump on its way out. */
   const newestFirst = useMemo(() => {
     const out: SubagentView[] = [];
     for (let i = waves.length - 1; i >= 0; i--) {
@@ -151,10 +115,6 @@ export function SubagentsPane({
 
   const linger = useLingeringCompletions(model.running, newestFirst);
 
-  // The History sub-view is per-thread: switching threads returns to the
-  // live list rather than leaving you in the previous thread's archive.
-  // Guarded on an actual change so mounting never clobbers a caller that
-  // opened History first.
   const lastThread = useRef(threadId);
   useEffect(() => {
     if (lastThread.current === threadId) return;
@@ -164,8 +124,6 @@ export function SubagentsPane({
 
   const openThread = useCallback(
     (subagentId: string, inMain = false) => {
-      // A delegated task is a real chat of its own: open its tab rather
-      // than the read-only drill-in, which has nothing to show for it.
       const childThread = childThreadIdOf(subagentId);
       if (childThread) {
         void openDelegatedChat(childThread);
@@ -178,8 +136,6 @@ export function SubagentsPane({
   const canOpen = threadId != null;
   const locations = subagentLocations(messages);
 
-  // Idle only: the receipt's "settled 4m ago" needs a clock, but a coarse
-  // one — nothing here changes faster than a minute.
   const coarseNow = useCoarseClock(model.running.length === 0);
 
   if (waves.length === 0) {
@@ -214,9 +170,6 @@ export function SubagentsPane({
   const liveRows = newestFirst.filter(
     (view) => isRunning(view) || linger.phases.has(view.id),
   );
-  // Header wave: the newest wave with something live in it. Falls back past
-  // `currentWave` (null once the last agent settles) so a lingering row
-  // keeps its heading for the seconds it is still on screen.
   const liveWave =
     model.currentWave ??
     lastWaveWith(waves, (view) => liveRows.includes(view)) ??
@@ -303,17 +256,6 @@ export function SubagentsPane({
   );
 }
 
-// ── Completion linger ──
-
-/**
- * Track rows that finish while the pane is watching, so the live list can
- * hold them for a beat instead of deleting them out from under the eye.
- *
- * Only a running → completed transition observed ACROSS renders enters the
- * set: a row that was already settled when the pane mounted was never live
- * here, and failures are not in scope at all (they hold indefinitely as
- * attention cards, which is a stronger promise than an 8s fade).
- */
 function useLingeringCompletions(
   running: readonly SubagentView[],
   all: readonly SubagentView[],
@@ -325,11 +267,7 @@ function useLingeringCompletions(
   const [phases, setPhases] = useState<Map<string, LingerPhase>>(
     () => new Map(),
   );
-  /** Running ids as of the previous run; null until the first one, which is
-   *  what makes "already settled at mount" a non-event. */
   const previouslyRunning = useRef<Set<string> | null>(null);
-  /** Ids that have ever entered the linger set, so a re-render can't
-   *  restart a hold that already expired. */
   const admitted = useRef<Set<string>>(new Set());
   const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -417,8 +355,6 @@ function useLingeringCompletions(
 
   return { phases, pause, resume };
 }
-
-// ── Rows ──
 
 type GlyphKind = "running" | "completed" | "failed" | "stopped";
 
@@ -520,11 +456,6 @@ function SubagentRow({
   );
 }
 
-/**
- * A settled row the user has to deal with. Never fades: it sits above the
- * live list until "Dismiss", because a failure that times itself out is a
- * failure nobody saw.
- */
 function AttentionCard({
   view,
   title,
@@ -608,7 +539,6 @@ function CardAction({
   );
 }
 
-/** The last wave, read back as a receipt once nothing is running. */
 function IdleReceipt({
   wave,
   now,
@@ -652,8 +582,6 @@ function IdleReceipt({
     </section>
   );
 }
-
-// ── History ──
 
 const HISTORY_FILTERS: { id: SubagentHistoryFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -759,7 +687,6 @@ function HistoryView({
   );
 }
 
-/** The user prompt that started a turn, shown once above its waves. */
 function PromptDivider({ text }: { text: string }) {
   return (
     <p
@@ -774,8 +701,6 @@ function PromptDivider({ text }: { text: string }) {
     </p>
   );
 }
-
-// ── Shared bits ──
 
 function SectionHeader({ label }: { label: string }) {
   return (
@@ -806,15 +731,11 @@ function SubagentModelBadge({ model }: { model?: string }) {
   );
 }
 
-/** A delegated row's provider mark: the task runs on another agent, and
- *  the row opens that agent's chat. Nothing for native subagents. */
 function DelegatedProviderMark({ view }: { view: SubagentView }) {
   const provider = isDelegatedRow(view) ? providerKindOf(view.agentType) : null;
   return provider ? <ProviderLogo provider={provider} className="size-3.5" /> : null;
 }
 
-/** Row titles per wave, with an ordinal suffix only where a wave repeats
- *  the same title ("Explore 1" / "Explore 2"). */
 function waveRowTitles(waves: readonly SubagentWave[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const wave of waves) {
@@ -838,7 +759,6 @@ function waveRowTitles(waves: readonly SubagentWave[]): Map<string, string> {
   return out;
 }
 
-/** Newest wave holding a row the predicate accepts. */
 function lastWaveWith(
   waves: readonly SubagentWave[],
   match: (view: SubagentView) => boolean,

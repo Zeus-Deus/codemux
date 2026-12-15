@@ -1,5 +1,3 @@
-//! Slash syntax shared by native adapters. A path or an inline slash is prose.
-
 pub fn leading_command(text: &str) -> Option<(&str, &str)> {
     let text = text.trim_start().strip_prefix('/')?;
     let end = text.find(char::is_whitespace).unwrap_or(text.len());

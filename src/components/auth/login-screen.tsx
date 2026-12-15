@@ -16,19 +16,16 @@ import wordmark from "@/assets/codemux-wordmark.svg";
 import deskUrl from "@/assets/backdrops/desk.webp";
 import { EngravedPlate } from "@/components/layout/engraved-plate";
 
-/** The desk plate thins out toward the left, where the sign-in column sits. */
 const DESK_FADE = "linear-gradient(to right, transparent 22%, #000 52%)";
 
 type View = "signin" | "signup" | "forgot-password" | "verify-email";
 
 export const RESEND_COOLDOWN_SECONDS = 30;
-// The rate-limit error tells the user to wait a minute, so hold Resend that long.
 export const RESEND_RATE_LIMIT_COOLDOWN_SECONDS = 60;
 // Prefix of `resend_verification_error` for HTTP 429 in commands/auth.rs.
 const RATE_LIMIT_ERROR_PREFIX = "Too many requests";
 export const MIN_PASSWORD_LENGTH = 8;
 
-/** A quiet text link in the column ("Forgot password?", "Sign up"). */
 const textLinkClass =
   "text-label text-muted-foreground transition-colors duration-100 hover:text-foreground";
 
@@ -56,8 +53,6 @@ export function LoginScreen() {
   const [resetLoading, setResetLoading] = useState(false);
   const resend = useResendVerification(email);
 
-  // Startup: the same splash AppShell shows while it loads, so the
-  // auth-check → shell hand-off does not change what is on screen.
   if (isLoading) return <BootSplash />;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -65,7 +60,6 @@ export function LoginScreen() {
     if (view === "signup") {
       await signUpEmail(email, password, name);
       if (!useAuthStore.getState().error) {
-        // Sign-up just sent the first email; hold Resend for the same window.
         resend.startCooldown();
         setView("verify-email");
       }
@@ -100,7 +94,6 @@ export function LoginScreen() {
   if (oauthPending) {
     body = (
       <div className="flex w-full flex-col items-center gap-6 text-center">
-        {/* Only the message is live; the actions below stay out of it. */}
         <div role="status" className="flex flex-col items-center gap-2">
           <h2 className="flex items-center gap-2.25 text-body font-semibold text-foreground">
             <Spinner className="size-3.5 text-muted-foreground" aria-hidden />
@@ -189,8 +182,6 @@ export function LoginScreen() {
     );
   } else {
     const isSignup = view === "signup";
-    // Sign-up, and an error only the email form can explain, open the form
-    // without a click; otherwise it waits behind "Continue with email".
     const emailOpen = emailExpanded || isSignup || Boolean(isEmailNotVerified);
     const chatGptPending = chatGptPhase === "pending";
     const chatGptConnected = chatGptPhase === "connected";
@@ -215,7 +206,6 @@ export function LoginScreen() {
           onChange={(e) => setEmail(e.target.value)}
           disabled={isSigningIn}
           autoComplete="email"
-          // Focus follows the click that opened the form.
           autoFocus={emailExpanded && !isSignup}
           required
         />
@@ -226,8 +216,6 @@ export function LoginScreen() {
             onChange={(e) => setPassword(e.target.value)}
             disabled={isSigningIn}
             autoComplete={isSignup ? "new-password" : "current-password"}
-            // Only new passwords are held to the rule; existing accounts
-            // may predate it and must still be able to sign in.
             minLength={isSignup ? MIN_PASSWORD_LENGTH : undefined}
             aria-describedby={isSignup ? "login-password-hint" : undefined}
             required
@@ -275,9 +263,6 @@ export function LoginScreen() {
 
     body = (
       <>
-        {/* Pending takes the column until the browser hands back or the
-            user cancels. Connected stays above the account buttons: this
-            screen is also how a local user reaches cloud sign-in. */}
         {chatGptPending ? (
           <ChatGptConnectionCard onboarding />
         ) : (
@@ -288,8 +273,6 @@ export function LoginScreen() {
               </div>
             )}
             <Button
-              // One filled button at a time: GitHub leads until the email
-              // form or the ChatGPT card brings its own primary action.
               variant={emailOpen || chatGptConnected ? "outline" : "default"}
               className="w-full"
               onClick={() => void startOAuthFlow()}
@@ -314,7 +297,6 @@ export function LoginScreen() {
           </div>
         )}
 
-        {/* The email form shows its own errors; GitHub's land here. */}
         {error && !emailOpen && (
           <p role="alert" className="mt-3 text-center text-body-sm text-bad">
             {error}
@@ -337,7 +319,6 @@ export function LoginScreen() {
           </button>
         )}
 
-        {/* Connected already offers "Continue to Codemux". */}
         {!chatGptConnected && (
           <Button
             variant="secondary"
@@ -353,8 +334,6 @@ export function LoginScreen() {
   }
 
   return (
-    // The website's hero: the sign-in column on the left, the hundred-handed
-    // titan at his desk on the right, inked in the theme's colours.
     <div className="relative isolate flex h-screen w-screen flex-col bg-background">
       <EngravedPlate
         src={deskUrl}
@@ -364,15 +343,11 @@ export function LoginScreen() {
         className="cm-hero-plate absolute inset-0 -z-10 max-[900px]:opacity-35"
       />
       <WindowChrome />
-      {/* Top spacer reserves room for the WindowChrome strip overlay so the
-          content doesn't visually collide with the controls. */}
       <div className="h-8 w-full shrink-0" />
 
       <div className="flex flex-1 items-center overflow-y-auto py-6">
         <div className="mx-auto flex w-full max-w-md flex-col items-center px-6 min-[900px]:mx-0 min-[900px]:ml-[clamp(2rem,9vw,9rem)] min-[900px]:items-start">
           <Wordmark className="mb-10" />
-          {/* Keyed so each view change replays the entrance instead of
-              hard-cutting the layout. */}
           <div
             key={oauthPending ? "oauth" : view}
             data-testid="login-view"
@@ -387,7 +362,6 @@ export function LoginScreen() {
                 }
               />
             )}
-            {/* The headline may run wider; the controls keep a narrow column. */}
             <div className="flex w-full max-w-[340px] flex-col items-center">
               {body}
             </div>
@@ -402,8 +376,6 @@ function Headline({ subline }: { subline: string }) {
   return (
     <div className="mb-9 flex flex-col items-center gap-3 text-center min-[900px]:items-start min-[900px]:text-left">
       <h1
-        // The sidebar's serif voice at display size, in rem so it still
-        // follows the interface size; the turn into italic is the website's.
         style={{ fontFamily: "'Instrument Serif', Georgia, serif" }}
         className="text-[3.25rem] font-normal leading-[0.98] tracking-[-0.015em] text-foreground"
       >
@@ -414,10 +386,7 @@ function Headline({ subline }: { subline: string }) {
   );
 }
 
-/** The wordmark asset has a fixed light fill. Using it as a mask lets the
- *  theme's foreground paint it, so it stays legible on light themes. */
 function Wordmark({ className }: { className?: string }) {
-  // Left-anchored so it lines up with the headline in the left-hand column.
   const mask = `url("${wordmark}") left center / contain no-repeat`;
   return (
     <div
@@ -433,8 +402,6 @@ function PasswordInput(props: Omit<ComponentProps<typeof Input>, "type">) {
   const [visible, setVisible] = useState(false);
   return (
     <div className="relative">
-      {/* block: an inline input leaves a baseline gap that makes the wrapper
-          taller than the field and pushes the toggle off-center. */}
       <Input {...props} type={visible ? "text" : "password"} className="block pr-9" />
       <button
         type="button"
@@ -442,8 +409,6 @@ function PasswordInput(props: Omit<ComponentProps<typeof Input>, "type">) {
         aria-pressed={visible}
         disabled={props.disabled}
         onClick={() => setVisible((v) => !v)}
-        // Centered rather than inset-y-0 so the 44px mobile touch target
-        // stays on the field's midline.
         className="absolute top-1/2 right-0 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-subtle-foreground transition-colors duration-100 hover:text-foreground disabled:pointer-events-none disabled:text-subtle-foreground"
       >
         {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}

@@ -45,8 +45,6 @@ const tabIcon: Record<TabKind, React.ReactNode> = {
   editor: <FileCode className="size-3" />,
 };
 
-// Stable empty ref so the pane_statuses selector doesn't return a fresh
-// object every render (which would loop useSyncExternalStore).
 const EMPTY_PANE_STATUSES: Record<string, PaneStatus> = {};
 
 function TabBarImpl({ workspace, hideActions = false }: Props) {
@@ -56,13 +54,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
     (s) => s.rightPanelTabs[workspace.workspace_id] ?? null,
   );
 
-  // True toggle: any open tab closes the panel; closed state opens on the
-  // picker sentinel, which resolves to the panes the deck already has (and
-  // never re-opens a Files pane the user closed). `toggleRightPanel` on the
-  // store flips by *tab identity*, which would switch from Review→Files
-  // instead of closing, taking two clicks to dismiss. Collapsing goes
-  // through `collapseRightPanel` so the docked agent browser is released —
-  // a collapsed panel is not a surface.
   const togglePanel = () => {
     if (rightPanelTab == null) {
       setRightPanelTab(workspace.workspace_id, RIGHT_PANEL_EMPTY);
@@ -71,7 +62,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
     }
   };
 
-  // Compute per-tab status from pane statuses
   const paneStatuses = useAppStore(
     (s) => s.appState?.pane_statuses ?? EMPTY_PANE_STATUSES,
   );
@@ -86,7 +76,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
     if (highest) tabStatusMap.set(tab.tab_id, highest);
   }
 
-  // Drag state
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
@@ -106,7 +95,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
     createTab(workspace.workspace_id, "terminal").catch(console.error);
   };
 
-  // --- Drag-and-drop handlers ---
   const handleDragStart = useCallback(
     (tabId: string) => (e: React.DragEvent) => {
       setDragTabId(tabId);
@@ -190,10 +178,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
     setDropIndex(null);
   }, []);
 
-  // Clear the indicator when the cursor leaves the tab list. Without
-  // this it hangs at its last position whenever the user drags into
-  // the pane content area and back. relatedTarget is the element
-  // entered; only clear when leaving the subtree entirely.
   const handleDragLeave = useCallback(
     (e: React.DragEvent) => {
       const listEl = tabListRef.current;
@@ -206,7 +190,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
 
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
 
-  // Compute drop indicator position
   let dropIndicatorLeft: number | null = null;
   if (dropIndex !== null && tabListRef.current) {
     const tabEls = tabListRef.current.querySelectorAll<HTMLElement>("[data-tab-id]");
@@ -237,9 +220,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
           onDrop={handleDrop}
           onDragEnd={handleDragEnd}
         >
-          {/* Drop indicator — vertical mirror of the sidebar's
-              leading-dot + thin neutral line. No accent color, so it
-              reads as a UI cue rather than an alert. */}
           {dragTabId && dropIndicatorLeft !== null && (
             <TabDropIndicator left={dropIndicatorLeft} />
           )}
@@ -285,9 +265,6 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
                           <StatusIndicator status={tabStatusMap.get(tab.tab_id)!} size="sm" />
                         )}
                       </TabsTrigger>
-                      {/* A sibling over the trigger, not a child of it: a button
-                          nested inside the tab's own button is invalid and
-                          screen readers flatten it into the tab's name. */}
                       <button
                         type="button"
                         className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground opacity-0 hover:bg-sel hover:text-foreground group-hover:opacity-100 transition-opacity duration-150 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
@@ -355,8 +332,5 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
   );
 }
 
-// #127: memo is effective because setAppState performs structural sharing, so
-// the `workspace` snapshot keeps a stable ref across backend ticks that don't
-// change it — shallow compare then skips this tab strip's re-render.
 export const TabBar = memo(TabBarImpl);
 TabBar.displayName = "TabBar";

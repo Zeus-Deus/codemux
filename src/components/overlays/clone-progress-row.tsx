@@ -4,7 +4,6 @@ import { cn } from "@/lib/utils";
 import type { GitCloneProgress } from "@/tauri/events";
 
 interface CloneProgressRowProps {
-  /** Latest parsed clone progress, or `null` before the first event. */
   progress: GitCloneProgress | null;
   className?: string;
 }

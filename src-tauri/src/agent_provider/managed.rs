@@ -25,7 +25,6 @@ pub trait ManagedToolHandler: Send + Sync {
     /// The implementation captures and reauthorizes its attempt. Arguments
     /// are untrusted and must never determine the caller's run or attempt.
     async fn call(&self, name: &str, arguments: Value) -> Result<Value, String>;
-    /// Runtime-only callback; never part of the model's tool surface.
     fn record_runtime(&self, _evidence: Value) -> Result<(), String> {
         Err("managed runtime evidence recorder unavailable".into())
     }
@@ -51,7 +50,6 @@ pub struct ManagedSession {
 
 impl ManagedSession {
     pub async fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
-        // A provider may send arbitrary names, including a removed tool.
         if !self.handler.tools().iter().any(|tool| tool.name == name) {
             return Err(format!("tool {name} is unavailable to this attempt"));
         }

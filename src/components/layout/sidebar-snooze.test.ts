@@ -8,11 +8,6 @@ import {
 const HOUR = 3_600_000;
 const NAIVE_DAY = 86_400_000;
 
-// The repo's vitest config does not pin a timezone, so every date-sensitive
-// assertion below would otherwise depend on whichever zone the CI machine
-// happens to run in. Each block pins its own zone; Node re-reads `process.env.TZ`
-// on the next Date operation, so this takes effect per test rather than only at
-// process start.
 const ORIGINAL_TZ = process.env.TZ;
 
 function pinTimeZone(tz: string): void {
@@ -22,14 +17,10 @@ function pinTimeZone(tz: string): void {
 }
 
 afterAll(() => {
-  // Leaking a TZ override would silently retune every other test file that
-  // shares this worker process.
   if (ORIGINAL_TZ === undefined) delete process.env.TZ;
   else process.env.TZ = ORIGINAL_TZ;
 });
 
-/** Local wall-clock instant, with a human month (1-12). Must be called inside a
- *  test so the pinned zone is already in effect. */
 function local(
   year: number,
   month: number,
@@ -48,7 +39,6 @@ describe("computeSnoozePresets", () => {
   pinTimeZone("America/New_York");
 
   it("offers all four presets at a normal midday moment", () => {
-    // Wednesday 2026-06-10, 12:00 local.
     const now = local(2026, 6, 10, 12);
     const presets = computeSnoozePresets(now);
 
@@ -69,7 +59,6 @@ describe("computeSnoozePresets", () => {
     expect(at.get("one-hour")?.at).toBe(now + HOUR);
     expect(at.get("this-evening")?.at).toBe(local(2026, 6, 10, 18));
     expect(at.get("tomorrow")?.at).toBe(local(2026, 6, 11, 9));
-    // Wednesday → the coming Monday.
     expect(at.get("next-week")?.at).toBe(local(2026, 6, 15, 9));
   });
 
@@ -80,7 +69,6 @@ describe("computeSnoozePresets", () => {
     }
   });
 
-  // 17:30 would fire almost immediately; at 23:00 it has already passed.
   it.each([
     [17, 30],
     [23, 0],
@@ -92,8 +80,6 @@ describe("computeSnoozePresets", () => {
       "tomorrow",
       "next-week",
     ]);
-    // Crucially it is not offered with a wake time in the past, which would
-    // make a snooze that never comes back.
     expect(presets.every((p) => p.at > now)).toBe(true);
   });
 
@@ -102,8 +88,6 @@ describe("computeSnoozePresets", () => {
     expect(byId(now).get("this-evening")?.at).toBe(local(2026, 6, 10, 18));
   });
 
-  // Monday 2026-06-08: the next Monday is the 15th, a full 7 days out, not
-  // today. Saturday 2026-06-13 → the coming Monday, also the 15th.
   it.each([
     ["Monday", 8],
     ["Saturday", 13],
@@ -115,10 +99,6 @@ describe("computeSnoozePresets", () => {
   });
 
   it("drops 'next week' on a Sunday, when the coming Monday IS tomorrow", () => {
-    // Sunday 2026-06-14: next Monday is the 15th — the same wake instant the
-    // "Tomorrow" preset already offers. Two entries resolving to one moment
-    // would read as a menu bug ("Next week · Tomorrow 09:00"), so the
-    // redundant one is withheld.
     const now = local(2026, 6, 14, 10);
     const presets = computeSnoozePresets(now);
     expect(presets.map((p) => p.id)).toEqual([
@@ -130,8 +110,6 @@ describe("computeSnoozePresets", () => {
   });
 
   it("keeps 'next week' distinct from 'tomorrow' on every other weekday", () => {
-    // 2026-06-08 is a Monday; each subsequent day through Saturday must keep
-    // both presets, at least a calendar day apart.
     for (let day = 8; day <= 13; day++) {
       const now = local(2026, 6, day, 10);
       const at = byId(now);
@@ -144,9 +122,6 @@ describe("computeSnoozePresets", () => {
   });
 });
 
-// The suite does not pin a locale (the helper deliberately follows the user's),
-// so assertions match the hour digits either a 12- or a 24-hour locale renders
-// — "9:00 AM" and "09:00" alike — rather than one machine's clock convention.
 const NINE_AM = /\b0?9[:.]00/;
 const SIX_PM = /\b(0?6|18)[:.]00/;
 
@@ -168,21 +143,17 @@ describe("formatWakeLabel", () => {
   });
 
   it("names anything further out by weekday, which is what people plan on", () => {
-    const now = local(2026, 6, 10, 12); // Wednesday
-    const label = formatWakeLabel(now, local(2026, 6, 15, 9)); // Monday
+    const now = local(2026, 6, 10, 12);
+    const label = formatWakeLabel(now, local(2026, 6, 15, 9));
     expect(label).toMatch(/^Mon /);
     expect(label).toMatch(NINE_AM);
   });
 
   it("reads 'Tomorrow' for an hour-from-now that crosses midnight", () => {
-    // The case the absolute label exists for: "In 1 hour" at 23:30 is not a
-    // wake today, and only the concrete time says so.
     const now = local(2026, 6, 10, 23, 30);
     expect(formatWakeLabel(now, now + HOUR)).toMatch(/^Tomorrow /);
   });
 
-  // 2026-03-08 is 23 hours long in New York, so the raw gap from noon
-  // Saturday to 09:00 Sunday is under a day — day *starts* are what decide.
   it.each([
     ["23-hour day (spring forward)", [2026, 3, 7], [2026, 3, 8]],
     ["25-hour day (fall back)", [2026, 10, 31], [2026, 11, 1]],
@@ -196,21 +167,15 @@ describe("computeSnoozePresets — whenLabel", () => {
   pinTimeZone("America/New_York");
 
   it("labels every preset with the instant it actually fires", () => {
-    const now = local(2026, 6, 10, 12); // Wednesday
+    const now = local(2026, 6, 10, 12);
     const at = byId(now);
     expect(at.get("one-hour")?.whenLabel).toMatch(/\b0?1[:.]00/);
     expect(at.get("this-evening")?.whenLabel).toMatch(SIX_PM);
-    // The "Tomorrow" row drops the day prefix its own label already carries —
-    // "Tomorrow · Tomorrow 09:00" reads as a bug.
     expect(at.get("tomorrow")?.whenLabel).not.toMatch(/Tomorrow/);
     expect(at.get("tomorrow")?.whenLabel).toMatch(NINE_AM);
     expect(at.get("next-week")?.whenLabel).toMatch(/^Mon /);
   });
 
-  // One source of truth: a label that could drift from `at` would promise a
-  // return the sweep has no intention of honouring. Only the "Tomorrow" row
-  // is allowed to differ, and only by dropping a redundant day prefix. The DST
-  // weekends are where a label built apart from `at` would drift by an hour.
   it.each([
     ["a normal day", [2026, 6, 10]],
     ["a spring-forward", [2026, 3, 7]],
@@ -222,14 +187,11 @@ describe("computeSnoozePresets — whenLabel", () => {
       const expected =
         preset.id === "tomorrow" ? full.replace(/^Tomorrow\s+/, "") : full;
       expect(preset.whenLabel).toBe(expected);
-      // Whatever the prefix, the clock time itself must survive intact.
       expect(full).toContain(preset.whenLabel);
     }
   });
 
   it("still names the day when the relative label does not", () => {
-    // "In 1 hour" taken late at night crosses midnight — stripping its prefix
-    // the way the Tomorrow row does would hide a whole day.
     const at = byId(local(2026, 6, 10, 23, 30));
     expect(at.get("one-hour")?.whenLabel).toMatch(/^Tomorrow /);
   });
@@ -239,8 +201,6 @@ describe("computeSnoozePresets across DST boundaries", () => {
   pinTimeZone("America/New_York");
 
   it("lands at 09:00 local across a spring-forward (23-hour day)", () => {
-    // Saturday 2026-03-07 12:00 EST; the clocks jump forward on the 8th, so
-    // that day is only 23 hours long.
     const now = local(2026, 3, 7, 12);
 
     const at = byId(now);
@@ -248,8 +208,6 @@ describe("computeSnoozePresets across DST boundaries", () => {
     expect(tomorrow.getDate()).toBe(8);
     expect(tomorrow.getHours()).toBe(9);
     expect(tomorrow.getMinutes()).toBe(0);
-    // 21 wall-clock hours, but only 20 real hours: proof the wake time was
-    // built from calendar components, not ms arithmetic.
     expect(at.get("tomorrow")!.at - now).toBe(20 * HOUR);
 
     const nextWeek = new Date(at.get("next-week")!.at);
@@ -257,18 +215,15 @@ describe("computeSnoozePresets across DST boundaries", () => {
     expect(nextWeek.getHours()).toBe(9);
     expect(at.get("next-week")!.at - now).toBe(44 * HOUR);
 
-    // What a naive `now + 86_400_000` would have produced instead.
     expect(new Date(now + NAIVE_DAY).getHours()).toBe(13);
   });
 
   it("lands at 09:00 local across a fall-back (25-hour day)", () => {
-    // Saturday 2026-10-31 12:00 EDT; the clocks fall back on Nov 1, making
-    // that day 25 hours long.
     const now = local(2026, 10, 31, 12);
 
     const at = byId(now);
     const tomorrow = new Date(at.get("tomorrow")!.at);
-    expect(tomorrow.getMonth()).toBe(10); // November
+    expect(tomorrow.getMonth()).toBe(10);
     expect(tomorrow.getDate()).toBe(1);
     expect(tomorrow.getHours()).toBe(9);
     expect(at.get("tomorrow")!.at - now).toBe(22 * HOUR);
@@ -283,12 +238,9 @@ describe("computeSnoozePresets across DST boundaries", () => {
 });
 
 describe("computeSnoozePresets in a non-US timezone", () => {
-  // Europe/Berlin changes on a different weekend than the US, so this also
-  // guards against a fix that only happened to work for one zone's rules.
   pinTimeZone("Europe/Berlin");
 
   it("lands at 09:00 local across Berlin's spring-forward", () => {
-    // Saturday 2026-03-28 12:00 CET; the clocks jump forward on the 29th.
     const now = local(2026, 3, 28, 12);
     const tomorrow = byId(now).get("tomorrow")!;
     expect(new Date(tomorrow.at).getDate()).toBe(29);
@@ -298,7 +250,6 @@ describe("computeSnoozePresets in a non-US timezone", () => {
 });
 
 describe("formatTimeUntil", () => {
-  // Overdue reads "now"; under a minute counts seconds rather than "0m".
   it.each([
     [0, "now"],
     [-1, "now"],

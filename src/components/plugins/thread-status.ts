@@ -1,13 +1,7 @@
-/**
- * Compact plugin statuses for the open chat ("Realm live"). Polled only while
- * the chat is on screen and the window is visible; failures and `null` both
- * show nothing, so a broken plugin stays quiet.
- */
 import type { PluginInvokeInput, PluginInvokeResult, PluginThreadStatus } from "./contract";
 import { pluginStatusHandler, type PluginThreadStatusEntry } from "./model";
 
 export const PLUGIN_THREAD_STATUS_INTERVAL_MS = 30_000;
-/** A burst of plugin activity for a thread settles into one status request. */
 export const PLUGIN_THREAD_STATUS_ACTIVITY_SETTLE_MS = 1_500;
 
 export interface PluginThreadStatusTarget {
@@ -16,7 +10,6 @@ export interface PluginThreadStatusTarget {
 }
 
 export interface PluginThreadStatusValue {
-  /** Stable per thread, installation generation and status id. */
   readonly key: string;
   readonly threadId: string;
   readonly entry: PluginThreadStatusEntry;
@@ -24,13 +17,11 @@ export interface PluginThreadStatusValue {
 }
 
 export interface PluginThreadStatusPoller {
-  /** `entries` must already be limited to active installations granted `ui`. */
   readonly update: (state: {
     readonly target: PluginThreadStatusTarget | null;
     readonly entries: ReadonlyArray<PluginThreadStatusEntry>;
     readonly visible: boolean;
   }) => void;
-  /** Ask every status again, e.g. when the window regains focus or a status topic changed. */
   readonly refresh: (installationId?: string) => void;
   readonly subscribe: (listener: () => void) => () => void;
   readonly getSnapshot: () => ReadonlyArray<PluginThreadStatusValue>;
@@ -60,7 +51,6 @@ interface Slot {
   readonly target: PluginThreadStatusTarget;
   entry: PluginThreadStatusEntry;
   status: PluginThreadStatus | null;
-  /** Asked while a request was in flight; ask once more when it answers. */
   again: boolean;
 }
 
@@ -71,7 +61,6 @@ interface PluginThreadActivity {
 
 const activityListeners = new Set<(activity: PluginThreadActivity) => void>();
 
-/** A plugin just ran something for a thread; its status may catch up before the next interval. */
 export function notifyPluginThreadActivity(activity: PluginThreadActivity): void {
   for (const listener of activityListeners) listener(activity);
 }
@@ -82,10 +71,6 @@ const sameStatus = (left: PluginThreadStatus | null, right: PluginThreadStatus |
 
 const EMPTY: ReadonlyArray<PluginThreadStatusValue> = [];
 
-/**
- * One request in flight per thread, installation generation and status id;
- * an answer for a thread or generation no longer shown is dropped.
- */
 export function createPluginThreadStatusPoller(options: {
   readonly invoke: (input: PluginInvokeInput) => Promise<PluginInvokeResult>;
   readonly operationId: () => string;

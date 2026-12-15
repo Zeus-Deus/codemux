@@ -70,7 +70,6 @@ describe("Appearance theme row", () => {
   it("hands Change, labelled with the bound shortcut, to the palette seeded with the theme query", () => {
     render(<ThemeSettings />);
     const change = screen.getByRole("button", { name: /Change/ });
-    // jsdom is not a Mac, so the registry binding reads verbatim.
     expect(change).toHaveTextContent("Ctrl+K");
     expect(change).not.toHaveTextContent("⌘");
     fireEvent.click(change);
@@ -78,9 +77,6 @@ describe("Appearance theme row", () => {
     const ui = useUIStore.getState();
     expect(ui.showCommandPalette).toBe(true);
     expect(ui.commandPaletteQuery).toBe("theme");
-    // Settings stays mounted underneath: the picker layers over the page, so
-    // Esc — and the studio opened from it — return you to Appearance rather
-    // than to the home screen.
     expect(ui.showSettings).toBe(true);
   });
 

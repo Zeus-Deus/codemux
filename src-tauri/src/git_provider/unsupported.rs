@@ -1,13 +1,3 @@
-//! Null object for a repository Codemux cannot serve.
-//!
-//! Exists so [`provider_for_path`](super::registry::provider_for_path)
-//! can return a provider unconditionally: no caller has to unwrap an
-//! `Option` or invent its own "no integration here" message. Every
-//! method fails with the same sanitized sentence, and
-//! [`is_implemented`](super::provider::SourceControlProvider::is_implemented)
-//! returns false so gate-shaped callers can skip the work entirely
-//! instead of collecting an error per tick.
-
 use std::path::Path;
 
 use super::detect::{DetectedProvider, ProviderKind};
@@ -19,9 +9,6 @@ use crate::github::{
 
 pub struct UnsupportedProvider {
     kind: ProviderKind,
-    /// Bare hostname. Never a URL — see [`DetectedProvider`], whose
-    /// `host` is parsed with userinfo stripped, so nothing that reaches
-    /// an error message here can carry a token or password.
     host: Option<String>,
 }
 
@@ -64,14 +51,6 @@ impl SourceControlProvider for UnsupportedProvider {
         Capabilities::default()
     }
 
-    /// Nothing, and deliberately so.
-    ///
-    /// Bitbucket and Azure DevOps have not been verified against their
-    /// real CLI surfaces. Declaring an operation we have not tested would
-    /// draw a control that fails at the server; declaring none renders
-    /// the read-only sentence and an offer of the browser, which is true.
-    /// Fill this in from the CLI — not from documentation — if either
-    /// host ever ships.
     fn operations(&self) -> OperationCapabilities {
         OperationCapabilities::default()
     }
@@ -385,8 +364,6 @@ mod tests {
         assert!(message.contains("not supported yet"), "{message}");
     }
 
-    /// The host on a `DetectedProvider` is parsed with userinfo removed,
-    /// so a remote carrying a token cannot leak through an error string.
     #[test]
     fn errors_cannot_echo_credentials() {
         let detected = crate::git_provider::detect::detect_from_remotes(

@@ -44,9 +44,6 @@ export function getWorkspaceRenameStatus({
       message: `Keep it under ${WORKSPACE_NAME_MAX_LENGTH} characters`,
     };
   }
-  // Case-insensitive: two sibling rows called "Docs" and "docs" are the same
-  // label to anyone scanning the sidebar. Normalization lives here so callers
-  // can hand over raw titles.
   const folded = value.toLowerCase();
   if (takenNames.some((taken) => taken.trim().toLowerCase() === folded)) {
     return {
@@ -67,12 +64,6 @@ export function getWorkspaceRenameStatus({
   };
 }
 
-/**
- * Mounted at the app root, so it must cost nothing while closed: the outer
- * component watches one id and never touches `appState` until a rename is
- * actually requested. The `key` also guarantees the body starts from scratch
- * for each target instead of carrying the previous name over.
- */
 export function RenameWorkspaceDialog() {
   const workspaceId = useUIStore((s) => s.renameWorkspaceId);
   if (!workspaceId) return null;
@@ -92,15 +83,10 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
 
-  // The workspace can be archived or closed from another surface while the
-  // dialog is up. Drop the request too, or the id lingers as a phantom rung on
-  // the Escape ladder that swallows a press and shows nothing.
   useEffect(() => {
     if (!workspace) closeRenameWorkspace();
   }, [workspace, closeRenameWorkspace]);
 
-  // Only siblings in the same project can collide: identical names across two
-  // unrelated projects read fine, each under its own project header.
   const projectKey = workspace ? (workspace.project_root ?? workspace.cwd) : null;
   const takenNames = useMemo(
     () =>
@@ -129,7 +115,6 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
   const isDirty = status.kind === "ready";
   const projectPath = workspace.project_root ?? workspace.cwd;
   const projectName = basename(projectPath) || projectPath;
-  // Only the branch is code-like; the project name is a label.
   const contextLabel = workspace.git_branch ? (
     <>
       {projectName} · <span className="font-mono">{workspace.git_branch}</span>

@@ -10,8 +10,6 @@ import {
 
 import type { WorkspaceSyncView, AdoptionPreview } from "@/tauri/commands";
 
-// ── Mocks ───────────────────────────────────────────────────────
-
 const mockPreview = vi.fn<
   (serverId: string) => Promise<AdoptionPreview>
 >();
@@ -40,8 +38,6 @@ vi.mock("@/stores/hosts-store", () => ({
   ),
 }));
 
-// Only the hook's projection is faked; the real selectors and `getState` stay,
-// because the activation helper reads both.
 vi.mock("@/stores/app-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/app-store")>();
   return {
@@ -181,8 +177,6 @@ describe("PullToDeviceDialog", () => {
     );
     expect(screen.getByText("feature-x")).toBeInTheDocument();
     expect(screen.getByText(LANDING_PATH)).toBeInTheDocument();
-    // "What this does" should be pre-expanded on first pull
-    // (localStorage flag absent).
     expect(
       screen.getByText(/Copies the workspace files from/i),
     ).toBeInTheDocument();
@@ -190,9 +184,6 @@ describe("PullToDeviceDialog", () => {
   });
 
   it("renders 'configure the device first' when host isn't on this device and no clone fallback applies", async () => {
-    // Force clone-fallback OFF so the host-not-configured block is the
-    // variant rendered (the dialog picks clone over host-not-configured
-    // when project_remote is set).
     openDialog({ ...NO_HOST, can_clone_adopt: false });
     await waitFor(() =>
       expect(
@@ -211,11 +202,6 @@ describe("PullToDeviceDialog", () => {
   });
 
   it("blocks Pull and points at the existing workspace when same branch+project is already open here", async () => {
-    // The cross-machine conflict guard: another local workspace on
-    // this device is already on the same branch of (heuristically)
-    // the same project. Pulling would silently create a parallel
-    // copy of work — so the dialog must NOT show the Pull button and
-    // must offer to open the existing local workspace instead.
     openDialog({ same_branch_project_exists_at: "workspace-local-77" });
     await waitFor(() =>
       expect(
@@ -253,7 +239,6 @@ describe("PullToDeviceDialog", () => {
 
     fireEvent.click(screen.getByText("Pull workspace"));
 
-    // The dialog closes immediately (optimistic).
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await waitFor(() => expect(mockAdopt).toHaveBeenCalledWith("42"));
   });
@@ -265,15 +250,12 @@ describe("PullToDeviceDialog", () => {
       // skip if localStorage unavailable
     }
     openDialog();
-    // The landing path only renders in the host-backed form variant.
     await waitFor(() =>
       expect(screen.getByText(LANDING_PATH)).toBeInTheDocument(),
     );
     expect(screen.queryByText(/Copies the workspace files from/i)).toBeNull();
     expect(screen.getByText("What this does")).toBeInTheDocument();
   });
-
-  // ── Phase-3 clone-fallback variant ───────────────────────────
 
   it("offers the clone fallback without a shared host and submits through workspacesAdoptViaClone", async () => {
     mockAdoptClone.mockResolvedValue({

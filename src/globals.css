@@ -1,13 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-/* Geist and Geist Mono are the default interface and code faces. Inter and
- * JetBrains Mono stay bundled so a saved choice of either keeps rendering. */
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 @import "@fontsource-variable/jetbrains-mono";
-/* Inter's optical-size build: small UI text gets the text cut and page
- * titles the tighter display cut, chosen by the browser from the size. */
 @import "@fontsource-variable/inter/opsz.css";
 @import "@fontsource-variable/inter/opsz-italic.css";
 @import "@xterm/xterm/css/xterm.css";
@@ -42,8 +38,6 @@
 }
 
 @theme inline {
-    /* Headings use the UI sans, NOT mono — mono is reserved for
-     * code-like things (branches, paths, commands, diff counts, keys). */
     --font-heading: var(--font-interface);
     --font-sans: var(--font-interface);
     --font-mono: var(--font-code);
@@ -82,9 +76,6 @@
     --color-success: var(--success);
     --color-danger: var(--danger);
     --color-warning: var(--warning);
-    /* CodeMux custom tokens → Tailwind utilities. Enables text-status-open,
-     * bg-status-working/15, border-status-attention, text-accent-ember, etc.
-     * Values live in the "CodeMux custom tokens" block below. */
     --color-accent-ember: var(--accent-ember);
     --color-accent-violet: var(--accent-violet);
     --color-status-open: var(--status-open);
@@ -94,11 +85,6 @@
     --color-status-attention: var(--status-attention);
     --color-status-monitoring: var(--status-monitoring);
     --color-status-remote: var(--status-remote);
-    /* Surface alpha ladder → bg-surface-1/2/3, and the two hairlines →
-     * border-hairline / border-hairline-strong. Four steps of neutral ink
-     * over whatever the current surface is, so "resting fill", "hover" and
-     * "selected" mean the same thing in every panel. Values live in the
-     * "CodeMux custom tokens" block below. */
     --color-surface-1: var(--surface-1);
     --color-surface-2: var(--surface-2);
     --color-surface-3: var(--surface-3);
@@ -106,9 +92,6 @@
     --color-hairline-strong: var(--hairline-strong);
     --color-subtle-foreground: var(--subtle-foreground);
     --color-focus-ring: var(--focus-ring);
-    /* Semantic layer → bg-sel, bg-soft, text-needs-you, bg-needs-you-soft, text-ok,
-     * bg-ok-soft, text-bad, bg-bad-soft, border-line, border-line-strong.
-     * Values live in the "Semantic layer" block below. */
     --color-sel: var(--sel);
     --color-soft: var(--soft);
     --color-line: var(--line);
@@ -121,8 +104,6 @@
     --color-bad: var(--bad);
     --color-bad-soft: var(--bad-soft);
     --shadow-float: var(--float-shadow);
-    /* Radius scale — fully token-driven from the preset's --radius. Change
-     * the preset (or --radius) and every rounded utility re-skins. */
     --radius-sm: calc(var(--radius) - 4px);
     --radius-md: calc(var(--radius) - 2px);
     --radius-lg: var(--radius);
@@ -130,13 +111,7 @@
     --radius-2xl: calc(var(--radius) + 8px);
     --radius-3xl: calc(var(--radius) + 14px);
     --radius-4xl: calc(var(--radius) + 22px);
-    /* Controls (buttons, toggles, segmented choices) sit one step tighter
-     * than fields (rounded-md), so a button inside a field reads as nested:
-     * 7px against the default 10px theme radius. */
     --radius-control: calc(var(--radius) - 3px);
-    /* Control and surface elevation → inset-shadow-bevel,
-     * inset-shadow-highlight, inset-shadow-pressed, shadow-popup and
-     * shadow-dialog. Values live in the "Control craft" block below. */
     --inset-shadow-bevel: var(--control-bevel);
     --inset-shadow-highlight: var(--control-highlight);
     --inset-shadow-pressed: var(--control-pressed);
@@ -184,12 +159,6 @@
   --motion-slow: 250ms;
 }
 
-/* Spinners hold back `--motion-slow` before they appear, so a wait that
- * settles quickly shows nothing at all. The element is laid out from the
- * first frame and only its opacity waits, so nothing shifts when it shows.
- * `<Spinner immediate />` skips the wait; `SPINNER_DELAY_MS` in
- * `spinner.tsx` mirrors it for `useDelayedPending`. Unlayered, so it wins
- * over the `animate-spin` utility it extends. */
 @keyframes cm-spinner-reveal {
   from {
     opacity: 0;
@@ -228,8 +197,6 @@
     --accent: oklch(0.97 0.001 106.424);
     --accent-foreground: oklch(0.216 0.006 56.043);
     --destructive: oklch(0.577 0.245 27.325);
-    /* Ink on a solid destructive fill (a red Close hover): white on the
-     * deep light-theme red, near-black on the brighter dark-theme red. */
     --destructive-foreground: oklch(1 0 0);
     --border: oklch(0.923 0.003 48.717);
     --input: oklch(0.923 0.003 48.717);
@@ -281,9 +248,6 @@
     --destructive-foreground: oklch(0.145 0.005 56);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
-    /* Focus ring is a muted neutral — ember is reserved for primary
-     * actions, links, selection checks, and status accents, never a
-     * default focus/active outline. */
     --ring: oklch(0.553 0.013 58.071);
     --chart-1: oklch(0.879 0.169 91.605);
     --chart-2: oklch(0.769 0.188 70.08);
@@ -300,11 +264,6 @@
     --sidebar-ring: oklch(0.553 0.013 58.071);
 }
 
-/*
- * Density scale — Comfortable (default) vs Compact. Drives card padding,
- * grid gaps, and group rhythm on density-aware surfaces (e.g. the
- * Workspaces overview). Applied via the root `data-density` attribute.
- */
 :root {
   --cpad: 15px;
   --cgap: 13px;
@@ -316,96 +275,33 @@
   --rowgap: 13px;
 }
 
-/*
- * CodeMux custom tokens — the brand layer presets can't express. These are
- * NON-standard variables, so re-applying/switching the shadcn preset never
- * touches them. Never hardcode these colours in components: consume them as
- * the utilities mapped in @theme inline (text-status-open, bg-status-working,
- * text-accent-ember, …). Status tones are identical across palettes but
- * differ by scheme: the `:root:not(.dark)` block below darkens them so they
- * still pass as text on a light canvas.
- */
 :root,
 .dark {
   --accent-ember:     oklch(0.705 0.152 47);  /* sparing: selection, links, small accents */
-  /* Text selection is one semantic pair rather than the current palette's
-   * foreground laid over ember. A fixed dark ink keeps the contrast above
-   * 6:1 in every palette, including the transparent chat composer textarea. */
-  /* Selection stays semantic and theme-independent. Theme palettes may move
-   * the brand accent, but selected text keeps the same known contrast pair. */
   --selection-background: oklch(0.705 0.152 47);
   --selection-foreground: oklch(0.205 0.006 40);
   --accent-violet:    oklch(0.72 0.13 290);   /* secondary accent — PR merged             */
   --status-open:      oklch(0.74 0.14 156);   /* green — open / ready / connected / +    */
-  /* Ink for a solid --status-open fill (Merge, Approve). Dark ink on the
-   * bright dark-scheme green; flips to white on the deeper light-scheme one. */
   --status-open-foreground: oklch(0.16 0.02 156);
   --status-working:   oklch(0.80 0.13 80);    /* amber — agent working / behind / changed */
-  /* Ink for a solid --status-working fill (the goal row's Resume). Same
-   * pattern as --status-open-foreground: dark ink on the bright amber. */
   --status-working-foreground: oklch(0.2 0.03 80);
   --status-attention: oklch(0.685 0.17 22);   /* red   — needs input / destructive / −    */
-  /* cyan — an agent watching something in the background (CI, a tailed
-   * process, a PR poll). Cool and low-chroma on purpose: monitoring is calm
-   * background presence, never a call for attention, and nothing that carries
-   * this token animates. Held apart in hue from --status-remote (sky) so a
-   * monitoring dot and a remote-host chip never read as the same thing. */
   --status-monitoring: oklch(0.78 0.09 196);
   --status-remote:    oklch(0.74 0.10 232);   /* sky   — on host / other device / cloud   */
-  /* Legacy semantic aliases kept as one value source for existing
-   * text-success / bg-warning / text-danger utilities. */
   --success: var(--status-open);
   --warning: var(--status-working);
   --danger:  var(--status-attention);
-  /*
-   * Surface alpha ladder. Three steps of neutral ink over the current
-   * surface, plus two hairlines — the whole interactive vocabulary of a
-   * quiet desktop UI. Before this existed, 124 call sites improvised 56
-   * distinct alphas, so hover in one panel was a different jump from hover
-   * in the next. The alpha is applied to --foreground, so a light theme
-   * gets dark ink and a dark theme gets light ink with no per-scheme rule.
-   *
-   *   surface-1  3%    resting fill (a card that needs to read as a card)
-   *   surface-2  6%    hover
-   *   surface-3  9.5%  active / selected
-   *
-   * Anything quieter than surface-1 is not a surface — it is a hairline:
-   *
-   *   hairline         7%    default rule between rows and sections
-   *   hairline-strong  11%   a rule that has to survive next to a fill
-   *
-   * Text has its own two-step ink floor instead of alphas. Faded text
-   * (`text-muted-foreground/55` and friends) composited below 3:1 and read
-   * as disabled, so anything quieter than muted ink uses one token:
-   *
-   *   muted-foreground   secondary text, labels, meta that matters
-   *   subtle-foreground  the quietest readable text (≥4.5:1 on canvas,
-   *                      rail and popover); never alpha-fade text below it
-   *
-   * Alphas stay legal on icons, dots and rules, where 3:1 is the floor.
-   */
   --surface-1: color-mix(in oklch, var(--foreground) 3%, transparent);
   --surface-2: color-mix(in oklch, var(--foreground) 6%, transparent);
   --surface-3: color-mix(in oklch, var(--foreground) 9.5%, transparent);
   --hairline: color-mix(in oklch, var(--foreground) 7%, transparent);
   --hairline-strong: color-mix(in oklch, var(--foreground) 11%, transparent);
   --subtle-foreground: color-mix(in oklch, var(--muted-foreground) 80%, var(--background));
-  /* Keyboard focus uses the muted ink rather than the theme's --ring: every
-   * palette (bundled, generated or imported) already keeps muted ink legible
-   * as text, so the outline clears 3:1 against any surface without a
-   * per-theme value. */
   --focus-ring: var(--muted-foreground);
-  /* The shadcn preset ships a saturated-blue --sidebar-primary (used for
-   * the sidebar accent + the terminal cursor). CodeMux has no blue brand
-   * colour, so route that accent to ember here — overrides the preset's
-   * value and survives preset re-apply. */
   --sidebar-primary: var(--accent-ember);
   --sidebar-primary-foreground: var(--primary-foreground);
 }
 
-/* Light scheme: the same hues, pulled down to ~L0.52–0.55 so every status
- * tone clears 4.5:1 as text on a white canvas (the dark-scheme values sit at
- * 1.7–3:1 there). Dots and bars inherit the same values and stay visible. */
 :root:not(.dark) {
   --accent-violet:     oklch(0.55 0.15 290);
   --status-open:       oklch(0.52 0.14 156);
@@ -415,28 +311,9 @@
   --status-attention:  oklch(0.55 0.19 22);
   --status-monitoring: oklch(0.55 0.09 196);
   --status-remote:     oklch(0.55 0.10 232);
-  /* Light muted ink already sits at the 4.5:1 floor on white; mixing it
-   * toward the canvas would drop below it, so subtle is muted here. */
   --subtle-foreground: var(--muted-foreground);
 }
 
-/*
- * Control craft. The light a control catches is what makes it read as
- * pressable rather than printed:
- *
- *   bevel      outlined controls and fields. Light scheme: a 1px shade
- *              along the bottom edge. Dark scheme: a 1px light along the top,
- *              because a bottom shade disappears into a dark canvas.
- *   highlight  filled controls: a 1px light along the top of the fill.
- *   pressed    the highlight swapped for a 1px shade, so a press reads as
- *              the surface going in.
- *
- * Shadows are literal black (a cast shadow is an absence of light, not a
- * themed surface); their alpha is scheme-aware. The negative spread keeps
- * popup shadows under the surface instead of fogging the content beside it.
- * Inner top highlights on surfaces are lights, so they derive from
- * --foreground and flip with the scheme on their own.
- */
 :root {
   --control-bevel: inset 0 -1px oklch(0 0 0 / 4%);
   --control-highlight: inset 0 1px oklch(1 0 0 / 16%);
@@ -445,8 +322,6 @@
     0 16px 40px -18px oklch(0 0 0 / 55%),
     inset 0 1px 0 color-mix(in oklch, var(--foreground) 4%, transparent);
   --dialog-shadow: 0 24px 64px -24px oklch(0 0 0 / 65%);
-  /* The composer card at rest and focused. A light canvas shows a cast
-   * shadow far more than a dark one, so light runs much lighter. */
   --composer-shadow: 0 12px 28px -18px oklch(0 0 0 / 15%);
   --composer-shadow-focus: 0 16px 38px -14px oklch(0 0 0 / 22%);
 }
@@ -462,23 +337,10 @@
     inset 0 1px 0 color-mix(in oklch, var(--foreground) 4%, transparent);
 }
 
-/*
- * Sidebar surface inversion (design handoff). The shadcn stone preset ships
- * the sidebar surface LIGHTER than the main background; the design flips that
- * so the sidebar recedes as the DARKER surface. Because the rail is darker at
- * rest, the inbox cards can stay transparent until hover/selection — the
- * surface itself carries the contrast, no per-card fill needed. These live in
- * the custom-token layer (not the preset block) so a preset re-apply keeps the
- * inversion. --sidebar differs per theme, so it's split out of the shared
- * :root,.dark block above.
- */
 :root {
-  /* Background is pure white (1.0); nudge the sidebar a touch past the preset's
-   * 0.985 so the darker-than-background relationship reads in light mode. */
   --sidebar: oklch(0.972 0.001 106.4);
 }
 .dark {
-  /* A hair darker than --background (0.147), same stone hue family. */
   --sidebar: oklch(0.13 0.004 49);
 }
 
@@ -521,33 +383,6 @@
   --radius: var(--cm-theme-radius, 0.625rem);
 }
 
-/*
- * Semantic layer. The names the interface is designed in, mapped onto the
- * roles every palette already carries (bundled, generated, pasted or
- * imported), so no theme needs a value of its own for any of them:
- *
- *   window and sidebar   bg-sidebar
- *   main panel           bg-background
- *   raised surface       bg-popover (floating panels, inputs, soft blocks)
- *   selected / hover     bg-sel
- *   soft block on panel  bg-soft  (the raised surface, nudged off the panel
- *                                  when a palette's popover equals its canvas)
- *   hairline             border-line          (the theme's --border)
- *   stronger line        border-line-strong   (the theme's --input: input
- *                                              borders, neutral chips)
- *   text, three inks     text-foreground, text-muted-foreground,
- *                        text-subtle-foreground
- *   needs you            text-needs-you, bg-needs-you-soft (the theme's brand
- *                        accent, and the only hot colour in the app)
- *   ok                   text-ok, bg-ok-soft   (done, passed, added)
- *   bad                  text-bad, bg-bad-soft (failed, removed, destructive)
- *
- * `--sel` must read on every surface a row can sit on. The theme layer
- * (`applyTheme` in src/lib/themes.ts) solves `--cm-theme-sel` from the
- * palette's accent so it stands off the panel and the raised surface, and
- * `--cm-theme-sidebar-sel` from the sidebar accent so it stands off the
- * sidebar; the fallbacks cover the boot frame before a theme is applied.
- */
 :root {
   --sel: var(--cm-theme-sel, color-mix(in oklch, var(--foreground) 8%, transparent));
   --soft: var(--cm-theme-soft, var(--popover));
@@ -560,10 +395,6 @@
   --needs-you-soft: color-mix(in oklch, var(--needs-you) 14%, transparent);
   --ok-soft: color-mix(in oklch, var(--ok) 14%, transparent);
   --bad-soft: color-mix(in oklch, var(--bad) 14%, transparent);
-  /* Floating panels (menus, popovers, hover cards, dialogs): a 1px ring in
-   * the stronger line, a hairline of light along the top edge (the website's
-   * glass, without the cost of a blur), a close cast shadow and a long soft
-   * one that lifts the panel off whatever is behind it. */
   --float-shade: oklch(0.15 0 0 / 16%);
   --float-rim: oklch(1 0 0 / 0%);
   --float-shadow: 0 0 0 1px var(--line-strong), inset 0 1px 0 var(--float-rim),
@@ -578,8 +409,6 @@
   --logo-stack-surface: var(--sidebar);
 }
 
-/* A palette swap should read as one repaint, never as dozens of controls
- * independently tweening through invalid intermediate contrast states. */
 :root.no-transitions *,
 :root.no-transitions *::before,
 :root.no-transitions *::after {
@@ -678,7 +507,6 @@
   transition: opacity 0.15s ease-out;
 }
 
-/* Prevent terminals, canvases, and iframes from stealing pointer events during pane resize drag */
 body.pane-resizing .xterm,
 body.pane-resizing canvas,
 body.pane-resizing iframe {
@@ -699,39 +527,13 @@ body.pane-resizing iframe {
   * {
     @apply border-border;
     }
-  /* One focus ring for the whole app.
-   *
-   * This used to be `outline-ring/50` on `*`, which sets only the outline
-   * *colour* — no style and no width — so it painted nothing and 49
-   * controls that killed their outline with `outline-none` and added no
-   * replacement were genuinely unreachable by keyboard. The rule below is
-   * the real thing: one width, one offset, one colour, applied wherever
-   * the browser decides focus should be visible.
-   *
-   * `:focus-visible` (not `:focus`) is deliberate — a mouse click on a
-   * card should not light a ring, a Tab to it must.
-   *
-   * Components that need the ring to hug a different shape still layer
-   * `focus-visible:ring-2 focus-visible:ring-focus-ring` on top; that is the
-   * one recipe, and it composes with this outline rather than replacing
-   * it. Surfaces that take programmatic focus as a whole (a dialog, a
-   * command list, a menu item with its own selected fill) keep their
-   * `outline-none`, because a ring around a whole dialog is noise.
-   */
   :focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
     }
-  /* A highlighted or selected row sits on a lighter fill than the surface the
-   * subtle ink was solved against, so its quietest text steps up to muted.
-   * Radix menus mark the row data-highlighted; cmdk lists mark it
-   * data-selected="true". */
   :where([data-highlighted], [cmdk-item][data-selected="true"]) {
     --subtle-foreground: var(--muted-foreground);
     }
-  /* A root-scoped highlight supplies the default through the CSS highlight
-   * inheritance model while still allowing a deliberate descendant override.
-   * Defining both colors prevents browser/WebView native-blue fallbacks. */
   :root::selection {
     background-color: var(--selection-background);
     color: var(--selection-foreground);
@@ -788,11 +590,6 @@ body.pane-resizing iframe {
     background-color: transparent;
     color: currentColor;
     }
-  /* Text controls are the one place the custom highlight cannot reach: their
-   * editable text has no light-DOM text nodes for a Range to cover, so
-   * `::highlight` never paints them. Selection inheritance would otherwise
-   * carry the suppression above into every deny-reason box in the transcript
-   * and leave typing there with no visible selection at all. */
   .transcript-selection-highlight [data-slot="transcript-list"] textarea::selection,
   .transcript-selection-highlight [data-slot="transcript-list"] input::selection {
     background-color: var(--selection-background);
@@ -802,9 +599,6 @@ body.pane-resizing iframe {
     background-color: var(--selection-background);
     color: var(--selection-foreground);
     }
-  /* Companion cursor for one-off `select-text` opt-ins (the utility itself
-   * only sets user-select; without this the body's `cursor: default` would
-   * leave selectable text without an I-beam). */
   .select-text {
     cursor: auto;
     }
@@ -817,31 +611,11 @@ body.pane-resizing iframe {
   html {
     @apply font-sans;
     }
-  /* One stroke weight for every icon.
-   *
-   * Icons set the optical weight of a row, so fifteen stroke weights made
-   * alignment unachievable even where the boxes agreed. Lucide writes
-   * `stroke-width` as a presentation attribute (default 2), and CSS outranks
-   * a presentation attribute — so this single rule is the whole vocabulary
-   * and the 73 per-call-site overrides are gone.
-   *
-   * 1.75 is where those call sites clustered: the explicit values ran
-   * 1.0–3.5, with two thirds of them between 1.5 and 1.8. Lucide's own 2 is
-   * a hair heavy at the 12–14px this app draws icons at.
-   *
-   * A glyph that genuinely needs a different weight asks for it with the
-   * `[stroke-width:N]` utility, which sits in the utilities layer and
-   * therefore wins over this base rule.
-   */
   svg.lucide {
     stroke-width: 1.75;
     }
 }
 
-/* Toasts. Sonner injects its stylesheet unlayered at runtime and hard-codes
- * greys for the description and close button per light/dark, so these sit
- * outside any layer and out-rank its selectors to keep toasts on the theme's
- * own tokens. */
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-description] {
   color: var(--muted-foreground);
 }
@@ -865,11 +639,6 @@ body.pane-resizing iframe {
   justify-self: start;
   margin-inline: 0;
 }
-/* Undo window: an ember bar along the bottom edge drains over the toast's
- * lifetime and pauses while the stack is hovered or the window is hidden, as
- * Sonner's timer does.
- * A background layer rather than a pseudo-element: Sonner owns both. The
- * swipe-out guard leaves Sonner's own dismiss animation alone. */
 @media (prefers-reduced-motion: no-preference) {
   [data-sonner-toaster] .cn-toast-undo[data-sonner-toast][data-styled="true"][data-type="success"]:not([data-swipe-out="true"]) {
     background-image: linear-gradient(var(--accent-ember), var(--accent-ember));
@@ -878,9 +647,6 @@ body.pane-resizing iframe {
     background-size: 0% 2px;
     animation: cm-toast-undo-drain var(--toast-undo-duration, 10s) linear;
   }
-  /* The drain selector plus [data-expanded], or plus the hidden-window class:
-   * the `animation` shorthand above resets play-state to running, so each
-   * must out-rank it. */
   [data-sonner-toaster] .cn-toast-undo[data-sonner-toast][data-styled="true"][data-type="success"][data-expanded="true"]:not([data-swipe-out="true"]),
   [data-sonner-toaster].cm-toaster-hidden .cn-toast-undo[data-sonner-toast][data-styled="true"][data-type="success"]:not([data-swipe-out="true"]) {
     animation-play-state: paused;
@@ -905,29 +671,18 @@ body.pane-resizing iframe {
   line-height: var(--line-height-code, 20px);
 }
 
-/* Reading text on the review surfaces — review and comment bodies.
- * Same user-adjustable scale and full-strength ink as the chat
- * transcript: prose someone wrote for you to read is never caption
- * gray, no matter how dense the panel around it is. */
 .pr-reading {
   font-size: var(--font-size-conversation, 14px);
   line-height: 1.65;
   color: var(--foreground);
 }
 
-/* ── Rendered markdown ── */
 .markdown-rendered {
   color: var(--foreground);
   font-family: var(--font-conversation, var(--font-sans));
   font-size: var(--font-size-conversation, 14px);
   line-height: 1.7;
 }
-/* Inline variant: the same markdown inside a dense panel (the PR
- * description in the Review pane and on the Pull Requests page). It
- * keeps the document's tightened vertical rhythm but reads at body
- * scale — the description is the primary content of the detail
- * surface, not a caption, so it must not sit below the meta lines
- * around it. */
 .markdown-rendered-inline {
   /* The description is read the way the chat transcript is read, so it
    * uses the same user-adjustable scale and the same full-strength
@@ -938,9 +693,6 @@ body.pane-resizing iframe {
   font-size: var(--font-size-conversation, 14px);
   line-height: 1.7;
   color: var(--foreground);
-  /* No max-width here: the detail surface caps its whole reading
-   * column in one place, so prose and the rows around it share a
-   * right edge instead of each capping itself. */
 }
 .markdown-rendered-inline p { margin: 0 0 0.5em; }
 .markdown-rendered-inline > *:last-child { margin-bottom: 0; }
@@ -954,8 +706,6 @@ body.pane-resizing iframe {
 }
 .markdown-rendered-inline ul, .markdown-rendered-inline ol { margin: 0.35em 0; padding-left: 1.1em; }
 .markdown-rendered-inline li { margin: 0.15em 0; }
-/* Doubled class beats the document-scale `.markdown-rendered code`
- * rules below, which otherwise win on source order. */
 .markdown-rendered.markdown-rendered-inline pre { font-size: var(--font-size-code); padding: 0.5em 0.6em; margin: 0.5em 0; }
 .markdown-rendered.markdown-rendered-inline code { font-size: var(--font-size-code); }
 
@@ -1033,19 +783,6 @@ body.pane-resizing iframe {
   accent-color: var(--accent-ember);
 }
 
-/* ── Chat markdown ──────────────────────────────────────────────────
- *
- * Streamdown owns parsing and incomplete-fence repair; Codemux owns the
- * fenced-code card so its file-aware title, wrap/copy actions and spacing are
- * stable across Streamdown releases.
- *
- * Only structure/chrome is styled here, all from design tokens. Syntax token
- * colors are inlined by Shiki from the terminal ANSI palette; see
- * `src/lib/shiki-chat-theme.ts`.
- *
- * Syntax token colors are still supplied by the shared Streamdown Shiki
- * plugin. The custom card changes the shell, not the highlighting pipeline.
- */
 .chat-markdown [data-chat-code-block] {
   width: 100%;
   min-width: 0;
@@ -1085,12 +822,6 @@ body.pane-resizing iframe {
   outline-offset: 2px;
 }
 
-/* Words that arrived in the latest streamed frame. Streamdown wraps them in
- * `[data-sd-animate]` spans (with the per-span duration and easing as custom
- * properties) only while `ChatMarkdown` marks the message as streaming, and
- * never inside code, so settled and reopened text renders without them.
- * Start with readable text. Don't retain a finished animation on every
- * word for the rest of a long reply. Reduced motion skips the spans. */
 @keyframes chat-stream-fade-in {
   from {
     opacity: 0.6;
@@ -1133,9 +864,6 @@ body.pane-resizing iframe {
   padding: 0.5rem 0.75rem 0.75rem;
 }
 
-/* Long lines scroll sideways (wrap is opt-in via `chat.code_wrap`), so the
- * scrollbar is a permanent fixture on wide blocks — keep it thin and quiet
- * instead of the platform default slab. */
 .chat-markdown [data-chat-code-body] {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--border) 90%, transparent) transparent;
@@ -1158,10 +886,6 @@ body.pane-resizing iframe {
   background: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
 }
 
-/* Thin, quiet vertical scrollbar for overlay lists that are tall enough to
- * always show one (the command palette). Hiding it outright would strand the
- * user with no sense of how much list is left, and the platform default slab
- * is far too heavy inside a 640px popover. */
 /* Deliberately no `scrollbar-gutter` here. This rule is unlayered, so it
  * outranks every Tailwind utility no matter the specificity — putting the
  * gutter in it silently overrode MessageList's `stable both-edges` (which
@@ -1200,15 +924,11 @@ body.pane-resizing iframe {
   background: transparent;
 }
 
-/* Each source line is its own box so empty lines retain height and horizontal
- * scrolling measures the longest line instead of collapsing the token spans. */
 .chat-markdown [data-chat-code-line] {
   display: block;
   min-height: 1.4em;
 }
 
-/* Word wrap is a per-surface toggle driven by the `codeWrap` setting; the
- * default (off) keeps long lines on one line behind a horizontal scroll. */
 .chat-markdown [data-chat-code-block][data-wrap="true"] pre,
 .chat-markdown [data-chat-code-block][data-wrap="true"] code,
 .chat-markdown [data-chat-code-block][data-wrap="true"] [data-chat-code-line] {
@@ -1216,8 +936,6 @@ body.pane-resizing iframe {
   overflow-wrap: anywhere;
 }
 
-/* Inline code — streamdown emits its own pill; the prose chain in
- * `ChatMarkdown.tsx` only strips the typography plugin's backticks. */
 .chat-markdown [data-streamdown="inline-code"] {
   font-family: var(--font-mono);
   font-size: 0.82em;
@@ -1228,11 +946,6 @@ body.pane-resizing iframe {
   padding: 0.1rem 0.35rem;
 }
 
-/* Rich external links — destination favicons provide recognition without
- * turning an inline citation into a bulky preview card. The icon and the
- * label's first character (or URL protocol) stay together so the favicon can
- * never wrap onto a line by itself. Streamdown continues to own the actual
- * link/button and its safe-link confirmation behavior. */
 .chat-markdown .chat-markdown-link-favicon {
   display: inline-flex;
   width: 14px;
@@ -1246,20 +959,6 @@ body.pane-resizing iframe {
   white-space: nowrap;
 }
 
-/* Workspaces overview "pulse a row to draw attention" effect.
- *
- * Triggered when:
- *   - The user clicks "Pull from another device" in an empty local
- *     bucket and we scroll to + flash the first sibling row.
- *   - A sibling-device workspace newly appears after a sync tick
- *     (so the user notices the cross-device update).
- *
- * Uses a ring + scale combination rather than the more common
- * opacity-only pulse — opacity flashes read as "loading" to most
- * users, while ring+scale reads as "look here, something new".
- * The ring colour is sky-400 to match the existing sibling-device
- * accent in the overview. Two iterations × 800ms gives enough
- * dwell time to notice without becoming annoying. */
 @keyframes cm-pulse-attention {
   0% {
     box-shadow: 0 0 0 0 color-mix(in oklch, var(--status-remote) 55%, transparent);
@@ -1277,13 +976,9 @@ body.pane-resizing iframe {
 
 .cm-pulse-attention {
   animation: cm-pulse-attention 800ms ease-out 2;
-  /* Keep the rounding so the box-shadow tracks the row's corners. */
   border-radius: var(--radius, 0.625rem);
 }
 
-/* Agent-chat scope pills (worktree / branch) above the draft composer
- * ease up into place when the draft surface mounts (design D11). Mirrors
- * the mock's wsRise keyframe; apply via the `rise-in` class. */
 @keyframes cm-rise-in {
   from {
     opacity: 0;
@@ -1298,12 +993,6 @@ body.pane-resizing iframe {
   animation: cm-rise-in 0.2s ease;
 }
 
-/* The sidebar card's hover-revealed action cluster (Pin · Snooze · Settle)
- * fades in instead of hard-cutting. Opacity only and on the quick step: it
- * replays on every hover across the list, so any movement or longer ease
- * reads as lag on a control the user is already aiming at. The cluster is
- * toggled by `display`, and an element leaving `display: none` restarts its
- * animation — so the reveal needs no state and no re-render. */
 @keyframes cm-row-in {
   from {
     opacity: 0;
@@ -1313,11 +1002,6 @@ body.pane-resizing iframe {
   animation: cm-row-in var(--motion-quick) ease-out;
 }
 
-/* Desktop sidebar toggle. The layout still snaps in one frame (tweening the
- * gap's width reflowed every terminal and the transcript on each frame, see
- * sidebar.tsx), so only the panel's paint moves: expanding wipes the full
- * panel open from the rail's edge, collapsing fades the rail in. Clip-path and
- * opacity never touch layout. `data-toggled` keeps both off the first paint. */
 @keyframes cm-sidebar-reveal {
   from {
     clip-path: inset(0 calc(100% - var(--sidebar-width-icon, 3.25rem)) 0 0);
@@ -1343,14 +1027,6 @@ body.pane-resizing iframe {
   animation: cm-sidebar-rail-in 150ms ease-out;
 }
 
-/* A workspace card arriving in the sidebar inbox — the "creating" stand-in
- * for a just-sent first prompt, or a workspace that appeared from anywhere
- * else. It opens its own row so the cards below slide down instead of
- * jumping, while the card fades in. The row opens on a one-track grid
- * (0fr → 1fr), which tracks the card's real height instead of a max-height
- * guess with a dead tail at the end of the ease. The grid item must be a
- * plain wrapper with no margin of its own: a margin would hold the row open
- * at 0fr. */
 @keyframes cm-card-in {
   from {
     grid-template-rows: 0fr;
@@ -1374,14 +1050,6 @@ body.pane-resizing iframe {
   }
 }
 
-/* A Settings row that search just landed on: tinted with the brand accent and
- * outlined, held while the scroll settles, then faded out, so the eye finds it.
- * The neutral surface ladder is too faint for this on a light canvas, so the
- * tint is ember in every theme. A box-shadow widens the fill and an offset
- * outline draws the hairline past the row's text without shifting its
- * layout. Reduced motion
- * keeps the highlight but drops the fade. The attribute is removed after
- * 1.6s (FLASH_MS in settings-search.tsx). */
 @keyframes cm-settings-flash {
   0%,
   55% {
@@ -1396,10 +1064,6 @@ body.pane-resizing iframe {
   }
 }
 [data-settings-flash] {
-  /* The tint bleeds past the row by the bleed width so its text and
-   * controls sit inside the tint, not on its edge. The hairline is an
-   * outline at the same offset: drawing it as a second box-shadow would
-   * show through the translucent fill shadow as a thick band. */
   --settings-flash-bleed: 0.5rem;
   --settings-flash-fill: color-mix(in oklch, var(--accent-ember) 14%, transparent);
   --settings-flash-ring: color-mix(in oklch, var(--accent-ember) 45%, transparent);
@@ -1417,17 +1081,7 @@ body.pane-resizing iframe {
   }
 }
 
-/* Live-status text shimmer for the agent-chat streaming marker
- * ("Thinking…", "Running <tool>…") and running trace lines. A narrow
- * light band sweeps across muted glyphs via a text-clipped gradient, so a
- * live line reads as alive without pulling the eye. Colours are theme
- * tokens so it reads in both light and dark; the installed shadcn build
- * does not ship a `shimmer` utility, so this is the local, token-driven
- * equivalent of the design's wsShimmer. Honours reduced-motion. Apply via the `shimmer`
- * class (optionally overriding font size/weight at the call site). */
 @keyframes cm-shimmer {
-  /* With a 250% background the band (35–65%) sits fully off the line at
-   * 110% and -10%, so each sweep enters and leaves cleanly. */
   0% {
     background-position: 110% 0;
   }
@@ -1456,12 +1110,6 @@ body.pane-resizing iframe {
   }
 }
 
-/* Blinking status dot (design wsBlink) shared by several live-status
- * indicators — the subagent breadcrumb, the background-browser chip, the
- * terminal-header browser control, and the right-panel tab. Formerly also used by the
- * now-removed "N subagents running" pane-header / title-bar pills,
- * replaced by the docked SubagentActivityBar. Opacity pulse only, so it
- * reads over any tint; honours reduced-motion. Apply via `cm-blink`. */
 @keyframes cm-blink {
   0%,
   100% {
@@ -1475,9 +1123,6 @@ body.pane-resizing iframe {
   animation: cm-blink 1.3s ease-in-out infinite;
 }
 
-/* The "now" dot on a progress surface (sweep dialog): a slower, dimmer
- * breath than `cm-blink`, since it sits beside a line of text that is
- * already changing and must not compete with it. */
 @keyframes cm-breathe {
   0%,
   100% {
@@ -1501,24 +1146,6 @@ body.pane-resizing iframe {
   }
 }
 
-/* Top-edge "sweep" progress segment on the docked SubagentActivityBar
- * (design wsSweep) — a thin bar-within-a-bar that slides left→right while
- * any subagent runs, reading as ambient progress rather than a discrete
- * loading percentage. Honours reduced-motion. Apply via `cm-sweep` to the
- * absolutely-positioned inner segment pinned at `left: 0` (the outer track
- * just clips it).
- *
- * The travel is a transform, not `left`: this animation runs infinitely
- * for as long as work is in flight, and animating `left` re-runs layout on
- * every frame — inside a scrolling transcript that is exactly the kind of
- * per-frame layout cost that makes scrolling stutter. `translateX`
- * composites instead.
- *
- * Percentages in `translateX` resolve against the segment's OWN width
- * (unlike `left`, which resolves against the track), so the endpoints are
- * exposed as custom properties. Defaults match a 38%-wide segment sweeping
- * from just off the track's left edge to its right edge; a segment of a
- * different width overrides them (own-width % = track % ÷ segment %). */
 @keyframes cm-sweep {
   0% {
     transform: translateX(var(--cm-sweep-from, -100%));
@@ -1536,12 +1163,6 @@ body.pane-resizing iframe {
   }
 }
 
-/* Temporary jump-highlight applied to a Subagents orchestration card
- * when the docked SubagentActivityBar scrolls the transcript to it
- * (design: ember ring flash, ~1100ms, added/removed by JS — see
- * AgentChatPane's jump handler). Token-driven so it reads in both
- * palettes; no keyframe needed since it's a single add/remove, but the
- * transition softens the moment it's cleared. */
 .subagent-card-highlight {
   box-shadow: 0 0 0 2px var(--accent-ember);
   transition: box-shadow 0.3s ease;
@@ -1559,34 +1180,12 @@ body.pane-resizing iframe {
   transition: box-shadow 0.35s ease, background-color 0.35s ease;
 }
 
-/* ── Popup-menu surface ────────────────────────────────────────────────
- * Every dropdown/context menu sits on the same surface language as the
- * other floating surfaces (popovers, hover cards, select lists): the theme
- * radius, one hairline border and the shared `--popup-shadow` elevation (see
- * "Control craft"). Rows inside use a 4px inset and a radius 4px tighter
- * than the surface, so the highlight sits concentric with the corner.
- *
- * Enter/exit motion is not set here: the menu primitives carry the shared
- * `POP_MOTION` classes (src/lib/motion.ts), so menus open and close exactly
- * like popovers and tooltips. */
 .cm-menu-surface,
 .cm-menu-surface-sub {
   border-radius: var(--radius);
   box-shadow: var(--float-shadow);
 }
 
-/* ── Raised-surface lines ──────────────────────────────────────────────
- * A theme solves `--border` against the canvas, but floating surfaces sit
- * on `--popover`, which derived palettes lift and tint (an amber accent on a
- * graphite canvas puts a #2c2c2e border on a #3b2b19 popover: 1.03:1, so
- * the outline and every divider inside vanish). Inside a raised surface the
- * border is re-based on the surface's own ink instead, so the outline and
- * its dividers hold the same contrast on any palette. The default dark
- * scheme already used white at 10%, so it is unchanged there.
- *
- * Redefining the variable rather than the utilities keeps caller overrides
- * (`border-status-*`, `border-transparent`) winning, and leaves `--input`
- * alone so form fields keep their own outline. */
 [data-slot="popover-content"],
 [data-slot="hover-card-content"],
 [data-slot="select-content"],
@@ -1599,43 +1198,24 @@ body.pane-resizing iframe {
   --border: color-mix(in oklch, var(--popover-foreground) 10%, transparent);
 }
 
-/* A lone chat's transcript scrolls under the floating titlebar, but text
- * dissolves before it reaches the controls: fully clear through the band's
- * control row, then fading in below it. The controls stay frameless on the
- * plain background instead of needing plates of their own. Keep the clear
- * zone plus the fade within `TITLEBAR_BAND_HEIGHT + SEND_ANCHOR_OFFSET`, so
- * a freshly sent prompt is parked fully visible. */
 [data-under-titlebar="true"] [data-transcript-edge-fade] {
   --transcript-top-clear: 32px;
   --transcript-top-fade: 24px;
 }
 
-/* The viewport mask, footer and jump button need the overlay height.
- * Stop it at message boundaries so resizing the composer doesn't force
- * another style pass through every word and code token in a long reply. */
 [data-slot="transcript-list"] [data-message-id] {
   --composer-overlay-height: initial;
 }
 
-/* Docked controls stay opaque even when the edge mask is disabled. Mask the
- * transcript, never the composer: text behind model/send/question controls
- * must not compete with their labels. The outer backdrop also covers metadata
- * and translucent question fills without an expensive backdrop filter. */
 .composer-overlay-card {
   background-color: var(--background);
   border-radius: 22px;
 }
 
-/* The new-chat landing has no transcript behind the composer, only its
- * backdrop art, so the art shows around the card and strips. */
 [data-landing-backdrop-host] .composer-overlay-card {
   background-color: transparent;
 }
 
-/* The sidebar empty state's engraved plate (sidebar-empty-state.tsx).
- * It prints in once, then drifts and catches a slow pass of light. Hovering
- * the call to action wakes it: brighter ink, quicker light. The two idle
- * loops are transform-only, so they composite without layout or paint. */
 @keyframes cm-plate-in {
   from {
     clip-path: inset(100% 0 0 0);
@@ -1646,8 +1226,6 @@ body.pane-resizing iframe {
   }
 }
 .cm-plate {
-  /* backwards, not both: a held end state would keep the animation owning
-   * opacity, so the hover change below would jump instead of transition. */
   animation: cm-plate-in 1.6s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
   transition: opacity 0.6s ease;
 }
@@ -1692,13 +1270,7 @@ body.pane-resizing iframe {
   }
 }
 
-/* The engraved app backdrop (app-backdrop.tsx). The workspace's base
- * surfaces go clear so the plate shows in open space; cards, bubbles, the
- * composer, terminals, editors and popovers keep their own fills. */
 :root {
-  /* Engraved plates (engraved-plate.tsx). A dark theme carries a richer
-   * accent wash; on a light one the same wash reads as haze, so it thins and
-   * the line work strengthens instead. */
   --cm-bd-wash: 11%;
   --cm-bd-ink: 0.15;
 }
@@ -1721,11 +1293,6 @@ html.cm-backdrop [data-settings-nav],
 html.cm-backdrop [data-slot="sidebar-inner"] {
   background-color: color-mix(in oklab, var(--sidebar) 88%, transparent);
 }
-/* At the live edge the transcript has already dissolved before the docked
- * controls, so the composer region drops its base plate and strips. Reading
- * back restores the plate: history scrolls under the composer there. The
- * changing color belongs to the composer region. Inheriting each change
- * through the transcript forces a style pass over the entire reply. */
 html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) {
   --cm-composer-plate: transparent;
 }
@@ -1737,7 +1304,6 @@ html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) .composer-ove
   background-color: var(--cm-composer-plate);
 }
 
-/* The website's voice: a serif italic turn inside an otherwise sans line. */
 .cm-serif-accent {
   font-family: "Instrument Serif", Georgia, serif;
   font-style: italic;
@@ -1745,10 +1311,8 @@ html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) .composer-ove
   letter-spacing: 0;
   font-size: 1.12em;
 }
-/* A hero plate (sign-in) is the picture, not a backdrop: more ink. */
 .cm-hero-plate { --cm-bd-ink: 0.3; --cm-bd-wash: 14%; }
 :root:not(.dark) .cm-hero-plate { --cm-bd-ink: 0.4; --cm-bd-wash: 5%; }
-/* The website's mono eyebrow: a small uppercase label above a headline. */
 .cm-eyebrow {
   font-family: var(--font-code);
   font-size: 10.5px;

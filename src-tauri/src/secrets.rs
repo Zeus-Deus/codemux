@@ -26,7 +26,6 @@ const MAX_LABEL_LEN: usize = 200;
 const MAX_VALUE_LEN: usize = 16 * 1024;
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
-/// First byte of every sealed value, so the format can change later.
 const FORMAT_V1: u8 = 1;
 
 /// Encrypt and store a secret. The value is kept byte for byte: a signing
@@ -50,8 +49,6 @@ pub fn store(db: &DatabaseStore, label: &str, value: &str) -> Result<SecretMeta,
     db.insert_secret(&id, label, &sealed)
 }
 
-/// Decrypt a stored secret for backend use. The error never contains the
-/// value.
 pub(crate) fn reveal(db: &DatabaseStore, id: &str) -> Result<String, String> {
     let sealed = db
         .load_secret_ciphertext(id)
@@ -60,8 +57,6 @@ pub(crate) fn reveal(db: &DatabaseStore, id: &str) -> Result<String, String> {
     String::from_utf8(plain).map_err(|_| "The stored secret is not valid text".to_string())
 }
 
-/// Seal `plain` under `key`. The secret's id is bound in as associated
-/// data, so one row's ciphertext cannot be swapped into another.
 fn seal(key: &[u8; KEY_LEN], id: &str, plain: &[u8]) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "Secret cipher unavailable")?;
     let mut nonce = [0u8; NONCE_LEN];
@@ -99,7 +94,6 @@ fn master_key() -> Result<[u8; KEY_LEN], String> {
     load_or_create_key(&key_path()?)
 }
 
-/// Tests never touch the real key file; each test process gets its own key.
 #[cfg(test)]
 fn master_key() -> Result<[u8; KEY_LEN], String> {
     static KEY: std::sync::LazyLock<[u8; KEY_LEN]> = std::sync::LazyLock::new(|| {
@@ -110,11 +104,6 @@ fn master_key() -> Result<[u8; KEY_LEN], String> {
     Ok(*KEY)
 }
 
-/// Read the master key, creating it (owner read/write only) on first use.
-///
-/// A new key is written and synced to a temporary file, then published
-/// with a no-overwrite link, so readers never see a partial key and a
-/// concurrent first use settles on whichever key landed first.
 fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
     use std::io::{ErrorKind, Write};
 
@@ -122,7 +111,6 @@ fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
         let dir = path.parent().ok_or("The secrets key has no directory")?;
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("Could not create the secrets directory: {e}"))?;
-        // `tempfile` creates the file owner-only (0600 on Unix).
         let mut temp = tempfile::NamedTempFile::new_in(dir)
             .map_err(|e| format!("Could not create the secrets key: {e}"))?;
         let mut key = [0u8; KEY_LEN];
@@ -132,7 +120,6 @@ fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
             .map_err(|e| format!("Could not write the secrets key: {e}"))?;
         match temp.persist_noclobber(path) {
             Ok(_) => return Ok(key),
-            // Another caller published first; use its key.
             Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(format!("Could not save the secrets key: {}", error.error)),
         }
@@ -141,7 +128,6 @@ fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read the secrets key: {e}"))?;
     #[cfg(unix)]
     {
-        // Tighten a key file whose mode was widened since creation.
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
@@ -165,7 +151,6 @@ mod tests {
         assert!(!sealed
             .windows(b"s3cret-value".len())
             .any(|window| window == b"s3cret-value"));
-        // Whitespace is part of a signing secret; it survives.
         assert_eq!(reveal(&db, &meta.id).unwrap(), "  s3cret-value\n");
     }
 
@@ -206,7 +191,6 @@ mod tests {
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
         assert!(keys.iter().all(|key| *key == keys[0]));
-        // No temporary files are left behind.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

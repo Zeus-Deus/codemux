@@ -50,31 +50,17 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The user's launch-time model / reasoning / context choice.
-///
-/// Every field is optional: `None` (or empty) means "use the agent's
-/// own default" and emits no flag — so a workspace created without
-/// touching the picker behaves exactly as it did before this feature.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelSelection {
-    /// Model identifier to pass via `--model`. Provider-native shape
-    /// (`sonnet`, `gpt-5.4`, `anthropic/claude-sonnet-4-6`, ...).
     #[serde(default)]
     pub model: Option<String>,
-    /// Reasoning / effort level. Interpreted per family — Claude's
-    /// `--effort` levels, Codex's `model_reasoning_effort` values.
     #[serde(default)]
     pub reasoning: Option<String>,
-    /// Context-window selection. Claude-only: `"1m"` encodes the 1M
-    /// window as a `[1m]` suffix on the model id (the same trick the
-    /// agent-chat SDK path uses); any other value emits no change.
-    /// Has no effect without an explicit `model`.
     #[serde(default)]
     pub context: Option<String>,
 }
 
 impl ModelSelection {
-    /// True when no field carries a usable value — the no-op case.
     pub fn is_empty(&self) -> bool {
         field_value(&self.model).is_none()
             && field_value(&self.reasoning).is_none()
@@ -82,7 +68,6 @@ impl ModelSelection {
     }
 }
 
-/// A CLI agent family Codemux knows how to inject model flags for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentFamily {
     Claude,
@@ -92,8 +77,6 @@ pub enum AgentFamily {
 }
 
 impl AgentFamily {
-    /// Stable lowercase id, matching the frontend `LaunchFamily` union
-    /// and (for Claude/Codex/OpenCode) `AgentChatProviderKind`.
     pub fn as_str(self) -> &'static str {
         match self {
             AgentFamily::Claude => "claude",
@@ -104,7 +87,6 @@ impl AgentFamily {
     }
 }
 
-/// Trim a preset field down to a usable value, or `None` when blank.
 fn field_value(field: &Option<String>) -> Option<&str> {
     field
         .as_deref()
@@ -112,13 +94,8 @@ fn field_value(field: &Option<String>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Pull the binary name out of a shell command: skips leading
-/// `VAR=value` env assignments and strips any directory path, so
-/// `/usr/bin/claude`, `FOO=bar claude`, and `claude` all resolve to
-/// `claude`.
 fn binary_token(command: &str) -> Option<&str> {
     for tok in command.split_whitespace() {
-        // Leading env assignment (`KEY=val`) — keep scanning.
         if !tok.starts_with('-') && tok.contains('=') {
             continue;
         }
@@ -128,8 +105,6 @@ fn binary_token(command: &str) -> Option<&str> {
     None
 }
 
-/// Detect the agent family a preset command launches, or `None` when
-/// the binary is not one Codemux models.
 pub fn detect_family(command: &str) -> Option<AgentFamily> {
     match binary_token(command)? {
         "claude" => Some(AgentFamily::Claude),
@@ -140,10 +115,6 @@ pub fn detect_family(command: &str) -> Option<AgentFamily> {
     }
 }
 
-/// Only inject values composed of identifier-safe characters. Model ids
-/// and effort levels are always in this set; rejecting anything else
-/// keeps the spliced command shell-safe on every platform without
-/// per-shell quoting.
 fn is_safe_arg(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -169,19 +140,15 @@ fn is_safe_model_arg(value: &str) -> bool {
     }
 }
 
-/// Drop a `--flag <value>` / `--flag=<value>` / `<short> <value>` pair
-/// from a token list, wherever it appears. Used so an explicit user
-/// selection cleanly overrides a flag a preset already bakes in,
-/// instead of producing a duplicate flag.
 fn strip_flag(tokens: &mut Vec<String>, long: &str, short: Option<&str>) {
     let eq_prefix = format!("{long}=");
     let mut i = 0;
     while i < tokens.len() {
         let tok = &tokens[i];
         if tok == long || short.is_some_and(|s| tok == s) {
-            tokens.remove(i); // the flag
+            tokens.remove(i);
             if i < tokens.len() {
-                tokens.remove(i); // its value
+                tokens.remove(i);
             }
         } else if tok.starts_with(&eq_prefix) {
             tokens.remove(i);
@@ -206,14 +173,6 @@ fn strip_flag(tokens: &mut Vec<String>, long: &str, short: Option<&str>) {
 /// `[1m]` model suffix above already makes.
 const ULTRACODE_SETTINGS_ARG: &str = "'{\"ultracode\":true}'";
 
-/// Drop a `--settings` pair this function spliced on an earlier pass.
-///
-/// Matched on the exact value, not on the flag alone: a preset may
-/// legitimately carry the user's own `--settings <path-or-json>`, and
-/// re-applying a selection must not eat it. Only the token this module
-/// itself emits is removed, which is what makes the ultracode splice
-/// idempotent — and what lets a later switch to a plain effort level
-/// clear the stale setting.
 fn strip_ultracode_settings(tokens: &mut Vec<String>) {
     let mut i = 0;
     while i + 1 < tokens.len() {
@@ -225,12 +184,6 @@ fn strip_ultracode_settings(tokens: &mut Vec<String>) {
     }
 }
 
-/// Locate a `--settings` value the preset carries, in either the
-/// separate-token (`--settings <value>`) or `=`-joined form.
-///
-/// Returns the index of the token that *holds* the value together with
-/// the prefix that has to be re-emitted in front of a rewritten value
-/// (empty for the separate-token form, `--settings=` for the other).
 fn find_settings_slot(tokens: &[String]) -> Option<(usize, &'static str)> {
     for (i, tok) in tokens.iter().enumerate() {
         if tok == "--settings" && i + 1 < tokens.len() {
@@ -243,7 +196,6 @@ fn find_settings_slot(tokens: &[String]) -> Option<(usize, &'static str)> {
     None
 }
 
-/// Strip one layer of matching shell quotes from a token value.
 fn unquote(value: &str) -> &str {
     let mut chars = value.chars();
     match (chars.next(), chars.next_back()) {
@@ -252,8 +204,6 @@ fn unquote(value: &str) -> &str {
     }
 }
 
-/// Parse a `--settings` value as an inline JSON object, or `None` when it
-/// is a file path / any non-object JSON.
 fn parse_settings_object(value: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
     match serde_json::from_str(unquote(value)) {
         Ok(serde_json::Value::Object(object)) => Some(object),
@@ -261,12 +211,6 @@ fn parse_settings_object(value: &str) -> Option<serde_json::Map<String, serde_js
     }
 }
 
-/// Render a settings object back into a single-quoted command token, or
-/// `None` when it cannot survive the round trip.
-///
-/// The rejoin is whitespace-delimited and the wrapper is a single quote,
-/// so a value carrying either would come back mangled — better to refuse
-/// the rewrite (and let the caller fall back) than emit a broken command.
 fn render_settings_arg(object: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
     let json = serde_json::to_string(object).ok()?;
     if json.contains(char::is_whitespace) || json.contains('\'') {
@@ -275,20 +219,12 @@ fn render_settings_arg(object: &serde_json::Map<String, serde_json::Value>) -> O
     Some(format!("'{json}'"))
 }
 
-/// How `ultracode` had to be folded into the preset's existing settings.
 enum UltracodeSettings {
-    /// The preset carries no `--settings` — emit our own flag.
     Absent,
-    /// The user's inline JSON absorbed the key; nothing more to emit.
     Merged,
-    /// The user's value is a file path (or not a JSON object). It must
-    /// not be shadowed by a second `--settings`, which the CLI resolves
-    /// last-wins rather than merging.
     Opaque,
 }
 
-/// Fold `"ultracode": true` into a user-supplied inline-JSON `--settings`
-/// value, rewriting it in place. See [`UltracodeSettings`].
 fn fold_ultracode_into_settings(tokens: &mut [String]) -> UltracodeSettings {
     let (idx, prefix) = match find_settings_slot(tokens) {
         Some(slot) => slot,
@@ -308,10 +244,6 @@ fn fold_ultracode_into_settings(tokens: &mut [String]) -> UltracodeSettings {
     }
 }
 
-/// Remove an `ultracode` key a previous pass folded into a user's inline
-/// JSON `--settings`, so switching down to a plain effort level does not
-/// leave the level standing. Drops the whole flag when nothing else is
-/// left in the object; leaves file-path values alone.
 fn clear_ultracode_from_settings(tokens: &mut Vec<String>) {
     let (idx, prefix) = match find_settings_slot(tokens) {
         Some(slot) => slot,
@@ -337,8 +269,6 @@ fn clear_ultracode_from_settings(tokens: &mut Vec<String>) {
     }
 }
 
-/// Drop a baked-in `-c model_reasoning_effort=<value>` Codex override
-/// (and the `-c` / `--config` flag preceding it).
 fn strip_codex_reasoning(tokens: &mut Vec<String>) {
     let mut i = 0;
     while i < tokens.len() {
@@ -346,8 +276,6 @@ fn strip_codex_reasoning(tokens: &mut Vec<String>) {
             tokens.remove(i);
             if i > 0 && (tokens[i - 1] == "-c" || tokens[i - 1] == "--config") {
                 tokens.remove(i - 1);
-                // Both the flag and its value are gone — step back so the
-                // token that followed the pair is not skipped.
                 i -= 1;
             }
         } else {
@@ -356,13 +284,6 @@ fn strip_codex_reasoning(tokens: &mut Vec<String>) {
     }
 }
 
-/// Splice the user's model / reasoning selection into `command` for its
-/// detected agent family.
-///
-/// Returns the command unchanged when the family is unknown, the
-/// selection is empty, or a value fails the [`is_safe_arg`] check. When
-/// a field *is* selected it wins: any flag the preset already bakes in
-/// is stripped first, so the result never carries a duplicate.
 pub fn apply_model_selection(command: &str, selection: Option<&ModelSelection>) -> String {
     let selection = match selection {
         Some(sel) if !sel.is_empty() => sel,
@@ -376,16 +297,9 @@ pub fn apply_model_selection(command: &str, selection: Option<&ModelSelection>) 
     let mut tokens: Vec<String> = command.split_whitespace().map(String::from).collect();
     let mut changed = false;
 
-    // Model — every family accepts `--model`.
     if let Some(model) = field_value(&selection.model) {
         if is_safe_model_arg(model) {
             strip_flag(&mut tokens, "--model", Some("-m"));
-            // Claude's 1M context window rides on the model id as a
-            // `[1m]` bracket suffix (mirrors the agent-chat SDK path).
-            // Context applies to Claude only and needs an explicit
-            // model to attach to. Delegated to the shared resolver so
-            // ids the CLI reports with the window already pinned
-            // (`claude-fable-5[1m]`) never grow a second suffix.
             let model_arg = if family == AgentFamily::Claude {
                 crate::agent_provider::claude::capabilities::resolve_claude_api_model_id(
                     model,
@@ -395,8 +309,6 @@ pub fn apply_model_selection(command: &str, selection: Option<&ModelSelection>) 
                 model.to_string()
             };
             tokens.push("--model".into());
-            // The `[1m]` bracket is a shell glob metacharacter — quote
-            // it. Plain identifiers stay unquoted to keep commands tidy.
             tokens.push(if model_arg.contains('[') {
                 format!("'{model_arg}'")
             } else {
@@ -406,8 +318,6 @@ pub fn apply_model_selection(command: &str, selection: Option<&ModelSelection>) 
         }
     }
 
-    // Reasoning — family-specific; silently skipped for families whose
-    // CLI exposes no reasoning flag (OpenCode TUI, Gemini).
     if let Some(reasoning) = field_value(&selection.reasoning) {
         if is_safe_arg(reasoning) {
             match family {
@@ -415,16 +325,6 @@ pub fn apply_model_selection(command: &str, selection: Option<&ModelSelection>) 
                     strip_flag(&mut tokens, "--effort", None);
                     strip_ultracode_settings(&mut tokens);
                     if reasoning == "ultracode" {
-                        // Older CLIs reject `ultracode` as an `--effort`
-                        // value ("Valid values: low, medium, high, xhigh,
-                        // max"): there it is xhigh effort plus standing
-                        // dynamic-workflow orchestration switched on by a
-                        // setting, matching how the agent-chat sidecar
-                        // normalizes the same selection. Which encoding
-                        // is safe depends on the preset's own
-                        // `--settings`, because the CLI takes the *last*
-                        // occurrence of that flag wholesale instead of
-                        // merging the two.
                         match fold_ultracode_into_settings(&mut tokens) {
                             UltracodeSettings::Absent => {
                                 tokens.push("--effort".into());
@@ -437,12 +337,6 @@ pub fn apply_model_selection(command: &str, selection: Option<&ModelSelection>) 
                                 tokens.push("xhigh".into());
                             }
                             UltracodeSettings::Opaque => {
-                                // A second `--settings` would shadow the
-                                // user's file. Ask the CLI for the level
-                                // directly instead: current versions
-                                // accept it, older ones warn and run at
-                                // the default effort — a lesser evil than
-                                // dropping their hooks and permissions.
                                 tokens.push("--effort".into());
                                 tokens.push("ultracode".into());
                             }
@@ -468,8 +362,6 @@ pub fn apply_model_selection(command: &str, selection: Option<&ModelSelection>) 
     if changed {
         tokens.join(" ")
     } else {
-        // Nothing safe to inject — return the original verbatim rather
-        // than a whitespace-normalised rejoin.
         command.to_string()
     }
 }
@@ -505,7 +397,6 @@ mod tests {
             ("codex --full-auto", Some(AgentFamily::Codex)),
             ("opencode", Some(AgentFamily::OpenCode)),
             ("gemini --yolo", Some(AgentFamily::Gemini)),
-            // Path and env-assignment prefixes are stripped.
             ("/usr/local/bin/claude --foo", Some(AgentFamily::Claude)),
             ("FOO=bar BAZ=qux codex --full-auto", Some(AgentFamily::Codex)),
             ("pi", None),
@@ -518,7 +409,6 @@ mod tests {
 
     #[test]
     fn empty_selection_or_unknown_family_leaves_the_command_alone() {
-        // No selection leaves the preset's own baked flags intact.
         for cmd in ["claude --dangerously-skip-permissions", "claude --model opus --effort max"] {
             assert_eq!(apply_model_selection(cmd, None), cmd);
             assert_eq!(apply_model_selection(cmd, Some(&ModelSelection::default())), cmd);
@@ -541,8 +431,6 @@ mod tests {
 
     #[test]
     fn claude_ultracode_splices_xhigh_plus_the_settings_flag() {
-        // `ultracode` is not a CLI `--effort` value — it lands as xhigh
-        // effort plus the setting that switches the level on.
         let out = apply_model_selection(
             "claude --dangerously-skip-permissions",
             Some(&sel(Some("opus"), Some("ultracode"))),
@@ -556,8 +444,6 @@ mod tests {
 
     #[test]
     fn claude_ultracode_splice_is_idempotent() {
-        // Re-applying the same selection over an already-spliced command
-        // must not stack a second `--effort` / `--settings` pair.
         let once = apply_model_selection(
             "claude --foo",
             Some(&sel(None, Some("ultracode"))),
@@ -572,8 +458,6 @@ mod tests {
 
     #[test]
     fn switching_off_ultracode_clears_the_settings_flag() {
-        // Downgrading to a plain effort level must remove the setting —
-        // otherwise the session would still run with workflows on.
         let ultra = apply_model_selection(
             "claude --foo",
             Some(&sel(None, Some("ultracode"))),
@@ -584,10 +468,6 @@ mod tests {
 
     #[test]
     fn ultracode_never_shadows_a_user_settings_file() {
-        // The CLI resolves a repeated `--settings` last-wins, so
-        // appending ours would silently drop the user's settings file
-        // (their hooks / permissions / env layer). Ask for the level
-        // natively instead and leave their flag exactly as written.
         let out = apply_model_selection(
             "claude --settings ~/my-settings.json",
             Some(&sel(None, Some("ultracode"))),
@@ -601,9 +481,6 @@ mod tests {
 
     #[test]
     fn ultracode_merges_into_inline_json_settings() {
-        // An inline JSON value *can* carry the key, so it is merged into
-        // a single flag rather than duplicated — the user's other keys
-        // survive verbatim.
         let out = apply_model_selection(
             "claude --settings '{\"env\":{\"FOO\":\"bar\"},\"permissions\":{\"deny\":[]}}'",
             Some(&sel(None, Some("ultracode"))),
@@ -643,8 +520,6 @@ mod tests {
 
     #[test]
     fn unparseable_inline_settings_falls_back_to_the_native_level() {
-        // Not a JSON object (truncated brace soup, a bare scalar, a
-        // path-like value) → treated as opaque, never rewritten.
         for cmd in [
             "claude --settings '{\"env\":'",
             "claude --settings '[1,2]'",
@@ -657,14 +532,12 @@ mod tests {
 
     #[test]
     fn ultracode_splice_is_idempotent_across_every_settings_shape() {
-        // Re-applying the same selection over an already-spliced command
-        // must not stack flags or re-mangle the merged JSON.
         for cmd in [
-            "claude --foo",                                    // no user settings
-            "claude --settings ~/my-settings.json",            // file path
-            "claude --settings '{\"env\":{\"FOO\":\"bar\"}}'", // inline JSON
-            "claude --settings={\"env\":{}}",                  // eq form
-            "claude --settings '{\"env\":'",                   // unparseable
+            "claude --foo",
+            "claude --settings ~/my-settings.json",
+            "claude --settings '{\"env\":{\"FOO\":\"bar\"}}'",
+            "claude --settings={\"env\":{}}",
+            "claude --settings '{\"env\":'",
         ] {
             let once = apply_model_selection(cmd, Some(&sel(None, Some("ultracode"))));
             let twice = apply_model_selection(&once, Some(&sel(None, Some("ultracode"))));
@@ -681,8 +554,6 @@ mod tests {
 
     #[test]
     fn switching_off_ultracode_clears_a_merged_settings_key() {
-        // The merged key is part of the user's own object, so downgrading
-        // has to reach inside it — otherwise the level would stand.
         let ultra = apply_model_selection(
             "claude --settings '{\"env\":{\"FOO\":\"bar\"}}'",
             Some(&sel(None, Some("ultracode"))),
@@ -706,8 +577,6 @@ mod tests {
 
     #[test]
     fn non_claude_families_never_see_the_ultracode_settings_flag() {
-        // The level and its setting are Claude-specific — no other
-        // family's command may grow a `--settings` flag from it.
         for cmd in ["codex --full-auto", "opencode", "gemini --yolo"] {
             let out = apply_model_selection(cmd, Some(&sel(None, Some("ultracode"))));
             assert!(
@@ -725,7 +594,6 @@ mod tests {
                 sel(Some("gpt-5.4"), Some("xhigh")),
                 "codex --full-auto --model gpt-5.4 -c model_reasoning_effort=xhigh",
             ),
-            // OpenCode and Gemini TUIs have no reasoning flag: it is dropped.
             (
                 "opencode",
                 sel(Some("anthropic/claude-sonnet-4-6"), Some("high")),
@@ -734,7 +602,6 @@ mod tests {
             ("gemini --yolo", sel(Some("gemini-2.5-pro"), Some("high")), "gemini --yolo --model gemini-2.5-pro"),
             ("claude --foo", sel(Some("sonnet"), None), "claude --foo --model sonnet"),
             ("claude --foo", sel(None, Some("max")), "claude --foo --effort max"),
-            // An explicit pick replaces a baked flag in every form, no duplicate.
             (
                 "claude --model opus --dangerously-skip-permissions",
                 sel(Some("sonnet"), Some("high")),
@@ -748,22 +615,17 @@ mod tests {
                 sel(None, Some("high")),
                 "codex --dangerously-bypass-approvals-and-sandbox -c model_reasoning_effort=high",
             ),
-            // Regression guard for the strip loop-index step-back: every
-            // baked override goes, not just the first.
             (
                 "codex -c model_reasoning_effort=low -c model_reasoning_effort=medium",
                 sel(None, Some("high")),
                 "codex -c model_reasoning_effort=high",
             ),
-            // Shell metacharacters are dropped, not quoted.
             ("claude --foo", sel(Some("opus; rm -rf /"), Some("high$(whoami)")), "claude --foo"),
-            // A 1M context appends a quoted bracket suffix, once.
             (
                 "claude --dangerously-skip-permissions",
                 sel_ctx(Some("claude-sonnet-4-6"), None, Some("1m")),
                 "claude --dangerously-skip-permissions --model 'claude-sonnet-4-6[1m]'",
             ),
-            // The deployed CLI reports some ids with the window pinned in.
             ("claude", sel_ctx(Some("claude-fable-5[1m]"), None, Some("1m")), "claude --model 'claude-fable-5[1m]'"),
             (
                 "claude",
@@ -772,7 +634,6 @@ mod tests {
             ),
             ("claude", sel_ctx(Some("claude-sonnet-4-6"), None, Some("200k")), "claude --model claude-sonnet-4-6"),
             ("claude --x", sel_ctx(None, None, Some("1m")), "claude --x"),
-            // Codex has no 1M context: the suffix must not leak onto its id.
             ("codex --full-auto", sel_ctx(Some("gpt-5.4"), None, Some("1m")), "codex --full-auto --model gpt-5.4"),
         ];
         for (cmd, selection, expected) in cases {
@@ -784,10 +645,10 @@ mod tests {
     fn safe_model_arg_accepts_pinned_suffix_but_rejects_malformed_brackets() {
         assert!(is_safe_model_arg("claude-fable-5[1m]"));
         assert!(is_safe_model_arg("claude-opus-4-8"));
-        assert!(!is_safe_model_arg("claude[1m")); // unterminated
+        assert!(!is_safe_model_arg("claude[1m"));
         assert!(!is_safe_model_arg("claude[]")); // empty suffix
         assert!(!is_safe_model_arg("claude[$(rm)]")); // unsafe interior
-        assert!(!is_safe_model_arg("[1m]")); // no base id
+        assert!(!is_safe_model_arg("[1m]"));
     }
 
     #[test]

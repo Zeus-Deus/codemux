@@ -23,23 +23,11 @@ interface Props {
   viewed: boolean;
   onToggleViewed: () => void;
   selection?: DiffSelection;
-  /** Notes pending on this file — shown on the header while collapsed,
-   *  so marking a file viewed never hides that you wrote something. */
   pendingNotes: number;
-  /** Force the body open (the re-anchor flow scrolls here). */
   forceOpen?: boolean;
-  /** The header's chevron folded the file; lets the owner stop forcing
-   *  it open. */
   onCollapse?: () => void;
 }
 
-/**
- * One file of the diff.
- *
- * Collapsing is the header's whole job: a PR is read file by file, and
- * the ones you've decided about should stop taking vertical space
- * without leaving the list.
- */
 export function ReviewCodeFile({
   file,
   layout,
@@ -52,18 +40,11 @@ export function ReviewCodeFile({
   forceOpen = false,
   onCollapse,
 }: Props) {
-  // Settings → Git → Diffs decides whether files start open; the header
-  // toggle still flips each one.
   const [manuallyCollapsed, setManuallyCollapsed] = useState(
     () => getDiffFileState() === "collapsed",
   );
-  // Numbers, not vibes: a 2,000-line file is opened on request, not by
-  // default — otherwise the file you came to read is ten screens down.
   const [loadedAnyway, setLoadedAnyway] = useState(false);
 
-  // Viewed folds a file away, but its chevron can still open it: checking
-  // one line again must not cost the Viewed mark. Marking or unmarking
-  // starts the file folded or open by its own state again.
   const [openWhileViewed, setOpenWhileViewed] = useState(false);
   const [viewedSeen, setViewedSeen] = useState(viewed);
   if (viewedSeen !== viewed) {
@@ -85,23 +66,11 @@ export function ReviewCodeFile({
       data-viewed={viewed ? "true" : undefined}
       className="pb-3 last:pb-0"
     >
-      {/* Chevron, then the path immediately beside it — the two things
-          you scan a file list by sit together on the left, and the
-          numbers and the Viewed toggle collect on the right. The path
-          used to take the whole free width, and because it truncates
-          from the left (`dir="rtl"`) that pushed the text itself to the
-          far right, where it read as part of the stats cluster. It now
-          shrinks to its content and an empty span holds the gap. */}
       <div className="flex items-center gap-2 bg-popover px-3 py-2">
         <button
           type="button"
           aria-label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
           aria-expanded={!collapsed}
-          // Set from what is shown, not toggled: a file held open by
-          // `forceOpen` can already be marked collapsed underneath, and a
-          // toggle would then unfold it while the label says Collapse. A
-          // viewed file folds through its own open state, so it keeps its
-          // Viewed mark.
           onClick={() => {
             if (collapsed) {
               if (viewed) setOpenWhileViewed(true);

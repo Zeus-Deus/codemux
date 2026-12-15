@@ -88,14 +88,9 @@ impl LiveWorkflowDriver {
             .collect())
     }
 
-    /// The driver may have returned Unknown or been aborted while a provider was
-    /// stopping. Reconcile those owned sessions concurrently before app exit.
-    /// Failed proofs retain their durable admission and write holds.
     pub async fn shutdown_owned_runtimes(&self) -> Result<(), String> {
         let owned = self.owned_tools()?;
         let results = futures_util::future::join_all(owned.iter().map(|tools| async move {
-            // Native teardown never needs the database, which may be blocked
-            // by checkpoint I/O. Identity and process evidence are locally owned.
             let reference = json!({"provider":tools.dispatch.route.provider,
                 "thread_id":format!("workflow-{}",tools.dispatch.attempt_id),
                 "attempt_id":tools.dispatch.attempt_id,
@@ -170,7 +165,6 @@ impl LiveWorkflowDriver {
         }
         if let Some(tools) = tools.as_ref() {
             tools.process_stopped.store(true, Ordering::SeqCst);
-            // Drain failure retains holds, but cannot prevent native stop.
             tools.quiesce().await?;
         }
         self.inflight
@@ -279,11 +273,7 @@ impl LiveWorkflowDriver {
                 "attempt ownership registry unavailable",
             ));
         }
-        // Subscribe before start/send; a synchronous fake or fast native
-        // session can publish completion before send_turn returns.
         let mut events = provider.managed_event_stream(&thread_id);
-        // Durable launch fence: a fenced attempt with no external_ref cannot
-        // have started a provider. Keep this commit before every spawn/start.
         if let Err(error)=service.record_external_ref(&dispatch.run_id,&dispatch.attempt_id,json!({
             "provider":dispatch.route.provider,"thread_id":thread_id.0,"attempt_id":dispatch.attempt_id,"checkout":artifact.checkout,
             "phase":"starting"})) { return known_zero(ExecutionReport::failed(error)); }
@@ -311,7 +301,6 @@ impl LiveWorkflowDriver {
             additional_directories: vec![],
             env: None,
             workspace_id: Some(dispatch.workspace_id.clone()),
-            // Managed attempts run in a local checkout under host containment.
             remote: None,
             extra: Value::Null,
             recorded_usage_baseline: None,
@@ -320,8 +309,6 @@ impl LiveWorkflowDriver {
         let start_guard = Arc::clone(&registration);
         let startup_tools = Arc::clone(&tools);
         tools.startup_active.store(true, Ordering::SeqCst);
-        // Construct before spawn so aborting a task before its first poll also
-        // clears startup_active and releases the managed registration.
         let startup_guard = StartupGuard(startup_tools);
         let mut startup = tokio::spawn(async move {
             let _guard = start_guard;
@@ -344,7 +331,6 @@ impl LiveWorkflowDriver {
             },
             _=cancellation.changed()=>{
                 tools.close();
-                // Retain registration in startup until lookup has completed.
                 match tokio::time::timeout(Duration::from_secs(45),&mut startup).await {
                     Ok(Ok(Ok(_)))=>return stopped(&provider,&thread_id,&tools,ExecutionReport::cancelled()).await,
                     _=>return ExecutionReport::unknown("cancelled during initialization; provider stop remains unconfirmed"),
@@ -379,9 +365,6 @@ impl LiveWorkflowDriver {
             display_text: None,
             images: vec![],
             skill_invocations: vec![],
-            // This attempt owns a fresh session already pinned to its route.
-            // Repeating model control before the first prompt can block SDK
-            // initialization, which itself waits for that prompt.
             model_override: None,
             effort_override: None,
             permission_mode_override: None,
@@ -455,9 +438,6 @@ impl LiveWorkflowDriver {
             }
         };
         let mut report = stopped(&provider, &thread_id, &tools, report).await;
-        // Shutdown can enqueue final accounting while closing the runtime.
-        // Read only already-buffered events, with a bound; never await a
-        // provider that has claimed to stop and never guess missing tokens.
         for index in 0..2048 {
             let Some(Some(event)) = events.next().now_or_never() else {
                 break;
@@ -657,9 +637,6 @@ impl AttemptTools {
         provider: &Arc<dyn AgentProvider>,
         thread: ThreadId,
     ) -> Result<(), crate::agent_provider::ProviderError> {
-        // Driver cancellation and application exit can meet at the same attempt.
-        // Serialize them and retain the actual proof so a removed provider map
-        // cannot turn an already verified stop into a spurious Unknown hold.
         tokio::time::timeout(Duration::from_secs(12), async {
             let _stop = self.stop_lock.lock().await;
             if self.process_stopped.load(Ordering::SeqCst) {
@@ -983,9 +960,6 @@ impl ManagedToolHandler for AttemptTools {
                 return Err("tool output exceeds managed limit".into());
             }
             if name == "workflow_wait" {
-                // A fresh continuation may wait again for an older completed
-                // sibling. Capture only successful results supplied by the
-                // host, then fence their accepted generation on file access.
                 let mut observed = self
                     .observed_dependencies
                     .lock()
@@ -1028,9 +1002,6 @@ impl ManagedToolHandler for AttemptTools {
     }
 }
 
-/// Recovery uses OS identity evidence from the durable dispatch, never a
-/// model-supplied PID or a cleared adapter map. This function never signals a
-/// process. A live prior host could still own an in-flight host file callback.
 pub fn prove_quiescent(reference: &Value) -> Result<(), String> {
     prove_quiescent_inner(reference, false)
 }
@@ -1419,8 +1390,6 @@ mod tests {
                     .unwrap();
             }
             if matches!(self.behavior, Behavior::NoCompletion) {
-                // Cancellation tests must reach an actual active turn before
-                // cancelling, regardless of checkout/startup latency.
                 self.observations.no_completion_turn_started.notify_one();
             }
             Ok(TurnStartResult {
@@ -2117,15 +2086,11 @@ mod tests {
         let run_id = dispatch.run_id.clone();
         driver.resolver = Arc::new(move |workspace| {
             let source = resolver(workspace)?;
-            // Reproduce cancellation after initial authorization but before
-            // checkout preparation commits any external execution intent.
             cancellation_service.cancel(&run_id)?;
             tx.send(true).unwrap();
             Ok(source)
         });
         let report = driver.execute(dispatch.clone(), service.clone(), rx).await;
-        // The revoked launch fence reports its local failure; durable finishing
-        // must retain the user's cancellation and its proven zero accounting.
         assert_eq!(
             report.disposition,
             super::super::ExecutionDisposition::Failed

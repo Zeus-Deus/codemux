@@ -22,7 +22,6 @@ describe("Spinner", () => {
   });
 
   it("waits before showing unless the caller already waited", () => {
-    // globals.css keys the show delay off data-delayed.
     render(<Spinner label="Waiting" />);
     render(<Spinner label="Shown" immediate />);
     expect(screen.getByRole("status", { name: "Waiting" })).toHaveAttribute("data-delayed");

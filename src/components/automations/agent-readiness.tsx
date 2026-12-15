@@ -18,7 +18,6 @@ export const AUTOMATION_AGENTS: ReadonlyArray<{
   { value: "codex", label: "Codex" },
 ];
 
-/** Stable list for `useProbedProviderHealth`. */
 export const AUTOMATION_PROVIDERS: readonly AgentChatProviderKind[] =
   AUTOMATION_AGENTS.map((a) => a.value);
 
@@ -44,8 +43,6 @@ export function preferredAutomationAgent(
   return ready?.value ?? "claude";
 }
 
-/** True when the local probe says the agent cannot run as-is (missing or
- *  signed out). Unknown and unverified count as usable. */
 export function agentBlocked(
   health: AutomationAgentHealth,
   agent: string,
@@ -56,11 +53,6 @@ export function agentBlocked(
   return readiness === "not_ready" || readiness === "not_installed";
 }
 
-/**
- * Whether the chosen agent can run here, under the Agent field. Local
- * agents are probed; a remote host's agents can't be checked from this
- * machine, so the row says so instead of guessing.
- */
 export function AgentReadinessRow({
   agent,
   local,

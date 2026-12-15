@@ -1,5 +1,3 @@
-// JSON-RPC liveness probe. Echoes the request with the current server time.
-
 export type PingParams = Record<string, unknown>;
 
 export interface PingResult {

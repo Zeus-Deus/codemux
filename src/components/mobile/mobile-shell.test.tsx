@@ -16,8 +16,6 @@ vi.mock("@/tauri/commands", () => ({
   undockBrowserFromRightPanel: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/components/layout/workspace-main", () => ({
-  // An uncontrolled input makes an accidental remount observable: its value
-  // belongs to this mounted conversation, not to a mocked persistent store.
   WorkspaceMain: () => <textarea aria-label="Conversation draft" />,
 }));
 vi.mock("./mobile-session-sheet", () => ({

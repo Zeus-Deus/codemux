@@ -103,7 +103,6 @@ fn turn(session: &CodexSession, text: &str) -> SendTurnInput {
     input
 }
 
-// Multi-threaded so request admission and turn settlement really race.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -137,7 +136,6 @@ async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
     .await
     .unwrap();
 
-    // An answered approval reports its decision; Codex itself never does.
     session.enqueue_or_send(turn(&session, "first")).await.unwrap();
     let request = opened(&mut rx).await;
     let allow = ApprovalDecision::Allow {
@@ -148,8 +146,6 @@ async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
         .respond_to_request(request.clone(), allow.clone())
         .await
         .unwrap();
-    // The fixture completes the turn as soon as it reads the reply; the
-    // resolution must still be published first.
     let first = next_matching(&mut rx, |event| match event {
         ProviderRuntimeEvent::RequestResolved {
             request_id,
@@ -162,7 +158,6 @@ async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
     .await;
     assert_eq!(first, Some(serde_json::to_value(allow).unwrap()));
     turn_completed(&mut rx).await;
-    // Codex reads any decision but its own v2 names as a denial.
     let wire = std::fs::read_to_string(dir.path().join("wire.jsonl")).unwrap();
     let reply = wire
         .lines()
@@ -171,7 +166,6 @@ async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
         .expect("approval reply on the wire");
     assert_eq!(reply["result"], json!({"decision": "accept"}));
 
-    // Stop during an approval settles it and unblocks the next send.
     session.enqueue_or_send(turn(&session, "second")).await.unwrap();
     let request = opened(&mut rx).await;
     session.interrupt_turn(None).await.unwrap();
@@ -179,10 +173,6 @@ async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
     assert!(session.state.lock().await.pending_approvals.is_empty());
     turn_completed(&mut rx).await;
 
-    // A turn that ends with its approval unanswered settles it too. The
-    // request and the completion race on separate tasks: either the request
-    // is published and cancelled before the completion, or it arrives after
-    // the turn settled and is dropped unpublished. Nothing may follow it.
     let third = session.enqueue_or_send(turn(&session, "third")).await.unwrap();
     assert!(matches!(third, SendOutcome::Started(_)), "{third:?}");
     let mut opened_ids = Vec::new();
@@ -212,8 +202,6 @@ async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
     }
     assert!(session.state.lock().await.pending_approvals.is_empty());
 
-    // A sub-agent approval outlives the parent turn, then the app-server
-    // crashes with no parent turn in flight: the request still expires.
     session.enqueue_or_send(turn(&session, "fourth")).await.unwrap();
     let request = opened(&mut rx).await;
     let expired = next_matching(&mut rx, |event| match event {
@@ -321,8 +309,6 @@ async fn a_retry_that_never_resumes_fails_the_turn_once() {
         "unexpected turn status: {status:?}",
     );
     assert!(session.state.lock().await.active_turn.is_none());
-    // Codex is asked to stop the turn, and its own late completion does not
-    // settle the turn a second time.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let wire = std::fs::read_to_string(dir.path().join("wire.jsonl")).unwrap();
     assert!(wire.contains("\"turn/interrupt\""), "turn/interrupt was not sent: {wire}");

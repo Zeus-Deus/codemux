@@ -33,7 +33,6 @@ function show(installations: PluginInstallation[], extra: Partial<PluginCatalogu
   return render(<PlatformPluginsSection />);
 }
 
-/** A catalogue push, as the host sends after any change. */
 function push(installations: PluginInstallation[], extra: Partial<PluginCatalogue> = {}) {
   act(() => usePlatformPluginsStore.setState({ catalogue: { installations, ...extra } }));
 }
@@ -234,7 +233,6 @@ describe("PlatformPluginsSection", () => {
     expect(on.getAttribute("aria-checked")).toBe("true");
     expect((on as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole("switch", { name: "Turn on Other" }) as HTMLButtonElement).disabled).toBe(true);
-    // Off and unable to run here: explained, but not a problem to act on.
     expect(within(editor()).queryByRole("alert")).toBeNull();
     expect(within(editor()).getByRole("status").textContent).toContain("future.cap");
     fireEvent.click(screen.getByRole("button", { name: "Realm" }));
@@ -354,7 +352,6 @@ describe("plugin list", () => {
     fireEvent.click(screen.getByRole("button", { name: "Repository Lens" }));
     expect(document.activeElement).toBe(heading("Repository Lens"));
     expect(screen.queryByRole("list", { name: "Isolated plugins" })).toBeNull();
-    // With the list gone, the editor carries the switch.
     expect(screen.getByRole("switch", { name: "Turn off Repository Lens" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All plugins" }));
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Repository Lens" }));
@@ -392,7 +389,6 @@ describe("inline settings", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Board label" }), { target: { value: "Sprint board" } });
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
 
-    // It stops on its host, and another device renames it, while the user types.
     push([configurable({ status: "error", error: "Crashed", settings: { label: "Elsewhere" } }), lens!]);
     expect((screen.getByRole("textbox", { name: "Board label" }) as HTMLInputElement).value).toBe("Sprint board");
 
@@ -423,13 +419,11 @@ describe("inline settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(called("updateSettings")).toHaveLength(1));
 
-    // Switching away and back remounts the form; the Save is still running.
     fireEvent.click(screen.getByRole("button", { name: "Repository Lens" }));
     fireEvent.click(screen.getByRole("button", { name: "Workflow Board" }));
     expect(screen.getByRole("button", { name: "Saving…" })).toBeTruthy();
     expect(label().disabled).toBe(true);
 
-    // Even an edit that lands while it runs is newer than what was sent, so it stays.
     act(() =>
       editPluginSettings(configurable(), {
         draft: { label: "Newer", limit: "10", compact: false, token: "" },
@@ -491,7 +485,6 @@ describe("RemovePlatformPluginDialog", () => {
     render(<RemovePlatformPluginDialog installation={installation()} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    // Deleting data on request is covered by the plugin-list removal test.
     expect(called("remove")).toEqual([{ installationId: "inst-1" }]);
   });
 
@@ -521,7 +514,6 @@ describe("RemovePlatformPluginDialog", () => {
     expect(within(dialog).getByRole("checkbox", { name: "app" })).toBeTruthy();
     expect(within(dialog).getByRole("checkbox", { name: "old app" })).toBeTruthy();
     expect(within(dialog).getByText("/code/old app · archived")).toBeTruthy();
-    // A granted project Codemux no longer knows can still be withdrawn.
     expect((within(dialog).getByRole("checkbox", { name: "Unknown project" }) as HTMLButtonElement).getAttribute("aria-checked")).toBe(
       "true",
     );

@@ -1,4 +1,3 @@
-//! Durable question state and transcript updates share a transaction.
 use super::*;
 use crate::agent_provider::{ProviderRuntimeEvent, QuestionResolution, ThreadId, UserQuestionSet};
 
@@ -119,9 +118,6 @@ impl DatabaseStore {
         ))
     }
 
-    /// Questions the user has not answered or dismissed, oldest first: the
-    /// same "open" rule as `has_open_async_question`, which delegation uses.
-    /// A claimed (submitting) answer is still open until it is delivered.
     pub fn open_async_questions(&self, thread_id: &str, limit: usize) -> Result<Vec<UserQuestionSet>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut statement = conn.prepare(
@@ -138,8 +134,6 @@ impl DatabaseStore {
         rows.iter().map(|json| serde_json::from_str(json).map_err(|e| e.to_string())).collect()
     }
 
-    /// Compare-and-set prevents double submissions from concurrent windows.
-    /// A changed record is persisted with its transcript event before fan-out.
     pub fn change_async_question(
         &self,
         thread_id: &str,
@@ -220,7 +214,7 @@ mod tests {
             .unwrap();
         assert!(db.async_question_attention().unwrap().workspaces.is_empty());
         let conn = db.conn.lock().unwrap();
-        super::super::create_schema(&conn).unwrap(); // reopening retains the durable projection
+        super::super::create_schema(&conn).unwrap();
         let hits: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM agent_chat_search WHERE agent_chat_search MATCH 'PostgreSQL'",

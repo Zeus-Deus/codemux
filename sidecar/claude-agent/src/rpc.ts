@@ -6,7 +6,6 @@
 
 export type JsonRpcId = number | string | null;
 
-/** Incoming message with an `id` — the client wants a response. */
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
   id: JsonRpcId;
@@ -14,7 +13,6 @@ export interface JsonRpcRequest {
   params?: unknown;
 }
 
-/** Incoming message without an `id` — fire-and-forget. */
 export interface JsonRpcNotification {
   jsonrpc: "2.0";
   method: string;
@@ -54,30 +52,14 @@ export const RPC_INTERNAL_ERROR = -32603;
  *  "update the CLI", not as a failure. */
 export const RPC_CLI_UNSUPPORTED = -32001;
 
-/**
- * Discriminate a parsed incoming message: `true` means the sender is
- * expecting a response.
- */
 export function isRequest(msg: JsonRpcIncoming): msg is JsonRpcRequest {
   return "id" in msg && (msg as { id?: unknown }).id !== undefined;
 }
 
-/** Stage 3: a parsed line is either an incoming request/notification
- *  (the sidecar's pre-existing role as RPC server) OR a response to a
- *  request the sidecar issued upstream (the sidecar's new role as RPC
- *  client for tool callbacks). The dispatcher in `main.ts` picks the
- *  right path based on whether `method` is present. */
 export type ParsedLine =
   | { kind: "incoming"; msg: JsonRpcIncoming }
   | { kind: "response"; msg: JsonRpcResponse };
 
-/**
- * Parse a single framed JSON-RPC line. Returns `null` for an empty /
- * whitespace-only line (which callers should simply skip). Throws a
- * plain `Error` for malformed JSON. Distinguishes incoming
- * (request/notification) from response shapes for the bidirectional
- * tool-call flow Stage 3 relies on.
- */
 export function parseLine(line: string): ParsedLine | null {
   const trimmed = line.trim();
   if (trimmed === "") return null;
@@ -91,8 +73,6 @@ export function parseLine(line: string): ParsedLine | null {
     throw new Error("invalid or missing jsonrpc version");
   }
 
-  // Response shape: id present, method absent, has either `result` or
-  // `error`. These flow into the upstream-rpc pending map.
   if (
     typeof obj["method"] !== "string" &&
     "id" in obj &&
@@ -101,17 +81,12 @@ export function parseLine(line: string): ParsedLine | null {
     return { kind: "response", msg: obj as unknown as JsonRpcResponse };
   }
 
-  // Otherwise it must be a request or notification.
   if (typeof obj["method"] !== "string") {
     throw new Error("missing method");
   }
   return { kind: "incoming", msg: obj as unknown as JsonRpcIncoming };
 }
 
-/**
- * Serialize an outgoing message with the trailing `\n` required by the
- * framing used on the Rust side.
- */
 export function formatMessage(msg: JsonRpcOutgoing): string {
   return JSON.stringify(msg) + "\n";
 }

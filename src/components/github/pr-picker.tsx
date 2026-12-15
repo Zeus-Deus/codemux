@@ -13,25 +13,6 @@ import { fuzzyMatch } from "@/lib/fuzzy";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { Spinner } from "@/components/ui/spinner";
 
-/**
- * Pull-request picker, mirroring `IssuePickerPanel`.
- *
- * Renders a search input plus a flat list of recent PRs from the
- * given repo path, fetched via the cached `gh pr list` wrapper. The
- * row treatment mirrors the issues picker: state-aware icon at the
- * left, `#N` number, title, and a hover-revealed "Link ↵" affordance
- * matching the rest of the picker family.
- *
- * The status icon + color reuse `PrStatusIcon` — the same component
- * used for the sidebar PR pill — so a row reads identically here and
- * in the sidebar: merged → purple GitMerge, open → green
- * GitPullRequest, draft → muted GitPullRequestDraft, closed → red
- * GitPullRequestClosed.
- */
-
-/** Collapse the `state` string + `is_draft` flag into the single
- *  state token `PrStatusIcon` understands. A draft only matters while
- *  the PR is still open; merged/closed take precedence. */
 function effectivePrState(pr: PullRequestInfo): PrStatusState {
   const upper = (pr.state ?? "OPEN").toUpperCase();
   if (upper === "MERGED") return "merged";
@@ -103,8 +84,6 @@ export function PrPickerPanel({
 }: {
   projectPath: string;
   open: boolean;
-  /** Hosting product of the repo being picked from. Absent means
-   *  GitHub, so existing call sites keep their exact wording. */
   providerKind?: string | null;
   onSelect: (pr: PullRequestInfo) => void;
   onClose: () => void;
@@ -119,9 +98,6 @@ export function PrPickerPanel({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [focusIndex, setFocusIndex] = useState(0);
-  // Direct-fetch result for numeric input (e.g. typing `42` resolves
-  // PR #42 even if it isn't in the open list). Mirrors the issue
-  // picker's server-search model but with a single result row.
   const [directHit, setDirectHit] = useState<PullRequestInfo | null>(null);
   const [directSearching, setDirectSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -140,7 +116,6 @@ export function PrPickerPanel({
     listPullRequests(projectPath, "open")
       .then((result) => {
         if (cancelled) return;
-        // Sort by updatedAt desc — same convention as IssuePicker.
         const sorted = [...result].sort((a, b) => {
           const at = a.updated_at ?? "";
           const bt = b.updated_at ?? "";
@@ -194,7 +169,6 @@ export function PrPickerPanel({
     const stripped = search.replace(/^[#!]/, "").trim();
     if (!open || !projectPath || !/^\d+$/.test(stripped)) return;
 
-    // A late lookup must never put a different PR back under a newer query.
     let cancelled = false;
     const timer = setTimeout(() => {
       setDirectSearching(true);

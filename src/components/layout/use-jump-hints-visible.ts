@@ -3,16 +3,7 @@ import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { parseKeyCombo } from "@/lib/keybind-utils";
 import { DEFAULT_JUMP_MODIFIER } from "./sidebar-inbox-jump";
 
-/**
- * Whether the workspace-jump modifier is physically held, so the sidebar can
- * show each jump target's digit. Shared by the expanded inbox and the
- * collapsed rail so the two always reveal their badges on the same key.
- */
 export function useJumpHintsVisible(): boolean {
-  // Respect the user's actual resolved binding for slot 1 (so a rebind to
-  // Ctrl/Alt tracks the right key); fall back to the default modifier. A rebind
-  // to a non-Alt/Ctrl chord (e.g. Shift-only) simply shows no held-modifier
-  // hints.
   const { keybindMap } = useResolvedKeybinds();
   const jumpModifierKey = useMemo(() => {
     const keys =
@@ -24,8 +15,6 @@ export function useJumpHintsVisible(): boolean {
     return null;
   }, [keybindMap]);
 
-  // Clear on keyup, blur, and visibilitychange so the hints can never get
-  // stuck open.
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     if (!jumpModifierKey) return;

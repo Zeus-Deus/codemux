@@ -1,5 +1,3 @@
-//! Local journal for layout closes and their independent guarded daemon cleanup.
-
 use super::DatabaseStore;
 use crate::agent_control::{ControlError, ErrorCode};
 use crate::state::{LayoutCloseIntent, SessionId};
@@ -72,8 +70,6 @@ fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
         |row| row.get(0),
     )?;
     super::layout_closes::create_schema(&tx)?;
-    // The shell can outlive both the layout workspace and its saved host.
-    // The captured route is part of its identity and has no foreign key.
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS pending_daemon_closes (
             route TEXT NOT NULL,
@@ -114,8 +110,6 @@ fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
         |row| row.get::<_, bool>(0),
     )?;
     if !has_replacement {
-        // Earlier tokenless restart records lack a safe identity to use
-        // after a lost Close acknowledgment.
         tx.execute_batch(
             "ALTER TABLE pending_local_terminal_restarts
                 ADD COLUMN replacement_id BLOB
@@ -133,8 +127,6 @@ fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
          ON pending_local_terminal_restarts (replacement_id) WHERE replacement_id IS NOT NULL;",
     )?;
     if !layout_table_exists {
-        // Pre-release rows only knew how to restore terminal pane removal.
-        // Keep that behavior and discard their layout-only daemon sentinels.
         tx.execute_batch(
             "INSERT INTO pending_layout_closes (scope, workspace_id, target_id)
              SELECT DISTINCT 'session', json_extract(route, '$.workspace_id'), session_id
@@ -305,16 +297,11 @@ fn begin_authorized_close<'a>(
         let version: i64 = conn.pragma_query_value(None, "data_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
         checkpoint.check().map_err(TerminalCloseError::Authorization)?;
-        // The primary connection may have a read snapshot it still needs
-        // to promote to a write. Share its mutex for the journal commit.
-        // The journal connection tries the writer with a zero busy timeout.
         match primary.try_lock() {
             Ok(primary) => match Transaction::new_unchecked(conn, TransactionBehavior::Immediate) {
                 Ok(tx) => {
                     let current = tx.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
                         .map_err(|error| error.to_string())?;
-                    // A durable grant may have changed between the checkpoint
-                    // and writer admission. Reauthorize against the newer data.
                     if current == version {
                         return Ok((primary, tx));
                     }
@@ -385,8 +372,6 @@ fn write_layout_close(
     closes.retain(|close| unique.insert(close.clone()));
     insert_pending_closes(&tx, &closes)?;
     if let Some(grant_id) = grant_id {
-        // Expiry does not change the database version. Read the grant on
-        // this transaction using the clock at the durable commit boundary.
         let live = super::mcp_connector::mcp_grant_is_live(&tx, grant_id, crate::mcp_connector::now_ms())
             .map_err(|error| error.to_string())?;
         if !live {
@@ -424,7 +409,6 @@ impl DatabaseStore {
             .map_err(String::from)
     }
 
-    /// A layout removal and all exact shells it owned must survive together.
     pub(crate) fn record_layout_close_with_shell_ownership(
         &self,
         intent: &LayoutCloseIntent,
@@ -477,8 +461,6 @@ impl DatabaseStore {
         tx.commit().map_err(|error| error.to_string())
     }
 
-    /// The caller still owns the live reservation and has proved the other
-    /// UUIDs on this daemon cannot survive. Recover a missed earlier insert.
     pub(crate) fn retain_daemon_shell(&self, shell: &PendingDaemonClose) -> Result<(), String> {
         let route = serde_json::to_string(&shell.route).map_err(|error| error.to_string())?;
         let mut conn = self.conn.lock().unwrap();
@@ -489,8 +471,6 @@ impl DatabaseStore {
             params![route, shell.session_id, shell.shell_id.as_bytes().as_slice()],
         ).map_err(|error| error.to_string())?;
         if shell.route.host_id.is_none() && shell.route.ssh_target.is_none() {
-            // A successful local prepare or attachment identifies the
-            // current shell. Keep a restart still targeting that exact UUID.
             tx.execute(
                 "DELETE FROM pending_local_terminal_restarts
                  WHERE workspace_id = ?1 AND session_id = ?2 AND shell_id IS NOT ?3
@@ -517,8 +497,6 @@ impl DatabaseStore {
         ).map_err(|error| error.to_string())
     }
 
-    /// Persist a pane's local fallback before opening its shell. A known
-    /// daemon owner always takes precedence over fallback proof.
     pub(crate) fn remember_local_terminal_fallback(&self, workspace_id: &str, session_id: &str) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = begin_local_terminal_fallback(&mut conn)?;
@@ -529,7 +507,6 @@ impl DatabaseStore {
         tx.commit().map_err(|error| error.to_string())
     }
 
-    /// Start a durable local restart before sending an effectful daemon close.
     pub(crate) fn begin_local_terminal_restart(
         &self,
         workspace_id: &str,
@@ -582,8 +559,6 @@ impl DatabaseStore {
         read_local_terminal_restart(&self.conn.lock().unwrap(), workspace_id, session_id)
     }
 
-    /// Activate the reserved successor without claiming the old shell was
-    /// retired. Only the new, unused session ID acquires local fallback proof.
     pub(crate) fn activate_tokenless_local_replacement(
         &self,
         workspace_id: &str,
@@ -596,8 +571,6 @@ impl DatabaseStore {
             .ok_or("Terminal has no unacknowledged tokenless restart")?;
         let replacement_id = restart.replacement_id.ok_or("Terminal restart has no reserved replacement")?;
         if restart.replacement_active {
-            // Idempotent replay cannot recreate proof after the successor
-            // has since closed or switched to a daemon.
             return Ok(replacement_id);
         }
         let session_id = replacement_session_id(replacement_id);
@@ -615,8 +588,6 @@ impl DatabaseStore {
         Self::read_terminal_replacements(&self.conn.lock().unwrap())
     }
 
-    /// Order each chain from the oldest binding to the newest. Session UUIDs
-    /// and the composite primary key carry no chronological information.
     pub(super) fn read_terminal_replacements(conn: &Connection) -> Result<Vec<PendingTerminalReplacement>, String> {
         let mut select = conn.prepare(
             "SELECT workspace_id, session_id, replacement_id FROM pending_local_terminal_restarts
@@ -650,7 +621,6 @@ impl DatabaseStore {
         Ok(ordered)
     }
 
-    /// Forget an applied alias only after its replacement is saved in layout.
     pub(crate) fn retire_terminal_replacement(
         &self,
         workspace_id: &str,
@@ -673,8 +643,6 @@ impl DatabaseStore {
         ).map_err(|error| error.to_string())
     }
 
-    /// A missing pane needs no replacement. Retain only exact guarded
-    /// cleanup, since a tokenless restart cannot authorize a daemon close.
     pub(crate) fn journal_orphan_local_terminal_restarts(
         &self,
         live: &HashSet<(String, String)>,
@@ -721,8 +689,6 @@ impl DatabaseStore {
         Ok(closes)
     }
 
-    /// After the observed local daemon has acknowledged retirement, record
-    /// fallback for the same pane. The caller owns its live spawn reservation.
     pub(crate) fn remember_local_terminal_fallback_after_daemon_close(
         &self,
         workspace_id: &str,
@@ -786,9 +752,6 @@ impl DatabaseStore {
         }
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         delete_local_terminal_fallback(&tx, workspace_id, session_id)?;
-        // Listing a live tokenless shell invalidates an earlier retirement
-        // acknowledgment. Keep its reserved successor: the listed shell
-        // can disappear before Attach, including when the old Close lands.
         tx.execute(
             "UPDATE pending_local_terminal_restarts SET acknowledged = 0
              WHERE workspace_id = ?1 AND session_id = ?2 AND shell_id IS NULL
@@ -798,8 +761,6 @@ impl DatabaseStore {
         tx.commit().map_err(|error| error.to_string())
     }
 
-    /// Drop proof for panes that never reached disk before the app exited.
-    /// Run after restoring layout closes and before admitting terminal spawns.
     pub(crate) fn reconcile_local_terminal_fallbacks(
         &self,
         live: &HashSet<(String, String)>,
@@ -921,8 +882,6 @@ mod tests {
             ).unwrap();
             assert_eq!(before, 0);
             release.send(()).unwrap();
-            // The peer holds only a read snapshot. The checked close must
-            // rerun authorization while waiting for the primary connection.
             checks.recv_timeout(Duration::from_secs(5)).unwrap();
             peer.execute(
                 "INSERT INTO pending_layout_closes (scope, workspace_id, target_id)
@@ -1445,7 +1404,6 @@ mod tests {
         entry.workspace_id = "old-workspace".into();
         entry.worktree_path = Some(root.path().display().to_string());
         let cwd = entry.worktree_path.as_deref().unwrap();
-        // An older build already moved a conversation to the replacement.
         for (thread, owner) in [("moved", &replacement), ("unrelated", &replacement), ("still-archived", &entry.workspace_id)] {
             db.upsert_agent_chat_session(thread, owner, Some(cwd), "hermes").unwrap();
         }

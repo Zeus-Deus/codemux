@@ -50,8 +50,6 @@ function renderChart(props: Partial<React.ComponentProps<typeof UsageTrendChart>
 
 describe("busiestIndex", () => {
   it("picks the bucket with the largest total across series", () => {
-    // Per-series peaks are elsewhere (codex peaks at 2), but the stack
-    // peaks at 1: 6 + 2.
     expect(busiestIndex(SERIES, 3)).toBe(1);
   });
 
@@ -90,7 +88,6 @@ describe("UsageTrendChart", () => {
     expect(within(codex).getByText("25%")).toBeInTheDocument();
     expect(within(tooltip).getByText("Total")).toBeInTheDocument();
     expect(within(tooltip).getByText("$8.00")).toBeInTheDocument();
-    // Average of 3, 8, 3 is 4.67; 8 is 71% above it.
     expect(tooltip).toHaveTextContent("vs period average+71%");
     expect(within(tooltip).getByText("Top model Opus")).toBeInTheDocument();
   });
@@ -104,18 +101,14 @@ describe("UsageTrendChart", () => {
     expect(rows).toEqual(["codex", "claude"]);
     const claude = tooltip.querySelector('[data-readout-row="claude"]') as HTMLElement;
     expect(within(claude).getByText("—")).toBeInTheDocument();
-    // Average 4.67 against 3 is 36% below.
     expect(tooltip).toHaveTextContent("−36%");
   });
 
   it("sets the hovered bucket from the pointer and clears it on leave", () => {
     const { chart, onHover } = renderChart();
-    // jsdom has no layout: the chart lays out at the 640px fallback with
-    // its rect at 0, so the last third of the width is the last bucket.
     fireEvent.pointerMove(chart, { clientX: 630 });
     expect(onHover).toHaveBeenLastCalledWith(2);
     fireEvent.pointerLeave(chart);
-    // Hover is controlled and still null here, so leaving is a no-op.
     expect(onHover).toHaveBeenCalledTimes(1);
   });
 
@@ -203,7 +196,6 @@ describe("UsageTrendChart", () => {
     });
     expect(container.querySelectorAll("line")).toHaveLength(5);
     expect(container.querySelectorAll("[data-series]")).toHaveLength(0);
-    // Only the three x tick labels remain.
     expect(container.querySelectorAll("text")).toHaveLength(3);
   });
 });
@@ -227,7 +219,6 @@ describe("UsageSparkline", () => {
 
   it("describes the hovered day only while the pointer is on this sparkline", () => {
     const { strip } = renderStrip(1);
-    // A day hovered elsewhere on the page marks the point but says nothing.
     expect(screen.queryByRole("tooltip")).toBeNull();
     fireEvent.pointerMove(strip, { clientX: 10 });
     expect(screen.getByRole("tooltip")).toHaveTextContent("Oct 14 · $1.00");

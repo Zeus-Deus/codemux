@@ -8,7 +8,6 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import { btnCard, btnEmber, tzBody, tzMeta, tzMetaNum } from "./review-ui";
 
-/** Verdict → label + tone. GitLab never produces CHANGES_REQUESTED. */
 const VERDICT: Record<string, { label: string; className: string; kind?: "done" | "failed" }> = {
   APPROVED: { label: "Approved", className: "text-ok", kind: "done" },
   CHANGES_REQUESTED: { label: "Changes requested", className: "text-bad", kind: "failed" },
@@ -20,8 +19,6 @@ const VERDICT: Record<string, { label: string; className: string; kind?: "done" 
 interface Props {
   pr: PullRequestInfo;
   cwd: string;
-  /** False on hosts with no adapter — the row is then not rendered at
-   *  all rather than drawn as a control that can't work. */
   canRequestReview: boolean;
   onRequested: () => void;
 }
@@ -46,8 +43,6 @@ export function ReviewReviewers({ pr, cwd, canRequestReview, onRequested }: Prop
       onRequested();
       toast.success(`Requested a review from ${name}`);
     } catch (err) {
-      // The name stays in the field — a typo is worth correcting, not
-      // retyping.
       toast.failure(`Couldn't request a review from ${name}`, err);
     } finally {
       setSubmitting(false);
@@ -85,8 +80,6 @@ export function ReviewReviewers({ pr, cwd, canRequestReview, onRequested }: Prop
     );
   }
 
-  // Absence is the action: an unreviewed PR's reviewers line is the one
-  // place a Request review button belongs.
   return (
     <div
       className="flex flex-col gap-2"

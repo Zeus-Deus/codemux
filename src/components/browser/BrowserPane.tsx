@@ -47,21 +47,8 @@ interface Props {
   browserId: string;
   focused: boolean;
   visible: boolean;
-  /** When set, resolves the agent browser session by workspace instead of
-   *  strictly by `browser_id`. A detached/background agent session has no
-   *  `browser_id` until it's promoted to a pane, so the peek overlay
-   *  passes the session's own `cli_session_name` as `browserId` (so the
-   *  stream daemon starts against the right session) plus `workspaceId`
-   *  so the `agent_browser_sessions` lookup still finds it. No-op for the
-   *  normal pane-attached case, where `browser_id` alone always resolves. */
   workspaceId?: string;
-  /** Owning workspace used only for performance-trace attribution. Unlike
-   *  `workspaceId`, this never changes browser-session resolution. */
   traceWorkspaceId?: string;
-  /** Suppresses the embedded address-bar toolbar. Used by the peek
-   *  overlay, which renders its own compact header with a URL readout and
-   *  promote/close actions instead. Defaults to showing the toolbar
-   *  (today's pane behavior, unchanged). */
   hideToolbar?: boolean;
   /** Pins the browser's CDP viewport to a fixed size instead of syncing
    *  it to the container. The canvas element still tracks the container's
@@ -72,8 +59,6 @@ interface Props {
    *  doesn't force the agent's page to reflow at popover dimensions.
    *  Absent = today's container-sync behavior, unchanged. */
   fixedViewport?: { width: number; height: number };
-  /** Reports the stream status so a host without the full-pane status
-   *  states (the peek overlay's header dot) can reflect it. */
   onStatusChange?: (status: BrowserStreamStatus) => void;
 }
 
@@ -81,7 +66,6 @@ export type BrowserStreamStatus = "starting" | "connecting" | "waiting" | "live"
 
 type AppStoreState = ReturnType<typeof useAppStore.getState>;
 
-/** The active workspace's agent pane, which "Send to agent" writes to. */
 function resolveAgentTarget(s: AppStoreState): AgentTarget | null {
   const workspaceId = selectActiveWorkspaceId(s);
   const ws = s.appState?.workspaces.find((w) => w.workspace_id === workspaceId);
@@ -89,7 +73,6 @@ function resolveAgentTarget(s: AppStoreState): AgentTarget | null {
   return surface ? findAgentTarget(surface) : null;
 }
 
-/** "Retrying in Ns" for the slow reconnect loop, ticking once a second. */
 function RetryCountdown({ at }: { at: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -164,15 +147,10 @@ function drawFrame(canvas: HTMLCanvasElement, image: HTMLImageElement) {
   return { x, y, w, h };
 }
 
-// Move-forwarding cadence (ms). Drags run tight for smooth text
-// selection; hover is calmer; inspector mode stays at the old 10/s to
-// avoid frame starvation from its in-page highlight handler.
 const MOVE_INTERVAL_DRAG_MS = 16;
 const MOVE_INTERVAL_HOVER_MS = 33;
 const MOVE_INTERVAL_INSPECTOR_MS = 100;
 
-// Cursor probes are an eval round-trip to the daemon — keep them well
-// below the hover-move cadence.
 const CURSOR_PROBE_INTERVAL_MS = 120;
 
 // How long the screencast may stay quiet before we ask the daemon's
@@ -180,7 +158,6 @@ const CURSOR_PROBE_INTERVAL_MS = 120;
 // legitimately produce no frames, so quiet alone never reconnects.
 const QUIET_BEFORE_PROBE_MS = 15000;
 
-// Slow cadence for retrying a dead stream or a failed daemon start.
 const SLOW_RETRY_MS = 10000;
 
 // A failed `startBrowserStream` may spawn a daemon each time, unlike a
@@ -196,18 +173,12 @@ interface PendingMove {
   modifiers: number;
 }
 
-// #127: memo is effective because setAppState performs structural sharing —
-// PaneNode drives this with primitive props (browserId/focused/visible), so the
-// pane skips re-render on backend ticks that don't touch them. Export-only
-// wrapper: the component body below is unchanged.
 export const BrowserPane = memo(function BrowserPane({ browserId, focused, visible, workspaceId, traceWorkspaceId, hideToolbar, fixedViewport, onStatusChange }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const viewportRef = useRef<ViewportInfo>({ width: 1280, height: 720 });
-  // A toolbar viewport preset pins the viewport the same way the
-  // `fixedViewport` prop does; the prop (peek overlay) always wins.
   const [viewportPreset, setViewportPreset] = useState<BrowserViewportPresetId>("fit");
   // Ref-mirror of the effective pinned viewport so the WebSocket and
   // ResizeObserver effects can read it without listing it in their
@@ -227,12 +198,8 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   const [confirmationBusy, setConfirmationBusy] = useState(false);
   const confirmationBusyRef = useRef(false);
   const [confirmationError, setConfirmationError] = useState<string | null>(null);
-  // Bumping this re-runs the stream effect from the top: "Retry now".
   const [retryNonce, setRetryNonce] = useState(0);
-  // When the slow reconnect loop will try next; null while not waiting.
   const [retryAt, setRetryAt] = useState<number | null>(null);
-  // Consecutive failed daemon starts; reset by a successful start or by
-  // "Retry now".
   const startFailuresRef = useRef(0);
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
@@ -244,7 +211,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   const frameCountRef = useRef(0);
   const lastFrameTimeRef = useRef(0);
 
-  // Input forwarding state
   const pendingMoveRef = useRef<PendingMove | null>(null);
   const moveTimerRef = useRef<number | null>(null);
   const lastMoveSentRef = useRef(0);
@@ -261,20 +227,13 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   } | null>(null);
   const appShortcutKeysRef = useRef(new Set<string>());
 
-  // Cursor probe state
   const httpBaseRef = useRef<string | null>(null);
   const cursorBusyRef = useRef(false);
   const lastCursorAtRef = useRef(0);
 
-  // Read initial URL from browser session state (set by ports section or other callers)
   const browserSession = useAppStore(
     (s) => s.appState?.browser_sessions.find((b) => b.browser_id === browserId),
   );
-  // Check if this browser pane is backed by an agent browser session (for
-  // reconnection). Pane-attached sessions resolve by `browser_id`; a
-  // detached/background session (GUI-mode background browsing) has no
-  // `browser_id`, so when the caller passes `workspaceId` (the peek
-  // overlay), fall back to matching on that instead.
   const agentSession = useAppStore((s) => {
     const sessions = s.appState?.agent_browser_sessions;
     if (!sessions) return undefined;
@@ -331,9 +290,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     setCurrentUrl(agentSession?.current_url ?? browserSession?.current_url ?? "about:blank");
   }, [paneEpoch]);
 
-  // Sync URL display from state changes (agent or CLI navigation).
-  // Does NOT re-navigate — the agent or CLI already performed the navigation.
-  // Only updates the URL bar display.
   useEffect(() => {
     const stateUrl = agentSession?.current_url ?? browserSession?.current_url;
     if (stateUrl && stateUrl !== currentUrl) {
@@ -342,12 +298,11 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentSession?.current_url, browserSession?.current_url]);
 
-  // Inspector state
   const [inspectorActive, setInspectorActive] = useState(false);
   const [selectedElement, setSelectedElement] = useState<ElementInfo | null>(null);
   const inspectorActiveRef = useRef(false);
   const injectedRef = useRef(false);
-  const inspectorClickRef = useRef(false); // suppress pointerUp after inspector click
+  const inspectorClickRef = useRef(false);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const drawInfoRef = useRef({ x: 0, y: 0, w: 1280, h: 720 });
@@ -361,7 +316,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     }
   }, []);
 
-  // Inspector toggle
   const toggleInspector = useCallback(async () => {
     const next = !inspectorActiveRef.current;
     inspectorActiveRef.current = next;
@@ -383,19 +337,13 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     }
   }, [effectiveSessionId]);
 
-  // The inspector owns the cursor while active; otherwise the cursor
-  // probe drives it from the remote page's computed style.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (canvas) canvas.style.cursor = inspectorActive ? "crosshair" : "default";
   }, [inspectorActive]);
 
-  // Only the title is subscribed: a string keeps the selector stable
-  // across unrelated store ticks. The full target is re-resolved on click.
   const agentTargetTitle = useAppStore((s) => resolveAgentTarget(s)?.title ?? null);
 
-  // Send to agent: a chat composer gets the reference appended to its
-  // draft; a terminal gets it typed at the prompt (never submitted).
   const handleTellAgent = useCallback(async (element: ElementInfo) => {
     const target = resolveAgentTarget(useAppStore.getState());
     if (!target) return;
@@ -417,12 +365,8 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     }
   }, []);
 
-  // A state update can trigger a reconnect, but the state URL may still be
-  // stale while startBrowserStream reallocates a port. Its return value is
-  // the verified listener for this attempt.
   const reactiveStreamUrl = agentSession?.stream_url;
 
-  // Start stream and connect WebSocket
   useEffect(() => {
     if (!visible) return;
 
@@ -462,8 +406,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           const presetState = await browserPresetNavigationStatus(streamSessionId).catch(() => undefined);
           if (!active || !paneIsCurrent() || confirmationBusyRef.current || revision !== confirmationRevisionRef.current) return;
           if (presetState === "completed" || presetState === "failed" || presetState === null) {
-            // The approval settled while we read its status. A cached preset
-            // result may belong to an earlier action; reconnect first.
             pendingConfirmationRef.current = false;
             setPendingPreset(null);
             setStatus("connecting");
@@ -486,8 +428,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
         }
         setStatus("error");
         setErrorMsg(`Failed to start browser: ${err}`);
-        // Same slow cadence as the reconnect loop: the daemon may come
-        // back on its own, and the user can always retry sooner.
         startFailuresRef.current++;
         if (startFailuresRef.current <= MAX_AUTO_START_RETRIES) {
           setRetryAt(Date.now() + SLOW_RETRY_MS);
@@ -499,11 +439,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       startFailuresRef.current = 0;
       if (!active || !paneIsCurrent()) return;
 
-      // The daemon serves HTTP on the same port as the stream WS —
-      // used for the liveness probe, cursor probe, and clipboard bridge.
-      //
-      // Desktop uses an authenticated local bridge. Remote viewers use the
-      // paired web-remote origin's authenticated `/proxy/browser/<port>` routes.
       let connectUrl = streamUrl;
       if (remoteClient) {
         const endpoints = remoteBrowserEndpoints(streamUrl, window.location.origin);
@@ -554,13 +489,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
         setRetryAt(null);
         if (retries === 0) setStatus("connecting");
         else if (retries < maxRetries) setStatus("waiting");
-        // Past the fast budget: stay in "error" while slow-retrying so
-        // the pill/overlay keeps showing the disconnect honestly.
 
-        // A restarted daemon can reuse its old port while the bridge rotates
-        // its capability. Refresh on each scheduled reconnect so the pane
-        // cannot retry a revoked URL forever. The existing retry cadence
-        // bounds these IPC calls to 1.5s, then 10s.
         if (!remoteClient && retries > 0) {
           try {
             const endpoints = await browserStreamBridgeEndpoints(streamSessionId);
@@ -583,10 +512,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           presetCheckScheduled = false;
           setStatus("waiting");
 
-          // Pinned viewport: ignore container dimensions entirely — the
-          // popover canvas letterboxes the larger frame down to fit.
-          // Remote viewers follow the existing desktop viewport. A phone must
-          // never reflow the agent’s browser when its keyboard opens.
           if (isRemoteClient()) return;
           const fixed = fixedViewportRef.current;
           if (fixed && fixed.width > 10 && fixed.height > 10) {
@@ -596,7 +521,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
             return;
           }
 
-          // Set initial viewport to match container dimensions
           const container = containerRef.current;
           if (container) {
             const rect = container.getBoundingClientRect();
@@ -630,11 +554,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
                 });
               }
               if (statusRef.current !== "live" && !presetErrorRef.current) setStatus("live");
-              // The backend shares one preset result across pane remounts
-              // and serializes it with approval and daemon replacement.
               if (!agentSessionRef.current && !presetCheckScheduled) {
-                // Navigate to pre-set URL when browser first goes live.
-                // Delay 300ms to let browser process fully initialize for CDP commands.
                 const targetUrl = presetTargetUrl();
                 if (targetUrl && targetUrl !== "about:blank") {
                   presetCheckScheduled = true;
@@ -693,7 +613,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
               retries = 0;
               const canvas = canvasRef.current;
               if (!canvas) return;
-              // Update viewport info from frame metadata
               if (msg.metadata) {
                 viewportRef.current = {
                   width: msg.metadata.deviceWidth || viewportRef.current.width,
@@ -719,8 +638,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
               }
             } else if (msg.type === "error") {
               const errText = msg.message || msg.error || "";
-              // "Browser not launched" = daemon still starting, close to trigger retry.
-              // Other errors (e.g. "Screencast already active") are benign — stay connected.
               if (errText.includes("not launched") && statusRef.current !== "live") {
                 socket.close();
               }
@@ -736,8 +653,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
 
         socket.onclose = () => {
           if (!active || !paneIsCurrent() || wsRef.current !== socket) return;
-          // Auto-reconnect regardless of current status — handles both
-          // initial connection failures and mid-stream disconnects.
           scheduleReconnect();
         };
       }
@@ -784,9 +699,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
         if (wsRef.current === ws) wsRef.current = null;
       }
     };
-    // `reactiveStreamUrl` is included so a port re-allocation in the
-    // backend (after a teardown/respawn cycle) tears down this WS and
-    // reconnects against the fresh URL — the bug the old deps array missed.
   }, [paneEpoch, visible, reactiveStreamUrl, retryNonce]);
 
   const retryNow = (retryPreset = false) => {
@@ -833,9 +745,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
             showPendingConfirmation(effectiveSessionId, pending);
           }
         } else if (shown?.sessionId === effectiveSessionId && !confirmationBusyRef.current) {
-          // Another host pane may have approved this preset. Let the preset
-          // status poll settle its result instead of treating the missing
-          // prompt as an expired action.
           const presetState = await browserPresetNavigationStatus(effectiveSessionId).catch(() => undefined);
           if (!active || !paneIsCurrent() || confirmationBusyRef.current || revision !== confirmationRevisionRef.current
               || presetState === undefined) return;
@@ -958,8 +867,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
         "Browser confirmation ID no longer matches this session",
       ].includes(reason);
       if (replayFailed) {
-        // The backend consumed this prompt before reporting the action error.
-        // A second status read may fail, but must not revive its decision UI.
         confirmationRevisionRef.current++;
         pendingConfirmationRef.current = false;
         visibleConfirmationRef.current = null;
@@ -1045,8 +952,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     else toast.error(COPY_FAILED_MESSAGE);
   };
 
-  // Toolbar viewport presets. A preset pins the viewport (the frame is
-  // letterboxed into the pane); "Fit pane" hands it back to the container.
   const applyViewportPreset = (preset: BrowserViewportPresetId) => {
     setViewportPreset(preset);
     const size = browserViewportPresetSize(preset);
@@ -1059,12 +964,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     agentBrowserRun(effectiveSessionId, "viewport", target).catch(() => {});
     sendInput({ type: "resize", ...target });
   };
-
-  // ── Pointer input ──────────────────────────────────────────────────
-  //
-  // Pointer events (not mouse events) so the canvas can capture the
-  // pointer during drags — releases outside the pane still produce a
-  // `mouseReleased`, and selection drags keep tracking past the edge.
 
   const toViewport = (e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current!;
@@ -1123,9 +1022,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
 
   useEffect(() => () => cancelPendingMove(), []);
 
-  // Reflect the remote page's cursor on the canvas (pointer over links,
-  // I-beam over text, resize handles, …). Throttled eval round-trip via
-  // the daemon's HTTP command relay — hover-only, never during drags.
   const maybeProbeCursor = (x: number, y: number) => {
     const base = httpBaseRef.current;
     if (!base || statusRef.current !== "live") return;
@@ -1154,7 +1050,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       e.preventDefault();
       e.stopPropagation();
       inspectorClickRef.current = true;
-      // Query element at click coordinates
       agentBrowserRun(effectiveSessionId, "eval", { script: buildElementQueryScript(x, y) })
         .then((result) => {
           const info = parseEvalResult(result);
@@ -1162,7 +1057,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
         })
         .catch((err) => console.error("[Inspector] Element query failed:", err))
         .finally(() => {
-          // Auto-disable inspector
           inspectorActiveRef.current = false;
           setInspectorActive(false);
           if (injectedRef.current) {
@@ -1184,8 +1078,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       }
     }
 
-    // Land any queued hover move first so the press arrives at the
-    // position the page last saw.
     flushMove();
 
     clickStateRef.current = nextClickState(clickStateRef.current, x, y, button, Date.now());
@@ -1244,8 +1136,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     const button = cdpButtonFromEvent(e.button);
     if (button === "none") return;
 
-    // Land the final drag position before releasing so selections end
-    // exactly where the pointer stopped.
     flushMove();
 
     downButtonsRef.current.delete(button);
@@ -1271,8 +1161,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
 
   const handlePointerCancel = () => {
     touchRef.current = null;
-    // Capture lost mid-drag (window switch, system gesture) — release
-    // any held buttons remotely so the page isn't stuck dragging.
     cancelPendingMove();
     const { x, y } = lastPointRef.current;
     for (const button of downButtonsRef.current) {
@@ -1312,9 +1200,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   };
 
   const handlePointerLeave = (e: React.PointerEvent) => {
-    // During a captured drag, leave doesn't fire until release; this is
-    // the hover-exit path. Drop any queued move and return the cursor
-    // to the host default.
     if (e.buttons !== 0) return;
     cancelPendingMove();
     const canvas = canvasRef.current;
@@ -1335,16 +1220,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       modifiers: getModifiers(e),
     });
   };
-
-  // ── Keyboard + clipboard bridge ────────────────────────────────────
-  //
-  // CDP "keyDown" with text inserts the character; "rawKeyDown" for
-  // non-printable keys. Do NOT send a separate "char" event — CDP
-  // handles text insertion from "keyDown".
-  //
-  // The headless browser has its own clipboard, invisible to the host.
-  // Copy/cut mirror the page selection into the host clipboard; paste
-  // inserts host-clipboard text into the page's focused editable.
 
   const keyDownMessage = (e: React.KeyboardEvent) => {
     const isPrintable = e.key.length === 1 && !e.ctrlKey && !e.metaKey;
@@ -1386,21 +1261,16 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       sendInput(fallbackMsg);
       return;
     }
-    // Each chunk is a daemon round-trip — bound pathological pastes.
     const MAX_PASTE_CHARS = 100_000;
     if (text.length > MAX_PASTE_CHARS) {
       console.warn(`[browser] paste truncated to ${MAX_PASTE_CHARS} characters`);
       text = text.slice(0, MAX_PASTE_CHARS);
     }
-    // Chunked so each eval request fits the daemon's single-segment
-    // HTTP read (see the page-scripts note in stream-protocol.ts).
     const chunks = chunkPasteText(text);
     for (let i = 0; i < chunks.length; i++) {
       const result = await runPaneCommand(base, { operation: "insert_text", text: chunks[i] }, 3000);
       const inserted = result === true || result === "true";
       if (!inserted) {
-        // Focus isn't an editable element (or the daemon hiccuped) —
-        // forward the raw keystroke so in-page paste handlers still run.
         if (i === 0) sendInput(fallbackMsg);
         return;
       }
@@ -1410,7 +1280,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   const handleKeyDown = (e: React.KeyboardEvent) => {
     const keyId = e.code || e.key.toLowerCase();
     appShortcutKeysRef.current.delete(keyId);
-    // Ctrl+Shift+I toggles element inspector
     if (e.ctrlKey && e.shiftKey && e.key === "I") {
       e.preventDefault();
       e.stopPropagation();
@@ -1439,8 +1308,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       return;
     }
 
-    // Browser chrome keeps its own controls, including page reload, ahead
-    // of app bindings such as the guard against reloading the interface.
     if (isAppShortcut(e.nativeEvent)) {
       appShortcutKeysRef.current.add(keyId);
       return;
@@ -1449,9 +1316,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     if (combo && (key === "c" || key === "x")) {
       e.preventDefault();
       e.stopPropagation();
-      // Forwarding still performs the in-page copy/cut; the mirror puts
-      // the same text on the host clipboard. For cut, the selection is
-      // read before the keystroke lands.
       void mirrorSelectionThenForward(keyDownMessage(e));
       return;
     }
@@ -1468,18 +1332,11 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   };
 
   const handleKeyUp = (e: React.KeyboardEvent) => {
-    // The action may change focus/state and modifiers may be released first.
-    // Match the keydown we yielded rather than rechecking applicability.
     if (appShortcutKeysRef.current.delete(e.code || e.key.toLowerCase())) return;
     e.preventDefault();
-    // handleKeyDown kept these from the page, so the page must not see a
-    // release it never got a press for. Ctrl+L without a toolbar (the
-    // peek) was forwarded, so its release is too.
     const shortcut = browserChromeShortcut(e);
     if (shortcut && (shortcut !== "address" || urlInputRef.current)) return;
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "v") {
-      // Paste is handled via the clipboard bridge — swallow the keyUp
-      // so the page doesn't see an unmatched Ctrl+V release.
       return;
     }
     sendInput({
@@ -1492,7 +1349,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     });
   };
 
-  // ResizeObserver: sync canvas + viewport to container dimensions
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -1502,7 +1358,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       const cw = container.clientWidth;
       const ch = container.clientHeight;
       if (cw < 10 || ch < 10) return;
-      // Immediately sync canvas resolution to container
       if (canvas.width !== cw || canvas.height !== ch) {
         touchRef.current = null;
         canvas.width = cw;
@@ -1514,11 +1369,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           drawInfoRef.current = drawFrame(canvas, image);
         }
       }
-      // Pinned viewport: the canvas tracks the container (above) but the
-      // browser's viewport stays fixed — never re-send it or overwrite
-      // viewportRef with container dims.
       if (isRemoteClient() || fixedViewportRef.current) return;
-      // Debounced: tell browser to resize viewport to match
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         viewportRef.current = { width: cw, height: ch };
@@ -1561,7 +1412,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           } : undefined}
           urlInputRef={urlInputRef}
           viewportPreset={viewportPreset}
-          // A remote viewer follows the desktop's viewport; it never sets it.
           onViewportPresetChange={fixedViewport || isRemoteClient() ? undefined : applyViewportPreset}
         />
       )}
@@ -1574,9 +1424,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
         />
       )}
       <div ref={containerRef} data-browser-stream className="relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-lg bg-popover">
-        {/* Full-screen states only before the first frame ever arrives.
-            Once content exists, reconnects keep the last frame visible
-            and surface a corner pill instead of blanking the pane. */}
         {status !== "live" && !hasFrame && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-popover px-4 text-center">
             {currentPendingConfirmation ? (
@@ -1663,7 +1510,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           ref={canvasRef}
           tabIndex={0}
           aria-label="Browser page"
-          // The canvas takes every key, so focus has to show on it.
           className="absolute inset-0 w-full h-full touch-pinch-zoom outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}

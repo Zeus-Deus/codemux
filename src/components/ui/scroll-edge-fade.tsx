@@ -2,10 +2,6 @@ import { useLayoutEffect, useState, type ComponentProps, type RefObject } from "
 
 import { cn } from "@/lib/utils";
 
-/** Which edges of a scroller have more content past them. Pass a ref whose
- *  element mounts with the caller, or the element itself (kept in state via
- *  a callback ref) when it can mount, unmount or be replaced later, e.g.
- *  inside a popover that renders its content a commit after opening. */
 export function useScrollEdges(target: RefObject<HTMLElement | null> | HTMLElement | null, enabled = true) {
   const [edges, setEdges] = useState({ top: false, bottom: false });
 
@@ -29,7 +25,6 @@ export function useScrollEdges(target: RefObject<HTMLElement | null> | HTMLEleme
     };
     observeContent();
 
-    // Filtering can change scrollHeight without resizing the viewport itself.
     const mutationObserver = new MutationObserver(observeContent);
     mutationObserver.observe(node, {
       attributes: true,
@@ -51,8 +46,6 @@ export function useScrollEdges(target: RefObject<HTMLElement | null> | HTMLEleme
   return edges;
 }
 
-/** Place at an edge of a positioned scroll shell; keep scroll-padding at least
- *  as tall as the overlay so keyboard selection stays clear of it. */
 export function ScrollEdgeFade({
   edge,
   visible,
@@ -77,7 +70,6 @@ export function ScrollEdgeFade({
         visible ? "opacity-100" : "opacity-0",
         className,
       )}
-      // Small gradient overlays avoid the CPU renderer's scroll-mask cost.
       style={{
         backgroundImage: `linear-gradient(to ${edge === "top" ? "bottom" : "top"}, ${surface}, transparent)`,
         ...style,

@@ -52,7 +52,6 @@ function statusText(record: PluginRecord): string | null {
   return null;
 }
 
-/** Settings pages a plugin registered, keyed by plugin id. */
 export function usePluginSettingsPages() {
   const pages = useContributions(SETTINGS_PAGES_AREA);
   return useMemo(() => {
@@ -68,8 +67,6 @@ export function usePluginSettingsPages() {
 
 type SetupSource = NonNullable<PluginSettingsPage["status"]>;
 
-/** The first setup status any of the plugin's settings pages reports, with
- *  the page that reports it so a failure is attributed to that plugin. */
 function setupSourceOf(pages: readonly { id: string; data?: unknown }[]): { id: string; source: SetupSource } | null {
   for (const page of pages) {
     const status = (page.data as { status?: SetupSource } | undefined)?.status;
@@ -93,7 +90,6 @@ function SetupStatus({ source }: { source: SetupSource }) {
   );
 }
 
-/** Settings → <plugin>: every settings page the plugin registered. */
 export function PluginSettingsPageView({ pluginId }: { pluginId: string }) {
   const record = usePluginsStore((s) => s.records[pluginId]);
   const pages = usePluginSettingsPages().get(pluginId) ?? [];
@@ -116,8 +112,6 @@ export function PluginSettingsPageView({ pluginId }: { pluginId: string }) {
   );
 }
 
-/** The plugins-folder name behind a row. A shadowed disk copy's row id
- *  carries a suffix; error rows (blocked, bad name) keep the folder name. */
 function folderIdOf(record: PluginRecord): string {
   return record.id.replace(/:disk-shadowed$/, "");
 }
@@ -158,8 +152,6 @@ function PluginRow({ record, actions }: { record: PluginRecord; actions: RowActi
           <p className="mt-0.5 max-w-lg text-label leading-relaxed text-subtle-foreground">{record.description}</p>
         )}
         {status && <p className="mt-0.5 text-label text-subtle-foreground">{status}</p>}
-        {/* Plugin code runs in get/subscribe: a throw stays in this slot, so
-            the row, its switch and every other row keep working. */}
         {actions.setup && on && !paused && !record.inert && record.status !== "error" && (
           <ContribBoundary id={actions.setup.id} variant="chip">
             <SetupStatus source={actions.setup.source} />
@@ -269,7 +261,6 @@ function DesktopPluginsSettings({ onOpenSettings }: { onOpenSettings?: (pluginId
         await pluginsRemove(folderIdOf(record));
       } catch (error) {
         change.rollback();
-        // The folder stays: bring the live state back in line with its switch.
         const { reloadPlugins } = await import("@/contrib/boot");
         void reloadPlugins();
         throw error;

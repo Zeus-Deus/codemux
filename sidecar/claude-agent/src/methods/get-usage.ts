@@ -23,7 +23,6 @@ export class CliUnsupportedError extends Error {
   override readonly name = "CliUnsupportedError";
 }
 
-/** The CLI's own rejection of a control request it does not implement. */
 export function isUnsupportedSubtypeRejection(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return (
@@ -32,7 +31,6 @@ export function isUnsupportedSubtypeRejection(err: unknown): boolean {
   );
 }
 
-/** Yields nothing until aborted, so the CLI initializes but never runs a turn. */
 function emptyPromptStream(
   signal: AbortSignal,
 ): AsyncIterable<SDKUserMessage> {
@@ -57,8 +55,6 @@ export async function getUsage(input: GetUsageInput): Promise<unknown> {
     options: {
       cwd: input.cwd,
       pathToClaudeCodeExecutable: input.pathToClaudeCodeExecutable,
-      // Ask the account the user's chats use, including one reached
-      // through settings.json routing.
       ...routedOptions(claudeProcessEnv({ cwd: input.cwd })),
       includePartialMessages: false,
     },
@@ -79,8 +75,6 @@ export async function getUsage(input: GetUsageInput): Promise<unknown> {
     controller.abort();
     try {
       handle.close();
-    } catch (_err) {
-      // Already closed or in shutdown — ignore.
-    }
+    } catch (_err) {}
   }
 }

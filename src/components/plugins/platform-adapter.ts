@@ -1,11 +1,3 @@
-/**
- * The UI's one seam to isolated platform plugins. Every native call goes
- * through `plugins_platform_request({ method, params })`, which the desktop
- * serves directly and the web-remote shim forwards; components never invoke
- * the backend themselves. The catalogue is read lazily on first use, so an
- * app without the platform (or one whose plugin store fails) only loses
- * plugin UI, never startup or core work.
- */
 import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -33,7 +25,6 @@ export const PLATFORM_REQUEST_COMMAND = "plugins_platform_request";
 export const PLATFORM_CHANGED_EVENT = "plugins_platform_changed";
 export const PLATFORM_CATALOGUE_CHANGED_EVENT = "plugins_platform_catalogue_changed";
 
-/** Rejects with a `PluginFailure` ({ reason, message }), whatever the transport threw. */
 export async function platformRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   try {
     return await invoke<T>(PLATFORM_REQUEST_COMMAND, { method, params });
@@ -42,15 +33,10 @@ export async function platformRequest<T>(method: string, params: Record<string, 
   }
 }
 
-// ── catalogue store ───────────────────────────────────────────────────
-
 interface PlatformPluginsState {
   catalogue: PluginCatalogue | null;
-  /** The first read finished, successfully or not. */
   loaded: boolean;
-  /** The last read failed; the previous catalogue (if any) is kept. */
   error: string | null;
-  /** How many times each `installation\0generation\0topic` changed since this client subscribed. */
   revisions: ReadonlyMap<string, number>;
 }
 
@@ -64,10 +50,8 @@ export const usePlatformPluginsStore = create<PlatformPluginsState>()(() => ({
 let started = false;
 let reading: Promise<void> | null = null;
 let again = false;
-/** The last catalogue as received, so an identical re-read keeps every consumer's references. */
 let lastCatalogueJson: string | null = null;
 
-/** Generation is part of the key: a refreshed installation's signals never reach old consumers. */
 export const pluginChangeKey = (change: Pick<PluginChanged, "installationId" | "generation" | "topic">) =>
   `${change.installationId}\0${change.generation}\0${change.topic}`;
 
@@ -75,7 +59,6 @@ export const pluginTreeTopic = (treeId: string) => `tree:${treeId}`;
 export const pluginViewTopic = (viewId: string) => `view:${viewId}`;
 export const pluginStatusTopic = (statusId: string) => `status:${statusId}`;
 
-/** Reads the catalogue again; concurrent asks collapse into one more read. */
 export function refreshPlatformCatalogue(): Promise<void> {
   if (reading) {
     again = true;
@@ -90,7 +73,6 @@ export function refreshPlatformCatalogue(): Promise<void> {
         if (catalogue === null) {
           throw { reason: "invalid_result", message: "Plugins are unavailable in this version of Codemux." };
         }
-        // A focus or signal that changed nothing must not re-render every plugin surface.
         const json = JSON.stringify(catalogue);
         const state = usePlatformPluginsStore.getState();
         if (json === lastCatalogueJson && state.catalogue !== null && state.loaded && state.error === null) continue;
@@ -110,7 +92,6 @@ export function refreshPlatformCatalogue(): Promise<void> {
   return reading;
 }
 
-/** Starts the catalogue read and change subscriptions once per app. Safe to call anywhere. */
 export function ensurePlatformPlugins(): void {
   if (started) return;
   started = true;
@@ -126,7 +107,6 @@ export function ensurePlatformPlugins(): void {
   }).catch(() => {});
 }
 
-/** Puts a record the host just returned into the catalogue before the next read. */
 function upsert(raw: unknown): PluginInstallation {
   const installation = readPluginInstallation(raw);
   if (installation === null) {
@@ -147,11 +127,6 @@ function upsert(raw: unknown): PluginInstallation {
   return installation;
 }
 
-/**
- * The catalogue and its load state. Change signals (`revisions`) are left
- * out, so a plugin's frequent signals re-render only the surface that
- * listens for that topic.
- */
 export function usePlatformCatalogue(): Pick<PlatformPluginsState, "catalogue" | "loaded" | "error"> {
   useEffect(ensurePlatformPlugins, []);
   return usePlatformPluginsStore(
@@ -159,7 +134,6 @@ export function usePlatformCatalogue(): Pick<PlatformPluginsState, "catalogue" |
   );
 }
 
-/** The current change count for one topic of one generation, or undefined before any signal. */
 export function usePlatformChangeRevision(
   change: Pick<PluginChanged, "installationId" | "generation" | "topic"> | null,
 ): number | undefined {
@@ -167,14 +141,8 @@ export function usePlatformChangeRevision(
   return usePlatformPluginsStore((state) => (key === null ? undefined : state.revisions.get(key)));
 }
 
-/** `source` of every contribution registered for an isolated platform plugin. */
 export const PLATFORM_CONTRIBUTION_SOURCE = "platform";
 
-/**
- * A platform plugin's display name for host chrome that labels contributions,
- * whose ids start with @ followed by the installation id (two installations may share a
- * manifest id when they come from different sources).
- */
 export function platformPluginLabel(contributionOwner: string): string {
   const installationId = contributionOwner.startsWith("@") ? contributionOwner.slice(1) : contributionOwner;
   const installation = usePlatformPluginsStore
@@ -183,10 +151,7 @@ export function platformPluginLabel(contributionOwner: string): string {
   return installation?.manifest.name ?? "Plugin";
 }
 
-/** Imperative read for menus that capture their entries when they open. */
 export const readPlatformCatalogue = () => usePlatformPluginsStore.getState().catalogue;
-
-// ── requests ──────────────────────────────────────────────────────────
 
 export const platformInvoke = async (input: PluginInvokeInput): Promise<PluginInvokeResult> =>
   readPluginInvokeResult(await platformRequest<unknown>("invoke", { ...input }));
@@ -250,7 +215,6 @@ export async function platformRemove(installationId: string, deleteData: boolean
   void refreshPlatformCatalogue();
 }
 
-/** Missed runs; an unreadable answer is an error, never "nothing missed". */
 export async function platformBacklog(installationId: string): Promise<PluginEventBacklog> {
   const raw = await platformRequest<unknown>("backlog", { installationId });
   const value = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
@@ -284,18 +248,14 @@ export const platformStagePrevious = async (input: { installationId: string; exp
     await platformRequest<unknown>("stagePrevious", { ...input, acknowledgeCurrentData: true }),
   );
 
-// ── visibility ────────────────────────────────────────────────────────
-
 const subscribeVisibility = (listener: () => void) => {
   document.addEventListener("visibilitychange", listener);
   return () => document.removeEventListener("visibilitychange", listener);
 };
 const documentVisible = () => document.visibilityState !== "hidden";
 
-/** Whether this window is in front; status polling stops behind it. */
 export const useDocumentVisible = () => useSyncExternalStore(subscribeVisibility, documentVisible, () => true);
 
-/** Test-only reset. */
 export function resetPlatformPluginsForTests(state: Partial<PlatformPluginsState> = {}): void {
   started = true;
   reading = null;

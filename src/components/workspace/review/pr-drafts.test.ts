@@ -32,8 +32,6 @@ const BEFORE = [
   " const d = 5;",
 ].join("\n");
 
-/** The same file with two lines inserted above the hunk's changes and
- *  `const c` rewritten: one note must move, one must be lost. */
 const AFTER = [
   "diff --git a/src/a.ts b/src/a.ts",
   "--- a/src/a.ts",
@@ -75,7 +73,6 @@ describe("the pending review survives everything but a quit", () => {
     addLineDraft(KEY_A, note({ line: 12, lineText: "const c = 4;", body: "And this." }));
     addLineDraft(KEY_B, note({ body: "A note on another pull request." }));
 
-    // Reading a different PR — and coming back — leaves both alone.
     expect(getLineDrafts(KEY_B)).toHaveLength(1);
     expect(getLineDrafts(KEY_A)).toHaveLength(2);
     expect(getLineDrafts(KEY_A).map((d) => d.body)).toEqual([
@@ -143,7 +140,6 @@ describe("re-anchoring after a force-push", () => {
     expect(a.id).toBe(moving.id);
     expect(a).toMatchObject({ status: "moved", line: 13, movedFrom: 11, headOidAtDraft: NEW_OID });
     expect(b.id).toBe(doomed.id);
-    // Kept, with its words and its old anchor — nothing is deleted here.
     expect(b).toMatchObject({ status: "unanchored", line: 12, headOidAtDraft: OID });
     expect(b.body).toBe("This line is about to be rewritten.");
   });
@@ -170,8 +166,6 @@ describe("re-anchoring after a force-push", () => {
       }),
     );
     reanchorLineDrafts(KEY_A, AFTER, NEW_OID);
-    // The end of the range was rewritten, so the range is gone even
-    // though its first line still exists.
     expect(getLineDrafts(KEY_A)[0].status).toBe("unanchored");
   });
 
@@ -207,7 +201,6 @@ describe("submitBlockedReason", () => {
     reanchorLineDrafts(KEY_A, AFTER, NEW_OID);
     const reason = submitBlockedReason(getLineDrafts(KEY_A), NEW_OID);
     expect(reason).toContain("no longer match a line");
-    // Rule 5: the reason says what it costs, not just that it's blocked.
     expect(reason).toContain("all of them would fail");
   });
 

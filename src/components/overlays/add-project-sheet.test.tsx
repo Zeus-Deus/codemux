@@ -127,7 +127,6 @@ describe("AddProjectSheet", () => {
         "https://github.com/acme/field-notes.git",
         "/home/user/Projects/field-notes",
       );
-      // The landing's draft follows the new project.
       expect(pointHomeDraftAtMock).toHaveBeenCalledWith("/cloned");
     });
 
@@ -247,7 +246,6 @@ describe("AddProjectSheet", () => {
         "habits",
         "A habit tracker",
       );
-      // That flow brings its own draft; nothing else is retargeted.
       expect(pointHomeDraftAtMock).not.toHaveBeenCalled();
     });
 

@@ -35,38 +35,15 @@ use crate::agent_provider::{
 
 use self::session::{ClaudeSession, ClaudeSpawnConfig};
 
-/// Configuration for the Claude provider. Both binary paths are
-/// optional — sensible defaults kick in when they're `None`.
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeProviderConfig {
-    /// Path to the bundled claude-agent sidecar. When `None`, the
-    /// provider resolves the path via
-    /// [`sidecar_path::resolve_sidecar_path`] at construction time.
     pub sidecar_binary: Option<PathBuf>,
-    /// Path to the user's local `claude` CLI. When `None`, defaults
-    /// to `"claude"` and relies on PATH resolution inside the
-    /// sidecar's SDK.
     pub claude_binary: Option<PathBuf>,
-    /// Capacity of the broadcast channel that fans canonical events
-    /// out to subscribers. Larger values absorb bursty traffic at
-    /// the cost of memory; slow subscribers miss old events when
-    /// the buffer wraps.
     pub event_channel_capacity: usize,
-    /// MCP runtime registry. When provided, the sidecar can RPC back
-    /// to Codemux with `mcp-tool-call` requests and they get routed
-    /// to the appropriate user-installed MCP child via
-    /// [`crate::mcp::registry::McpRegistry::dispatch_tool_call`].
-    /// `None` is fine for tests that don't exercise MCPs — sidecar
-    /// requests for `mcp-tool-call` will be rejected with
-    /// `method-not-found` semantics.
     pub mcp_registry: Option<crate::mcp::registry::McpRegistry>,
-    /// The host's own `codemux-remote mcp`, for a provider that runs on a
-    /// remote task host. Sessions on a device get theirs regardless.
     pub host_mcp_server: Option<protocol::HostMcpServer>,
 }
 
-/// `AgentProvider` implementation for Claude Code, backed by the
-/// bundled sidecar.
 pub struct ClaudeAgentProvider {
     sidecar_binary: PathBuf,
     claude_binary: PathBuf,
@@ -96,9 +73,6 @@ impl Drop for Starting<'_> {
 }
 
 impl ClaudeAgentProvider {
-    /// Construct a new provider. Resolves the sidecar binary path
-    /// eagerly so callers see `NotInstalled` immediately if the
-    /// bundle is missing.
     pub async fn new(config: ClaudeProviderConfig) -> Result<Self, ProviderError> {
         let sidecar_binary = match config.sidecar_binary {
             Some(p) => p,
@@ -135,8 +109,6 @@ impl ClaudeAgentProvider {
         }
     }
 
-    /// Tests only: shorten how long a requested compaction may run before
-    /// the app stops it. Returns whether the thread has a session.
     #[doc(hidden)]
     pub async fn set_compaction_timeout_for_tests(
         &self,
@@ -208,7 +180,6 @@ impl AgentProvider for ClaudeAgentProvider {
             supports_synchronous_tool_approval: true,
             supports_interrupt: true,
             supports_session_resume: true,
-            // Truncating the adapter's local cursor is not an upstream rewind.
             supports_conversation_rollback: true,
         }
     }
@@ -246,11 +217,6 @@ impl AgentProvider for ClaudeAgentProvider {
             thread: thread_id.clone(),
             unpublished: None,
         };
-        // Evict a corpse before rebuilding: if the notification task marked
-        // the existing session dead, remove it under the write lock (so the
-        // check→remove is atomic against a concurrent rebuild) and shut it down
-        // cleanly below. A still-live session for this thread is a genuine
-        // double-start and stays a ValidationError.
         let dead_evicted = {
             let mut sessions = self.sessions.write().await;
             match sessions.get(&thread_id) {
@@ -267,8 +233,6 @@ impl AgentProvider for ClaudeAgentProvider {
             }
         };
         if let Some(dead) = dead_evicted {
-            // Best-effort: reap the dead sidecar's tasks before spawning the
-            // replacement. The child is already gone; this just tidies handles.
             dead.shutdown().await?;
         }
         let session = ClaudeSession::spawn_and_initialize(
@@ -291,11 +255,6 @@ impl AgentProvider for ClaudeAgentProvider {
             provider: ProviderKind::Claude,
             session_id: session_id.clone(),
             status: SessionStatus::Ready,
-            // `resume_cursor` is the SDK's own session_id, not the
-            // runtime thread_id. At start-session time the SDK hasn't
-            // yet assigned one — it arrives on the first SDK message
-            // as `ResumeCursorUpdated`. Return `None` here; the
-            // frontend learns the cursor via the event stream.
             resume_cursor: sdk_session_id
                 .map(|id| serde_json::json!({ "resume": id })),
         })
@@ -317,16 +276,12 @@ impl AgentProvider for ClaudeAgentProvider {
             },
             crate::agent_provider::SendOutcome::Queued(queued_id) => TurnStartResult {
                 steered: false,
-                // No live turn yet — the real id arrives on
-                // QueuedTurnDispatched. Empty placeholder keeps the shape.
                 turn_id: TurnId(String::new()),
                 queued_id: Some(queued_id),
             },
         })
     }
 
-    /// Claude asks through Codemux's `ask_user_async` host tool; see
-    /// `commands::async_questions` and `session::questions`.
     fn supports_async_questions(&self) -> bool {
         true
     }
@@ -376,7 +331,6 @@ impl AgentProvider for ClaudeAgentProvider {
             let sessions = self.sessions.read().await;
             sessions.get(&thread_id).cloned()
         };
-        // A missing session means nothing is queued — treat as a no-op.
         let Some(session) = session else {
             return Ok(());
         };
@@ -393,8 +347,6 @@ impl AgentProvider for ClaudeAgentProvider {
             sessions.get(&thread_id).cloned()
         };
         let session = session.ok_or(ProviderError::SessionNotFound { thread_id })?;
-        // A blanket Stop is the user's Stop button: hold the queue rather
-        // than dispatch the next message the moment this turn settles.
         if turn_id.is_none() {
             session.hold_queue().await;
         }
@@ -410,7 +362,6 @@ impl AgentProvider for ClaudeAgentProvider {
             let sessions = self.sessions.read().await;
             sessions.get(&thread_id).cloned()
         };
-        // A missing session means nothing is queued — treat as a no-op.
         let Some(session) = session else {
             return Ok(false);
         };
@@ -426,7 +377,6 @@ impl AgentProvider for ClaudeAgentProvider {
             let sessions = self.sessions.read().await;
             sessions.get(&thread_id).cloned()
         };
-        // A missing session means nothing is queued — treat as a no-op.
         let Some(session) = session else {
             return Ok(());
         };
@@ -512,10 +462,6 @@ impl AgentProvider for ClaudeAgentProvider {
     }
 
     async fn has_session(&self, thread_id: &ThreadId) -> bool {
-        // A session whose sidecar died unintentionally (notification task
-        // set `dead`) is treated as absent, so `ensure_live_session` rebuilds
-        // a fresh one (with the resume cursor) on the next send instead of
-        // routing to a dead child. Mirrors the OpenCode provider.
         self.sessions
             .read()
             .await
@@ -524,11 +470,6 @@ impl AgentProvider for ClaudeAgentProvider {
     }
 
     async fn turn_active(&self, thread_id: &ThreadId) -> bool {
-        // Cheap in-memory check for the frontend hydrate path: a live
-        // (non-dead) session bound to the thread that is mid-turn or parked
-        // on a pending request (see `turn_busy`). Does not touch the sidecar.
-        // A dead session (watchdog fired) reports false even if a turn was
-        // mid-flight when the child exited.
         let session = {
             let sessions = self.sessions.read().await;
             sessions.get(thread_id).cloned()
@@ -548,8 +489,6 @@ impl AgentProvider for ClaudeAgentProvider {
         thread_id: &ThreadId,
     ) -> Option<crate::agent_provider::ThreadRuntimeStatus> {
         let session = self.sessions.read().await.get(thread_id).cloned()?;
-        // A dead session has no status, except while an abandoned
-        // compaction's child drains: it is still compacting until reaped.
         if session.is_dead() && !session.compaction_draining().await {
             return None;
         }

@@ -28,7 +28,6 @@ import { Spinner } from "@/components/ui/spinner";
 
 type FilterMode = "all" | "worktrees";
 
-// Stable defaults for optional Map/Set props (avoids new allocations per render)
 const EMPTY_BRANCH_MAP = new Map<string, string>();
 const EMPTY_PR_SET = new Set<string>();
 
@@ -36,22 +35,12 @@ interface BranchPickerProps {
   baseBranch: string;
   branches: BranchDetail[];
   loading: boolean;
-  /** Local refs are listed; a background `git fetch` may still add rows. */
   syncing?: boolean;
   onSelectBase: (branch: string) => void;
-  /** When workspace-aware callbacks are omitted, the picker runs in base-only selection mode */
   worktrees?: WorktreeInfo[];
   branchWorkspaceMap?: Map<string, string>;
   prBranches?: Set<string>;
   currentBranch?: string | null;
-  /**
-   * The repo's actual default branch (from `origin/HEAD`). Used to drive
-   * the "default" badge and Fork/Open primary-action heuristics. When
-   * omitted or `null` (caller hasn't resolved it yet, or doesn't pass it
-   * — e.g. project-onboarding), we fall back to the legacy
-   * `main`/`master` heuristic so the badge still renders for the common
-   * case.
-   */
   defaultBranchName?: string | null;
   onOpenWorkspace?: (workspaceId: string) => void;
   onImportWorktree?: (path: string, branch: string) => void;
@@ -77,11 +66,6 @@ export function BranchPicker({
   onOpenExisting,
   isOpenMode,
 }: BranchPickerProps) {
-  // Centralized "is this the repo's default branch?" check. Prefers the
-  // caller-provided detected default (read from `origin/HEAD`) and falls
-  // back to the legacy hardcoded names when no detected value is
-  // available — keeps the badge/Fork-action useful for callers that
-  // haven't been wired up to `useDefaultBranch` yet.
   const isDefaultBranch = (name: string): boolean => {
     if (defaultBranchName) return name === defaultBranchName;
     return name === "main" || name === "master";
@@ -90,10 +74,8 @@ export function BranchPicker({
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [search, setSearch] = useState("");
 
-  // Base-only mode: no workspace context, simplified UI with single "Select" action
   const baseOnly = !onOpenWorkspace;
 
-  // Reset state when popover closes
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
@@ -102,7 +84,6 @@ export function BranchPicker({
     }
   };
 
-  // Build a set of branch names that have a worktree on disk
   const worktreeBranches = useMemo(() => {
     const set = new Set<string>();
     for (const wt of worktrees) {
@@ -111,11 +92,9 @@ export function BranchPicker({
     return set;
   }, [worktrees]);
 
-  // Find worktree for a given branch name
   const findWorktree = (name: string): WorktreeInfo | undefined =>
     worktrees.find((wt) => wt.branch === name);
 
-  // Branches visible in current tab
   const tabBranches = useMemo(() => {
     if (filterMode === "all") return branches;
     return branches.filter(
@@ -123,7 +102,6 @@ export function BranchPicker({
     );
   }, [branches, filterMode, worktreeBranches, branchWorkspaceMap]);
 
-  // Counts for tab badges
   const allCount = branches.length;
   const worktreeCount = useMemo(
     () =>
@@ -133,7 +111,6 @@ export function BranchPicker({
     [branches, worktreeBranches, branchWorkspaceMap],
   );
 
-  // Handle primary action on a branch row (Enter key or click)
   const handlePrimaryAction = (branch: BranchDetail) => {
     if (baseOnly) {
       onSelectBase(branch.name);
@@ -143,7 +120,6 @@ export function BranchPicker({
 
     const wsId = branchWorkspaceMap.get(branch.name);
     if (wsId) {
-      // Workspace is open — switch to it
       onOpenWorkspace?.(wsId);
       setOpen(false);
       return;
@@ -151,20 +127,17 @@ export function BranchPicker({
 
     const wt = findWorktree(branch.name);
     if (wt) {
-      // Worktree exists but no workspace — import it
       onImportWorktree?.(wt.path, branch.name);
       setOpen(false);
       return;
     }
 
     if (branch.name === currentBranch) {
-      // Current branch — create workspace on existing checkout
       onCreateOnCurrent?.();
       setOpen(false);
       return;
     }
 
-    // Default branch — fork is the primary action
     const isDefault = isDefaultBranch(branch.name);
     if (isDefault) {
       onSelectBase(branch.name);
@@ -172,12 +145,10 @@ export function BranchPicker({
       return;
     }
 
-    // Other branches — open existing is the primary action
     onOpenExisting?.(branch.name);
     setOpen(false);
   };
 
-  // Handle secondary action (Ctrl+Enter or explicit button)
   const handleSecondaryAction = (
     e: React.MouseEvent | React.KeyboardEvent,
     branch: BranchDetail,
@@ -186,7 +157,6 @@ export function BranchPicker({
     const isDefault = isDefaultBranch(branch.name);
     const hasWorkspace = branchWorkspaceMap.has(branch.name);
     const hasWt = !!findWorktree(branch.name);
-    // "Open" is only valid when the branch has no worktree yet
     if (isDefault && !hasWorkspace && !hasWt) {
       onOpenExisting?.(branch.name);
     } else {
@@ -232,7 +202,6 @@ export function BranchPicker({
             onValueChange={setSearch}
           />
 
-          {/* Tab bar — hidden in base-only mode */}
           {!baseOnly && <div className="mx-1.5 mt-1 mb-1 flex items-center gap-0.5">
             <button
               type="button"
@@ -296,17 +265,7 @@ export function BranchPicker({
                       const hasPr = prBranches.has(branch.name);
                       const isDefault = isDefaultBranch(branch.name);
 
-                      // Determine action labels based on branch state
                       const hasAnyWorktree = hasOpenWorkspace || hasWorktree;
-                      // This row is the repo's currently-checked-out
-                      // branch and has nothing attached yet, so
-                      // `handlePrimaryAction` takes the
-                      // `onCreateOnCurrent` path: it works IN the
-                      // existing checkout instead of cutting a worktree.
-                      // The label has to say so — it previously read
-                      // "Open" (or, when the current branch was also the
-                      // default, "Fork", which claimed the opposite of
-                      // what the click did).
                       const isCurrentCheckout =
                         !baseOnly && !hasAnyWorktree && branch.name === currentBranch;
                       const primaryLabel = baseOnly ? "Select"
@@ -316,7 +275,6 @@ export function BranchPicker({
                         : "Open";
                       const secondaryLabel = (!hasAnyWorktree && isDefault) ? "Open" : "Fork";
 
-                      // In base-only mode, all rows use hover-reveal; in full mode, default branch always shows actions
                       const alwaysShowActions = !baseOnly && isDefault;
 
                       return (
@@ -326,24 +284,17 @@ export function BranchPicker({
                           onSelect={() => handlePrimaryAction(branch)}
                           className="group/row h-8 gap-2 px-2"
                         >
-                          {/* Icon */}
                           <BranchIcon
                             hasWorkspace={hasOpenWorkspace}
                             hasWorktree={hasWorktree}
                             isLocal={branch.is_local}
                           />
 
-                          {/* Name */}
                           <span className="min-w-16 flex-1 truncate font-mono text-label">
                             {branch.name}
                           </span>
 
-                          {/* Badges */}
                           {branch.name === currentBranch && (
-                            // Nothing else in this list identified the
-                            // checked-out branch, so the row whose
-                            // primary action behaves differently looked
-                            // identical to every other row.
                             <BranchTag>checked out</BranchTag>
                           )}
                           {isDefault && (
@@ -356,16 +307,12 @@ export function BranchPicker({
                             <BranchTag>active</BranchTag>
                           )}
 
-                          {/* Timestamp — visible at rest, swapped for the
-                              actions on hover and on the keyboard-selected
-                              row, so arrowing shows what Enter will do. */}
                           {!alwaysShowActions && (
                             <span className="shrink-0 text-caption tabular-nums text-subtle-foreground group-hover/row:hidden group-data-[selected=true]/row:hidden">
                               {compactRelativeTime(branch.last_commit_unix)}
                             </span>
                           )}
 
-                          {/* Action buttons */}
                           <span className={cn(
                             "items-center gap-1 shrink-0",
                             alwaysShowActions
@@ -410,7 +357,6 @@ const FILTER_CLASS =
   "inline-flex h-6.5 items-center gap-1.5 rounded-control px-2.5 text-label text-muted-foreground transition-colors duration-100 hover:text-foreground";
 const FILTER_ON_CLASS = "bg-sel font-semibold text-foreground";
 
-/** A neutral tag on a branch row: checked out, default, PR, active. */
 function BranchTag({ children }: { children: React.ReactNode }) {
   return (
     <span className="shrink-0 text-caption text-subtle-foreground">

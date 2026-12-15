@@ -38,10 +38,6 @@ use codemux_lib::skills::{
     ResolvedSkillInvocation, SkillInvocationKind, SkillProvider, SkillScope,
 };
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fake_codex_app_server"))
 }
@@ -279,8 +275,6 @@ impl TurnDispatchCheckpoint for RecordingTurnCheckpoint {
     }
 }
 
-/// Collect events from the provider's event stream until `stop`
-/// returns true or the deadline elapses.
 #[allow(dead_code)]
 async fn collect_events_until<F>(
     provider: &CodexAgentProvider,
@@ -307,10 +301,6 @@ where
     final_out
 }
 
-/// Guarded (dir, path) pair for a script that lives inside its own
-/// tempdir. Using a dedicated tempdir per script avoids inheritance /
-/// ETXTBSY races with concurrent tests that would briefly hold a
-/// writable fd on a shared tempfile.
 struct ScriptFile {
     _dir: TempDir,
     path: PathBuf,
@@ -328,20 +318,13 @@ impl ScriptFile {
     }
 }
 
-/// Write `value` as JSON to a fresh tempdir/script.json and return the
-/// guarded path.
 fn write_script(value: serde_json::Value) -> ScriptFile {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("script.json");
-    // Write+close in one call; std::fs::write drops the fd before
-    // returning.
     std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
     ScriptFile { _dir: dir, path }
 }
 
-/// Write a bash wrapper script to a fresh tempdir and return it with +x
-/// permissions. The wrapper exports the requested env vars then execs
-/// the fake fixture.
 fn wrapper_with_env(env: &[(&str, &str)]) -> ScriptFile {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("wrap.sh");
@@ -362,7 +345,6 @@ fn wrapper_with_env(env: &[(&str, &str)]) -> ScriptFile {
 }
 
 mod shell_escape {
-    /// Trivial POSIX shell escaper sufficient for our test wrapper usage.
     pub fn escape<S: AsRef<str>>(s: S) -> String {
         let s = s.as_ref();
         if s.is_empty() {
@@ -386,14 +368,9 @@ mod shell_escape {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn starts_session_and_reports_ready() {
     let provider = provider_with_fixture();
-    // Subscribe BEFORE starting so we catch the SessionConfigured event.
     let mut stream = provider.event_stream();
     let handle = tokio::spawn(async move {
         let mut evs = Vec::new();
@@ -551,9 +528,6 @@ async fn send_turn_emits_structured_skill_item_on_the_wire() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turns_carry_instructions_when_the_chat_names_no_model() {
-    // A chat on Codex's configured default model still gets its runtime
-    // identity and tool guidance, which collaboration-mode settings carry
-    // only alongside a model.
     let capture_dir = tempfile::tempdir().unwrap();
     let capture_path = capture_dir.path().join("turn.json");
     let capture_path_string = capture_path.to_string_lossy().to_string();
@@ -669,9 +643,6 @@ async fn fast_mode_changes_apply_to_turns_without_restarting_the_thread() {
         let captured: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&capture_path).unwrap()).unwrap();
         provider.stop_session(ThreadId(thread.into())).await.ok();
-        // The per-turn field is the only tier key allowed on `turn/start`.
-        // `serviceTier` would rewrite the thread's tier for every later turn
-        // and clobber a user's configured `service_tier`.
         assert!(
             captured.get("serviceTier").is_none(),
             "turn/start must not send the persistent serviceTier: {captured}"
@@ -770,7 +741,6 @@ async fn thread_resume_with_recoverable_error_falls_back_to_start() {
     let session = start_session_resilient(&provider, input).await.unwrap();
     assert!(matches!(session.status, SessionStatus::Ready));
 
-    // Look for the RuntimeWarning on the stream.
     let mut saw_warning = false;
     let collect = timeout(Duration::from_secs(3), async {
         while let Some(ev) = stream.next().await {
@@ -805,8 +775,6 @@ async fn persisted_resume_cursor_reaches_codex_thread_resume() {
     let session = start_session_resilient(&provider, input).await.unwrap();
     assert!(matches!(session.status, SessionStatus::Ready));
 
-    // The fake server emits this warning only if the generic persisted cursor
-    // was translated into a real thread/resume request before fresh fallback.
     let mut saw_warning = false;
     let collect = timeout(Duration::from_secs(3), async {
         while let Some(ev) = stream.next().await {
@@ -933,7 +901,6 @@ async fn interrupt_turn_sends_turn_interrupt() {
         .send_turn(turn_input("t-int", "x"))
         .await
         .unwrap();
-    // Give the scripted notification time to land and update active_turn.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let _ = res;
 
@@ -972,7 +939,6 @@ async fn interrupt_turn_with_wrong_turn_id_fails_validation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_active_false_for_unknown_thread() {
-    // The frontend hydrate path treats an unbound thread as "not in flight".
     let provider = provider_with_fixture();
     assert!(
         !provider.turn_active(&ThreadId("t-unknown".into())).await,
@@ -982,10 +948,6 @@ async fn turn_active_false_for_unknown_thread() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_active_true_in_flight_then_false_after_settle() {
-    // `turn/started` arms `active_turn`; `turn/completed` clears it. The
-    // frontend hydrate path reads turn_active to tell "run still in flight"
-    // apart from "run died mid-turn".
-    // Each fresh checked-in helper acknowledges its first turn/start as t-1.
     let fixture_turn_id = "t-1";
     let script = write_script(json!([
         {"after":"turn/start","delay_ms":5,"emit":"notification","method":"turn/started",
@@ -1010,7 +972,6 @@ async fn turn_active_true_in_flight_then_false_after_settle() {
         acknowledgement.turn_id.0, fixture_turn_id,
         "legitimate scripted completion must match the helper's actual first-turn acknowledgement"
     );
-    // The acknowledgement and matching scripted turn/started arm active_turn.
     let armed = timeout(Duration::from_secs(3), async {
         loop {
             if provider.turn_active(&ThreadId("t-ta".into())).await {
@@ -1021,7 +982,6 @@ async fn turn_active_true_in_flight_then_false_after_settle() {
     })
     .await;
     assert!(armed.is_ok(), "turn/started must arm turn_active");
-    // turn/completed settles the turn ~250ms later.
     let settled = timeout(Duration::from_secs(3), async {
         loop {
             if !provider.turn_active(&ThreadId("t-ta".into())).await {
@@ -1041,9 +1001,6 @@ async fn turn_active_true_in_flight_then_false_after_settle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreign_completion_after_ack_keeps_the_acknowledged_turn_active() {
     for (wire_thread, wire_turn) in [("c-1", "t-ta-1"), ("foreign-thread", "t-1")] {
-        // Trigger only after send_turn has returned its actual acknowledgement.
-        // A later warning on the same notification stream proves the foreign
-        // start/completion reached the state owner; no startup sleep is needed.
         let script = write_script(json!([
             {"after":"turn/steer","emit":"notification","method":"turn/started",
              "params":{"threadId":wire_thread,"turnId":wire_turn}},
@@ -1174,27 +1131,17 @@ async fn session_lifecycle_errors_for_duplicate_missing_and_stopped_threads() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_process_crash_emits_error_state() {
-    // Exit-on turn/start triggers the watchdog after the turn has been
-    // acknowledged.
     let wrapper = wrapper_with_env(&[("FAKE_CODEX_EXIT_AFTER", "turn/start")]);
     let provider = provider_with_fixture_and_binary(wrapper.to_path_buf());
     start_session_resilient(&provider, start_input("t-crash"))
         .await
         .unwrap();
     let mut stream = provider.event_stream();
-    // turn/start succeeds, then the fixture exits. The Ok is guaranteed by
-    // JsonRpcChild's exit-drain: the fixture writes the response BEFORE
-    // exiting, so it must be routed (not failed as "child process exited")
-    // even when the watchdog observes the exit first — which is also what
-    // deterministically arms `active_turn` for the synthetic completion
-    // asserted below.
     provider
         .send_turn(turn_input("t-crash", "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
 
-    // Issue #154: the mid-turn child death settles the in-flight turn with a
-    // synthetic `TurnCompleted { child_exited }` ahead of the terminal Error.
     let mut saw_child_exit_turn = false;
     let mut saw_error = false;
     let _ = timeout(Duration::from_secs(3), async {
@@ -1230,10 +1177,6 @@ async fn child_process_crash_emits_error_state() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dead_child_is_evicted_and_start_session_rebuilds() {
-    // Issue #154 live-recovery path: after the child-exit watchdog marks a
-    // session dead, `has_session` must report it absent AND a fresh
-    // `start_session` for the SAME thread must evict the corpse and rebuild
-    // instead of failing with "codex session already exists".
     let wrapper = wrapper_with_env(&[("FAKE_CODEX_EXIT_AFTER", "turn/start")]);
     let provider = provider_with_fixture_and_binary(wrapper.to_path_buf());
     let thread = ThreadId("t-evict".into());
@@ -1244,9 +1187,6 @@ async fn dead_child_is_evicted_and_start_session_rebuilds() {
         provider.has_session(&thread).await,
         "session live after start"
     );
-    // Deterministically Ok — the fixture answers turn/start before exiting
-    // and JsonRpcChild's exit-drain routes that response (see
-    // `child_process_crash_emits_error_state`).
     provider
         .send_turn(turn_input(&thread.0, "x"))
         .await
@@ -1270,9 +1210,6 @@ async fn dead_child_is_evicted_and_start_session_rebuilds() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_send_turn_queues_instead_of_erroring() {
-    // Follow-up queueing: a second send while the first turn is active is
-    // now QUEUED (not rejected). Its checkpoint must wait for actual
-    // dispatch, rather than capturing while the first turn is still active.
     let script = write_script(json!([
         {"after":"turn/start","delay_ms":5,"emit":"notification","method":"turn/started",
          "params":{"threadId":"c-1","turnId":"t-1"}},
@@ -1442,11 +1379,9 @@ async fn late_subscriber_does_not_get_old_events() {
     start_session_resilient(&provider, start_input("t-late"))
         .await
         .unwrap();
-    // Wait for the first burst of events to pass.
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let mut late = provider.event_stream();
-    // No new events should arrive; poll briefly and confirm.
     let res = timeout(Duration::from_millis(200), late.next()).await;
     assert!(res.is_err(), "late subscriber should see nothing yet");
     provider.stop_session(ThreadId("t-late".into())).await.ok();
@@ -1494,10 +1429,6 @@ async fn translate_turn_completed_error_emits_both_events_end_to_end() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_token_usage_reaches_the_event_stream_end_to_end() {
-    // The app-server's own token accounting must surface as a
-    // canonical context-usage snapshot: `last` is the live window
-    // occupancy, `total` the lifetime figure, `modelContextWindow` the
-    // denominator.
     let script = write_script(json!([
         {"after":"turn/start","delay_ms":5,"emit":"notification",
          "method":"thread/tokenUsage/updated",
@@ -1539,10 +1470,6 @@ async fn thread_token_usage_reaches_the_event_stream_end_to_end() {
     provider.stop_session(ThreadId("t-usage".into())).await.ok();
 }
 
-/// Write a bash script body to a fresh dedicated tempdir with +x
-/// permissions and return the guarded path. Dedicated tempdir prevents
-/// ETXTBSY races with other concurrent tests writing to the same
-/// directory.
 fn write_bash_script(_prefix: &str, body: &str) -> ScriptFile {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("script.sh");
@@ -1585,10 +1512,6 @@ async fn start_session_resilient(
     provider.start_session(input).await
 }
 
-/// The short-lived capability-harvest process can hit the same Linux
-/// ETXTBSY race as session startup when the full test suite launches many
-/// fixture executables concurrently. Retry only that specific transient;
-/// protocol/auth failures must still surface immediately.
 async fn harvest_capabilities_resilient(
     binary: &std::path::Path,
 ) -> Result<codemux_lib::agent_provider::ProviderChatCapabilities, HarvestError> {
@@ -1641,9 +1564,6 @@ async fn capability_harvest_rejects_missing_account_when_provider_requires_opena
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bogus_response_to_unknown_jsonrpc_id_does_not_crash_adapter() {
-    // Send a bogus response message the adapter did not request. The
-    // JsonRpcChild layer logs + drops it. This test proves the adapter
-    // is still alive afterward.
     let body = format!(
         "#!/usr/bin/env bash\nset -e\necho '{{\"jsonrpc\":\"2.0\",\"id\":99999,\"result\":{{\"orphan\":true}}}}'\nexec {} \"$@\"\n",
         shell_escape::escape(fixture_path().to_string_lossy())
@@ -1653,7 +1573,6 @@ async fn bogus_response_to_unknown_jsonrpc_id_does_not_crash_adapter() {
     start_session_resilient(&provider, start_input("t-bogus"))
         .await
         .unwrap();
-    // Adapter should still work after the spurious id.
     provider
         .send_turn(turn_input("t-bogus", "ping"))
         .await
@@ -1670,23 +1589,6 @@ async fn auth_probe_installed_returns_none_when_binary_missing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subagent_lifecycle_spawn_child_thread_items_wait_flows_through_adapter() {
-    // A full Codex multi-agent lifecycle, exercised end-to-end through the
-    // real adapter + fake app-server:
-    //   1. parent turn/started
-    //   2. collabAgentToolCall spawnAgent (inProgress) → child registered,
-    //      SubagentUpdated (Pending/Running)
-    //   3. collabAgentToolCall spawnAgent (completed) with agentsStates
-    //      running + activity message → SubagentUpdated Running
-    //   4. child thread/started (v2 nested) with nickname/role → identity
-    //   5. child turn/started (v2 nested) → SubagentUpdated Running
-    //   6. child agentMessage item/completed → ItemCompleted tagged with
-    //      subagent_id (the drill-in transcript)
-    //   7. subAgentActivity (interacted) → status tick, suppressed raw
-    //   8. child turn/completed (v2 nested, durationMs) → SubagentUpdated
-    //      Completed with duration
-    //   9. collabAgentToolCall wait (completed) agentsStates completed →
-    //      SubagentUpdated Completed
-    //  10. parent turn/completed → parent turn succeeds
     let script = write_script(json!([
         {"after":"turn/start","delay_ms":5,"emit":"notification","method":"turn/started",
          "params":{"threadId":"c-1","turnId":"pt-1"}},
@@ -1742,10 +1644,9 @@ async fn subagent_lifecycle_spawn_child_thread_items_wait_flows_through_adapter(
     let mut saw_child_completed_with_duration = false;
     let mut saw_child_transcript_text = false;
     let mut saw_parent_turn_completed = false;
-    // Suppression / isolation invariants:
-    let mut saw_collab_tool_render = false; // no ToolUse/ToolResult for collab item
-    let mut saw_parent_tagged_delta = false; // parent transcript must stay untagged
-    let mut collab_warning = false; // collab/subAgentActivity must not warn
+    let mut saw_collab_tool_render = false;
+    let mut saw_parent_tagged_delta = false;
+    let mut collab_warning = false;
 
     let collected = timeout(Duration::from_secs(6), async {
         while let Some(ev) = stream.next().await {
@@ -1782,9 +1683,6 @@ async fn subagent_lifecycle_spawn_child_thread_items_wait_flows_through_adapter(
                         );
                         saw_child_transcript_text = true;
                     }
-                    // This scenario emits no ordinary tools; any ToolUse /
-                    // ToolResult here would mean a collabAgentToolCall or
-                    // subAgentActivity item leaked instead of being suppressed.
                     CompletedItem::ToolUse { .. } | CompletedItem::ToolResult { .. } => {
                         saw_collab_tool_render = true;
                     }
@@ -1872,7 +1770,6 @@ async fn shutdown_during_event_streaming_does_not_panic() {
     start_session_resilient(&provider, start_input("t-race"))
         .await
         .unwrap();
-    // Start a turn that will emit events mid-flight, then stop quickly.
     provider
         .send_turn(turn_input("t-race", "go"))
         .await
@@ -1882,7 +1779,6 @@ async fn shutdown_during_event_streaming_does_not_panic() {
         .stop_session(ThreadId("t-race".into()))
         .await
         .unwrap();
-    // If we get here without panic, we're good.
 }
 
 fn async_question() -> codemux_lib::agent_provider::UserQuestionSet {
@@ -1984,7 +1880,6 @@ async fn async_question_streams_before_answer_and_steers_same_turn() {
     })
     .await
     .unwrap();
-    // A repeated submission is reconciled by client ID, not sent twice.
     assert_eq!(
         provider
             .answer_question(async_answer("async-live"))
@@ -2257,8 +2152,6 @@ async fn gui_failed_steer_surfaces_rejection() {
         .send_turn(guidance_input("gui-reject", "Build"))
         .await
         .unwrap();
-    // The fixture does not emit turn/started by default. A native steer
-    // checks native state, while queueing needs its normal notification.
     let result = provider
         .steer_turn(guidance_input("gui-reject", "Correction"))
         .await;
@@ -2484,8 +2377,6 @@ async fn service_tier_startup_fallback_reports_catalog_errors_and_downgrades() {
     }
 }
 
-/// `runtime_status` (behind `host.chat.getStatus`) counts a send whose
-/// `turn/start` is still in flight as busy, before Codex binds the turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_status_is_busy_while_a_turn_start_is_in_flight() {
     let gate_dir = tempfile::tempdir().unwrap();

@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { localSetupCommands, tailscaleServeCommand } from "./outside-assistants-setup";
 
-/** The guide Settings → Outside assistants links to. */
 const guide = readFileSync(resolve(process.cwd(), "docs/outside-agents.md"), "utf8");
 
 describe("outside-agent guide", () => {

@@ -16,12 +16,6 @@ function HoverCardTrigger({
   return <HoverCardPrimitive.Trigger data-slot="hover-card-trigger" {...props} />
 }
 
-/** Entrance motion.
- *
- *  `default` is the shared overlay pop: fade plus a slight scale from the
- *  trigger. `subtle` keeps the fade but drops nearly all of the scale — for
- *  cards that open on a light hover and re-open constantly, where a card
- *  still visibly growing after it appeared reads as lag. */
 const ENTRANCE_CLASS = {
   default: POP_MOTION,
   subtle:
@@ -48,13 +42,6 @@ function HoverCardContent({
         className={cn(
           "z-50 w-64 origin-(--radix-hover-card-content-transform-origin) rounded-lg bg-popover p-3 text-popover-foreground shadow-float outline-hidden",
           ENTRANCE_CLASS[entrance],
-          // Set by a card that opened inside a group phase (see
-          // `@/lib/hover-card-group`): it did not wait, so it must not spend
-          // another 150ms arriving either. This zeroes the EXIT animation as
-          // well, so such a card also hard-cuts on close — deliberate, not an
-          // oversight: a card that opened instantly only ever closes mid-sweep,
-          // where its fade-out would play on top of the card that just
-          // superseded it. Cards that did wait their delay keep both halves.
           "data-instant:animation-duration-0",
           className
         )}

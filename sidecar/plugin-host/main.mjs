@@ -27,7 +27,6 @@ function send(message) {
 function log(level, message) {
   if (logCount++ < 100) send({ type: "log", level: ["debug", "info", "warn", "error"].includes(level) ? level : "info", message: String(message).slice(0, 2000) });
 }
-// Stdout belongs to the protocol. Console output gets a separate bounded log channel.
 process.stdout.write = function (chunk, encoding, callback) {
   log("info", Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk));
   if (typeof encoding === "function") encoding();

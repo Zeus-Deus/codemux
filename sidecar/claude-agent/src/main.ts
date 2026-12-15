@@ -103,8 +103,6 @@ function writeError(id: JsonRpcId, err: unknown): void {
   });
 }
 
-/** Event emitter passed into the session and permissions subsystems.
- *  Each call turns into a JSON-RPC notification on stdout. */
 const emitter: EventEmitter = {
   notification(method, params) {
     writeMessage({
@@ -132,9 +130,6 @@ function handleLine(raw: string): void {
   }
   if (parsed === null) return;
 
-  // Stage 3 — responses to upstream requests we issued (e.g.
-  // `mcp-tool-call`) flow through dispatchResponse. They never
-  // reach the method registry.
   if (parsed.kind === "response") {
     dispatchResponse(parsed.msg);
     return;
@@ -145,9 +140,6 @@ function handleLine(raw: string): void {
   const threadId = params && typeof params === "object" && "threadId" in params &&
     typeof params.threadId === "string" ? params.threadId : undefined;
   const previous = pending.get(threadId) ?? Promise.resolve();
-  // Closing an established query cancels its pending controls. Waiting for
-  // those first could strand a CLI while the helper serves sibling chats.
-  // Keep the barrier for any later start and for draining stdin.
   const dispatch = msg.method === "stop-session" && threadId && hasSession(threadId)
     ? Promise.all([previous, handleMessage(msg)]).then(() => {})
     : previous.then(() => handleMessage(msg));
@@ -191,8 +183,6 @@ async function handleMessage(msg: JsonRpcIncoming): Promise<void> {
 async function runStdinLoop(): Promise<void> {
   const lines = new LineSplitter();
   for await (const chunk of process.stdin as AsyncIterable<Uint8Array>) {
-    // An over-long line throws; main() logs it and exits so the host
-    // fails pending requests instead of waiting on a lost frame.
     for (const line of lines.push(chunk)) {
       handleLine(line);
     }

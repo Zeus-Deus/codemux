@@ -23,9 +23,6 @@ use crate::execution::sanitize_gui_env_tokio;
 /// "please upgrade" hint instead of a hard error.
 pub const MINIMUM_OPENCODE_VERSION: &str = "1.14.19";
 
-/// Hard cap on availability subprocess / network probes so a flaky CLI or
-/// unreachable server never stalls discovery. Tuned to match the codex
-/// auth-probe budget at `agent_provider/codex/auth.rs`.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Snapshot returned by [`check_opencode_availability`].
@@ -36,32 +33,14 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// field names through the wrapper in `src/tauri/commands.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenCodeAvailability {
-    /// True when a prepared OpenCode executable was resolved from the explicit
-    /// override or PATH. Independent of whether the server is reachable.
     pub installed: bool,
-    /// Canonical prepared executable path. `None` when resolution failed.
     pub binary_path: Option<PathBuf>,
-    /// Version string parsed out of `opencode --version`. Best-effort:
-    /// `None` when the binary refused to run, exited non-zero, or
-    /// emitted an unparseable banner.
     pub version: Option<String>,
-    /// True when an HTTP server was reachable at the URL the caller
-    /// supplied. A missing URL leaves this false. The server manager
-    /// handles startup independently of discovery.
     pub server_running: bool,
-    /// URL the caller asked us to probe. Echoed back so the frontend
-    /// does not need to keep two copies of the value in sync.
     pub server_url: Option<String>,
 }
 
 impl OpenCodeAvailability {
-    /// Construct the "binary not installed" empty state.
-    ///
-    /// Hand-rolled because `Default` would imply `installed = false`
-    /// is "valid forever"; this constructor exists so failure paths
-    /// inside [`check_opencode_availability`] can short-circuit
-    /// without manually filling every field, and so tests can assert
-    /// against a single canonical not-installed value.
     pub fn not_installed() -> Self {
         Self {
             installed: false,
@@ -127,9 +106,6 @@ pub async fn check_opencode_availability(server_url: Option<String>) -> OpenCode
     }
 }
 
-/// Resolve one prepared installation for availability, ordinary chat and managed
-/// workflows. Explicit overrides are authoritative, including invalid ones.
-/// Never run the OpenCode launcher to discover its target or install/update tools.
 pub(crate) async fn prepared_binary() -> Result<PathBuf, String> {
     let configured = std::env::var_os("CODEMUX_OPENCODE_BINARY").filter(|value| !value.is_empty());
     let path = configured
@@ -172,8 +148,6 @@ async fn resolve_prepared_binary(mut path: PathBuf) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("OpenCode requires an absolute prepared executable path".into());
     }
-    // Omarchy's wrapper runs `mise use -g` even for --version. Inspect it,
-    // then ask mise only for an already-installed target, with hooks disabled.
     if let Some(wrapper) = mise_launcher_kind(&path) {
         let mise = which::which("mise")
             .map_err(|_| "Cannot resolve the prepared OpenCode mise installation".to_string())?;
@@ -276,8 +250,6 @@ fn normalize_windows_npm_launcher_for_target(
     } else {
         parent.join("node_modules")
     };
-    // Preserve the selected installation, not whichever adjacent package exists
-    // first. The quoted literal target and package/bin metadata must all agree.
     for package in ["opencode-ai", "@opencode/cli"] {
         let package_dir = modules.join(package);
         let Some(text) = read_small_text(&package_dir.join("package.json"), 65536) else {
@@ -356,16 +328,12 @@ fn resolve_legacy_windows_dependency(
         ("aarch64", _) => &["opencode-windows-arm64"],
         _ => return Err(error()),
     };
-    // Only this selected package's nested dependencies and enclosing modules
-    // are eligible. Never walk arbitrary ancestors or try another PATH install.
     for root in [package_dir.join("node_modules"), modules.to_path_buf()] {
         for name in names {
             let directory = root.join(name);
             if !directory.exists() {
                 continue;
             }
-            // An installed but mismatched package is a broken selected install,
-            // not permission to use a different release or an enclosing copy.
             if dependencies.get(name).and_then(|value| value.as_str()) != Some(version) {
                 return Err(error());
             }
@@ -387,8 +355,6 @@ fn resolve_legacy_windows_dependency(
 
 fn read_small_text(path: &Path, limit: u64) -> Option<String> {
     use std::io::Read;
-    // Reject directories/devices/FIFOs before opening; a FIFO open can block
-    // even when a later handle-metadata check would reject it.
     let metadata = std::fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > limit {
         return None;
@@ -403,15 +369,10 @@ fn read_small_text(path: &Path, limit: u64) -> Option<String> {
     (text.len() as u64 <= limit).then_some(text)
 }
 
-/// Run `opencode --version` and pull the version token out of the
-/// first line. Returns `None` on any failure; spawn admission rejects an
-/// unknown version because it cannot establish project-config isolation.
 pub(crate) async fn probe_version(binary_path: &Path) -> Option<String> {
     probe_version_with_timeout(binary_path, PROBE_TIMEOUT).await
 }
 
-/// Starting a server needs a fresh, verified version. Real OpenCode releases
-/// can take longer on a busy runner than the quick availability probe allows.
 pub(crate) async fn probe_version_with_timeout(
     binary_path: &Path,
     timeout: Duration,
@@ -476,10 +437,6 @@ pub fn parse_version_output(stdout: &str) -> Option<String> {
     }
 }
 
-/// Treat any HTTP response (2xx, 4xx, 5xx) as "server is up" — the
-/// goal here is "is something listening", not "is the user
-/// authenticated". A network-level failure (connection refused, DNS,
-/// timeout) returns false.
 async fn probe_server(url: &str) -> bool {
     let client = match reqwest::Client::builder().timeout(PROBE_TIMEOUT).build() {
         Ok(c) => c,
@@ -652,7 +609,6 @@ mod tests {
                         "name": if mutation == "wrong-name" { "other" } else { "opencode-windows-x64" },
                         "version": if mutation == "wrong-version" { "1.18.35" } else { "1.14.31" }
                     }).to_string()).unwrap();
-                    // A valid enclosing copy must not mask a broken nested selection.
                     let enclosing = tmp.path().join("node_modules/opencode-windows-x64");
                     std::fs::create_dir_all(enclosing.join("bin")).unwrap();
                     std::fs::write(
@@ -697,7 +653,6 @@ mod tests {
         let (launcher, dependencies) = legacy_npm_fixture(tmp.path(), true, true);
         let regular = dependencies.join("opencode-windows-x64/bin/opencode.exe");
         let baseline = dependencies.join("opencode-windows-x64-baseline/bin/opencode.exe");
-        // Modern adjacent package must not steal this legacy launcher's selection.
         npm_fixture(tmp.path(), true, "@opencode/cli", "opencode2.cmd");
         assert_eq!(
             normalize_windows_npm_launcher_for_target(&launcher, "x86_64", true).unwrap(),
@@ -869,10 +824,7 @@ mod tests {
         for (output, expected) in [
             ("opencode 1.14.19\n", Some("1.14.19")),
             ("1.14.19", Some("1.14.19")),
-            // Some CLIs print a blank line before the banner when stdout
-            // is line-buffered.
             ("\n\nopencode 1.15.0\nthird line\n", Some("1.15.0")),
-            // Future-proofs against `opencode cli 1.14.19` style banners.
             ("opencode cli 1.14.19", Some("1.14.19")),
             ("", None),
             ("   \n  ", None),
@@ -956,9 +908,6 @@ mod tests {
         );
     }
 
-    /// Parent CI owns installation and environment isolation. Run this ignored
-    /// gate explicitly in separate processes for legacy/current and global/local
-    /// layouts; absent fixtures are errors, never an optional live-host skip.
     #[cfg(windows)]
     #[tokio::test]
     #[serial(opencode_path)]
@@ -983,8 +932,6 @@ mod tests {
             probe_version(&native).await.as_deref(),
             Some(expected.as_str())
         );
-        // Only the normalized native executable may run. In particular the
-        // legacy Node launcher creates a subprocess and cannot own our server.
         if expected == "1.14.31" {
             let dependency = native.parent().unwrap().parent().unwrap();
             let manifest: serde_json::Value = serde_json::from_str(
@@ -1051,7 +998,6 @@ mod tests {
             std::fs::read_to_string(&args).unwrap(),
             "which opencode --tool opencode"
         );
-        // A real mise shim is a symlink to mise; it requires no tool override.
         let shims = tmp.path().join("shims");
         std::fs::create_dir(&shims).unwrap();
         let shim = shims.join("opencode");
@@ -1166,7 +1112,6 @@ mod tests {
         }
         let reaped = !proc.exists();
         if !reaped {
-            // Failure-safe cleanup is confined to the PID emitted by this child.
             let _ = Command::new("/bin/kill")
                 .args(["-KILL", &pid.to_string()])
                 .status()
@@ -1203,7 +1148,6 @@ mod tests {
     #[serial(opencode_path)]
     async fn check_when_binary_missing_returns_not_installed() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        // Exclude inherited overrides as well as PATH; restore both on panic.
         let _env = EnvGuard::new(&[
             ("PATH", Some(tmp.path().as_os_str())),
             ("CODEMUX_OPENCODE_BINARY", None),
@@ -1223,9 +1167,6 @@ mod tests {
         let url = "http://192.0.2.1:1/".to_string();
         let av = check_opencode_availability(Some(url.clone())).await;
 
-        // Whether `installed` is true or false depends on the test
-        // host having opencode on PATH; we only care about the server
-        // probe result.
         assert_eq!(av.server_url, Some(url));
         assert!(!av.server_running);
     }
@@ -1233,11 +1174,6 @@ mod tests {
     #[tokio::test]
     #[serial(opencode_path)]
     async fn check_against_live_binary_when_present() {
-        // Live smoke: when this dev box has `opencode` on PATH, run
-        // the full discovery pipeline and assert the live binary
-        // reports a parseable version. Skipped (with a printed
-        // breadcrumb) on machines without opencode so the test
-        // remains green in CI / fresh worktrees.
         if which::which("opencode").is_err() {
             eprintln!(
                 "[opencode::discovery] skipping live-binary smoke — \
@@ -1249,9 +1185,6 @@ mod tests {
         let av = check_opencode_availability(None).await;
         assert!(av.installed, "expected installed=true on live host");
         assert!(av.binary_path.is_some(), "binary_path must be populated");
-        // Version should parse as something containing a dot — both
-        // the `1.14.19` and `1.14.19-canary.0` shapes the upstream
-        // banner can produce satisfy this.
         let version = av
             .version
             .as_ref()
@@ -1260,8 +1193,6 @@ mod tests {
             version.contains('.'),
             "version banner unexpectedly unparseable: {version:?}"
         );
-        // server_url remained None because we passed None — the
-        // server-probe branch is fully covered by the previous test.
         assert!(!av.server_running);
         assert_eq!(av.server_url, None);
     }

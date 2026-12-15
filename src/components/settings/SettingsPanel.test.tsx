@@ -6,7 +6,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Polyfill ResizeObserver for jsdom (used by Radix Slider)
 beforeAll(() => {
   if (typeof globalThis.ResizeObserver === "undefined") {
     globalThis.ResizeObserver = class {
@@ -16,8 +15,6 @@ beforeAll(() => {
     } as unknown as typeof ResizeObserver;
   }
 });
-
-// ── Mocks ──
 
 const mockSetShowSettings = vi.fn();
 const mockSetSidebarWidth = vi.fn();
@@ -91,7 +88,6 @@ vi.mock("@/stores/settings-store", () => {
     "diff.file_state": "expanded",
     "appearance.time_format": "system",
   };
-  // Built lazily: `mockSettingsSet` is hoisted below this factory.
   const state = () => ({
     set: mockSettingsSet,
     get: (key: string) => defaults[key] ?? "",
@@ -99,8 +95,6 @@ vi.mock("@/stores/settings-store", () => {
   });
   return {
     SETTINGS_DEFAULTS: defaults,
-    // `getState` too: the commit-message row resolves the Utility agent
-    // through `utilitySelectionFromStores()` while rendering.
     useSettingsStore: Object.assign(
       (sel: (s: Record<string, unknown>) => unknown) => sel(state()),
       { getState: state },
@@ -134,8 +128,6 @@ vi.mock("@/stores/auth-store", () => ({
     }),
 }));
 
-// The synced sound flag differs from `config.notification_sound_enabled`
-// above on purpose: the switches must follow the synced values.
 const syncedNotifications = { sound_enabled: false, desktop_enabled: true };
 
 vi.mock("@/stores/synced-settings-store", () => ({
@@ -162,7 +154,6 @@ vi.mock("@/stores/synced-settings-store", () => ({
   selectNotificationSoundEnabled: () => true,
   selectDesktopNotificationsEnabled: () => true,
   selectKeyboardShortcuts: () => ({}),
-  // Source Control shares the Git page.
   selectOpenPrLinksInBrowser: () => false,
 }));
 
@@ -191,8 +182,6 @@ vi.mock("@/tauri/commands", () => ({
     provider: "claude", models: [], effort_label_map: {},
   }),
   agentChatProviderHealth: vi.fn().mockResolvedValue({ status: "ready" }),
-  // Usage section — needed so switching to it renders rather than
-  // throwing on an undefined command wrapper.
   usageSummary: vi.fn().mockResolvedValue(null),
   usageExportCsv: vi.fn().mockResolvedValue(""),
   agentConnectorStatus: vi.fn().mockResolvedValue({ enabled: true, publicOrigin: null, listenerRunning: false, port: 4378, bindError: null,
@@ -200,7 +189,6 @@ vi.mock("@/tauri/commands", () => ({
   agentConnectorRevoke: vi.fn().mockResolvedValue(undefined),
   agentConnectorRevokeAll: vi.fn().mockResolvedValue(undefined),
   agentConnectorIssue: vi.fn().mockResolvedValue(undefined),
-  // Connections: no devices, Remote Access off.
   HOSTS_STATUS_CHANGED_EVENT: "hosts-status-changed",
   hostsStatusList: vi.fn().mockResolvedValue([]),
   hostsSshConfigHosts: vi.fn().mockResolvedValue([]),
@@ -214,10 +202,8 @@ vi.mock("@/tauri/commands", () => ({
   primeMcpRuntime: vi.fn().mockResolvedValue([]),
   usageRefreshQuota: vi.fn().mockResolvedValue({ quota: {}, statuses: [], refreshed_at_ms: 0 }),
   usagePriceOverrides: vi.fn().mockResolvedValue({}),
-  // Updates section: no devices, so only this computer is checked.
   hostsList: vi.fn().mockResolvedValue([]),
   getLocalDeviceName: vi.fn().mockResolvedValue("this-computer"),
-  // Sections that share a page with the ones above.
   discoverSourceControl: vi.fn().mockResolvedValue([]),
   listToolPermissions: vi.fn().mockResolvedValue({ rules: [], scope_errors: [] }),
   removeToolPermission: vi.fn().mockResolvedValue(undefined),
@@ -232,22 +218,6 @@ vi.mock("@/tauri/events", () => ({
   onCustomAcpCatalogChanged: vi.fn().mockResolvedValue(() => {}),
 }));
 vi.mock("./custom-acp-settings", () => ({ CustomAcpDetail: () => null }));
-
-// ── Model picker mock ──
-//
-// Settings rows that pick a CLI agent use `MultiProviderModelPicker`, pinned to the
-// providers their Rust backend can actually run (`build_resolver_argv`:
-// claude / codex / opencode). We mock the picker as a thin shell that:
-//   - surfaces `allowedProviders` as a data attribute so tests can pin
-//     the allowlist each row passes
-//   - fires a cross-provider change tuple on click (the LAST allowed
-//     provider, which is never the seeded one) so each row's test can
-//     prove both setters are invoked atomically.
-//
-// The picker's real internals (search, rail, error states, loading
-// skeletons, favorites) are covered by chat-side tests. Reusing the
-// real component in jsdom needs a full Radix Popover + cmdk environment
-// we don't control from this test.
 
 vi.mock("@/components/chat/pickers/MultiProviderModelPicker", () => ({
   MultiProviderModelPicker: ({
@@ -274,9 +244,6 @@ vi.mock("@/components/chat/pickers/MultiProviderModelPicker", () => ({
         data-model={model ?? ""}
         data-allowed={allowedKey}
         onClick={() => {
-          // Simulate flipping to a DIFFERENT provider so each test can
-          // verify the cli setter and the model setter fire atomically.
-          // A restricted picker switches within its own allowlist.
           const next = allowed ? allowed[allowed.length - 1]! : "opencode";
           onProviderModelChange(next, "anthropic/claude-3-5-sonnet");
         }}
@@ -311,7 +278,6 @@ describe("SettingsPanel", () => {
     for (const caption of ["PERSONAL", "AGENTS", "WORKSPACES", "TOOLS", "SYSTEM"]) {
       expect(within(nav).queryByText(caption)).toBeNull();
     }
-    // The nav column scrolls on its own on short windows; search stays put.
     const scroller = view.container.querySelector("nav")!.querySelector(".overflow-y-auto");
     expect(scroller).toContainElement(within(nav).getByRole("button", { name: "General" }));
     expect(scroller).not.toContainElement(view.getByRole("combobox", { name: "Search settings" }));
@@ -361,14 +327,9 @@ describe("SettingsPanel", () => {
   it("gives Usage a wide content column and everything else the reading measure", () => {
     const { container } = render(<SettingsView />);
 
-    // The shell is one tree with a per-section width, so locate the
-    // content wrapper by the padding it always carries.
     const wrapper = () =>
       container.querySelector("div.px-6.pt-3.pb-20") as HTMLElement;
 
-    // Default section (Account) is a form — reading measure. Every page
-    // starts at the same left edge, so moving between pages never slides
-    // the column sideways.
     expect(wrapper()).toHaveClass("max-w-3xl");
     expect(wrapper()).not.toHaveClass("mx-auto");
 
@@ -376,12 +337,10 @@ describe("SettingsPanel", () => {
       name: /^Usage$/i,
     });
     fireEvent.click(usageButtons[0]);
-    // Usage is a dashboard — wide column.
     expect(wrapper()).toHaveClass("max-w-[1400px]");
     expect(wrapper()).not.toHaveClass("mx-auto");
     expect(wrapper()).not.toHaveClass("max-w-3xl");
 
-    // Switching away restores the reading measure.
     const toolsButtons = within(container).getAllByRole("button", {
       name: /^Tools$/i,
     });
@@ -407,11 +366,6 @@ describe("SettingsPanel", () => {
   });
 });
 
-// ── Git section ──
-//
-// Both model rows use the shared `MultiProviderModelPicker` (mocked above);
-// here we only verify settings calls the right setters when it fires.
-
 describe("SettingsPanel — Git section", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -424,23 +378,14 @@ describe("SettingsPanel — Git section", () => {
 
   it("seeds the commit-message picker and pins it to the CLIs the generator can run", () => {
     openGitSection();
-    // ScrollArea may duplicate trees for measurement; every copy fires the
-    // same wiring, so the first match is the commit-message row.
     const picker = screen.getAllByTestId("multi-provider-model-picker")[0]!;
     expect(picker.getAttribute("data-provider")).toBe("claude");
-    // Cursor is a chat-only provider: it has no non-interactive mode,
-    // and an unrecognized cli silently falls through to the claude arm,
-    // which would run `claude` with a Cursor model slug.
     expect(picker.getAttribute("data-allowed")).toBe("claude,codex,opencode");
-    // Regression guard: the freeform "Model override" Input and the
-    // standalone CLI Select let the cli and model drift apart.
     expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Default")).not.toBeInTheDocument();
   });
 
   it("writes the commit-message cli AND model together", () => {
-    // Picking an OpenCode model while leaving the CLI on "claude" would
-    // crash the generator, so both fields must travel together.
     openGitSection();
     fireEvent.click(screen.getAllByTestId("multi-provider-model-picker")[0]!);
     expect(commands.setAiCommitMessageCli).toHaveBeenCalledWith("opencode");
@@ -495,7 +440,6 @@ describe("SettingsPanel — Appearance page", () => {
     ]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
-    // Theme picking happens in the command palette now: one row, two doors.
     expect(screen.getAllByRole("button", { name: /Change/ }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("button", { name: "Customize" }).length).toBeGreaterThan(0);
     for (const retired of [
@@ -509,7 +453,6 @@ describe("SettingsPanel — Appearance page", () => {
     }
 
     expect(screen.getByRole("group", { name: "Density" })).toHaveAccessibleDescription(/Only on this device/);
-    // Resource monitor syncs with the account, so it carries no mark.
     expect(
       screen.getByRole("switch", { name: "Resource monitor" }),
     ).not.toHaveAccessibleDescription(/Only on this device/);
@@ -638,7 +581,6 @@ describe("Settings footer navigation", () => {
     expect(input).toHaveAttribute("aria-invalid", "true");
     fireEvent.blur(input);
     expect(mockUpdateSyncedSetting).not.toHaveBeenCalled();
-    // The mocked store still holds "main", so the field snaps back to it.
     expect(input).toHaveValue("main");
     expect(input).not.toHaveAttribute("aria-invalid");
     view.unmount();
@@ -718,7 +660,6 @@ describe("Settings footer navigation", () => {
     const viewport = view.container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
     viewport.scrollTop = 400;
 
-    // Ctrl+, requests Settings without a section while it is already open.
     requestedSection = null;
     navigationVersion += 1;
     view.rerender(<SettingsView />);
@@ -740,8 +681,6 @@ describe("Settings footer navigation", () => {
     expect(view.getByText("100 MB")).toBeInTheDocument();
     expect(view.queryByText(/agent sessions/)).toBeNull();
     const [lines] = view.getAllByRole("slider");
-    // jsdom has no layout: give the track a 360px width so pointer
-    // positions map onto the 1,000–50,000 range.
     const track = lines.closest('[data-slot="slider"]') as HTMLElement;
     track.getBoundingClientRect = () =>
       ({ left: 0, right: 360, width: 360, top: 0, bottom: 10, height: 10, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
@@ -797,14 +736,11 @@ describe("Settings section tracking", () => {
       const current = () => within(onThisPage).getByRole("button", { current: "location" });
       const scrollArea = view.container.querySelector<HTMLElement>('[data-slot="scroll-area"]')!;
       const viewport = scrollArea.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
-      // The deep link holds Terminal while the scroll it caused settles.
       await waitFor(() => expect(current()).toHaveTextContent("Terminal"));
       fireEvent.scroll(viewport);
       await new Promise((resolve) => requestAnimationFrame(resolve));
       expect(current()).toHaveTextContent("Terminal");
 
-      // A thumb drag starts on the scrollbar, outside the viewport. jsdom
-      // has no layout, so the scroll then reads as the bottom: Browser.
       fireEvent.pointerDown(scrollArea);
       fireEvent.scroll(viewport);
       await waitFor(() => expect(current()).toHaveTextContent("Browser"));
@@ -949,7 +885,6 @@ describe("Settings → Projects", () => {
     ];
     render(<SettingsView />);
 
-    // Defaults to the active workspace's project.
     await waitFor(() => expect(commands.getProjectScriptsForReview).toHaveBeenCalledWith("/tmp/proj"));
     const picker = screen.getByRole("combobox", { name: "Project" });
     expect(picker).toHaveTextContent("proj");
@@ -1003,7 +938,6 @@ describe("Settings → Projects", () => {
       run: null,
       worktree_includes: [],
     }, "fixture-selected-project");
-    // Every field carries a hidden note; only the one just saved shows.
     const visibleNotes = () =>
       screen.getAllByText("Saved").filter((el) => !el.closest("[aria-hidden='true']"));
     await waitFor(() => expect(visibleNotes()).toHaveLength(1));
@@ -1146,7 +1080,6 @@ describe("Settings → Projects", () => {
     await waitFor(() => expect(mockToastError).toHaveBeenCalled());
     expect(mockToastError.mock.calls[0][0]).toBe("Couldn't save proj's scripts");
 
-    // Still dirty: the next blur tries again.
     fireEvent.blur(run);
     expect(commands.setProjectScripts).toHaveBeenCalledTimes(2);
   });
@@ -1168,10 +1101,7 @@ describe("Settings → Agent page", () => {
           /Only on this device/,
         );
       }
-      // Codemux no longer writes `.mcp.json` into workspaces, so there is
-      // nothing to turn off.
       expect(screen.queryByRole("switch", { name: "Auto-configure MCP for workspaces" })).toBeNull();
-      // Checkpoints sync with the account, so they carry no mark.
       expect(
         screen.getByRole("switch", { name: "Per-turn revert checkpoints" }),
       ).not.toHaveAccessibleDescription(/Only on this device/);
@@ -1226,8 +1156,6 @@ describe("Settings → Agent page", () => {
   });
 });
 
-// ── Settings search ──
-
 describe("Settings search", () => {
   beforeEach(async () => {
     cleanup();
@@ -1273,14 +1201,12 @@ describe("Settings search", () => {
     expect(within(results).getByRole("group", { name: "Appearance" })).toBeInTheDocument();
     expect(within(results).getByRole("option", { name: /Show git stats/ }))
       .toHaveAttribute("aria-selected", "true");
-    // The nav is replaced while searching.
     expect(within(view.container.querySelector("nav")!).queryByRole("button", { name: "General" })).toBeNull();
 
     fireEvent.keyDown(searchField(view), { key: "Enter" });
 
     expect(view.getByRole("button", { name: "Appearance" })).toHaveAttribute("aria-current", "page");
     expect(searchField(view)).toHaveValue("");
-    // The row search named is lit once the page has painted.
     await waitFor(() =>
       expect(
         view.getByText("Show git stats").closest("[data-settings-row]"),
@@ -1291,8 +1217,6 @@ describe("Settings search", () => {
 
   it("scrolls the nav to the page a result opened", () => {
     const view = render(<SettingsView />);
-    // jsdom has no layout: the nav shows y 100–500 and the About row sits at
-    // y 900–932, below the fold.
     const scroller = within(view.container.querySelector("nav")!)
       .getByRole("button", { name: "General" })
       .closest<HTMLElement>(".overflow-y-auto")!;
@@ -1317,7 +1241,6 @@ describe("Settings search", () => {
     fireEvent.keyDown(searchField(view), { key: "Enter" });
 
     expect(view.getByRole("button", { name: "System" })).toHaveAttribute("aria-current", "page");
-    // 932 − 500, plus the 12px margin.
     expect(scrollTop).toBe(444);
     rects.mockRestore();
     view.unmount();
@@ -1357,7 +1280,6 @@ describe("Settings search", () => {
     fireEvent.keyDown(document.body, { key: "/" });
     expect(field).toHaveFocus();
 
-    // "/" typed into another field is text, not a shortcut.
     const other = document.createElement("input");
     document.body.appendChild(other);
     other.focus();
@@ -1367,17 +1289,12 @@ describe("Settings search", () => {
     view.unmount();
   });
 
-  // Every gate combination: the mixed rows are the only ones that prove
-  // each gate on its own (Skills sync is gated on both).
   it.each([
     { agentChat: true, signedIn: true },
     { agentChat: false, signedIn: true },
     { agentChat: true, signedIn: false },
     { agentChat: false, signedIn: false },
   ])("finds every searchable row on its rendered page (Agent Chat: $agentChat, signed in: $signedIn)", async ({ agentChat, signedIn }) => {
-    // The index stands in for pages that are not rendered, so a renamed row
-    // must be renamed here too or search lands on the top of the page. The
-    // check uses the same lookup navigation does, not just any text match.
     const { useFeatureFlags } = await import("@/stores/feature-flags");
     useFeatureFlags.setState({ enableAgentChat: agentChat });
     mockSignedIn = signedIn;
@@ -1392,7 +1309,6 @@ describe("Settings search", () => {
       navigationVersion++;
       view.rerender(<SettingsView />);
       for (const entry of searchable.filter((result) => result.section === section)) {
-        // Some pages fill in after an async load (Presets).
         await waitFor(() =>
           expect(
             revealSettingsAnchor(view.container, entry.label),

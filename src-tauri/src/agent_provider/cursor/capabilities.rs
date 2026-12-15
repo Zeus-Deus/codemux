@@ -1,11 +1,3 @@
-//! Runtime capability discovery for Cursor Agent.
-//!
-//! Cursor's ACP server is the source of truth.  The provider deliberately
-//! carries no maintained model catalogue: every refresh asks the installed
-//! CLI for `cursor/list_available_models`, then projects each model's ACP
-//! session config options onto Codemux's existing reasoning, context, fast,
-//! and thinking controls.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,9 +55,6 @@ impl CursorCapabilityCache {
         &self,
         binary_path: &Path,
     ) -> Result<ProviderChatCapabilities, HarvestError> {
-        // Hold the mutex through harvest: capability refreshes are rare and
-        // this makes concurrent picker mounts a single-flight operation
-        // instead of spawning duplicate Cursor ACP processes.
         let mut cached = self.inner.lock().await;
         if let Some(entry) = cached.as_ref() {
             if entry.harvested_at.elapsed() < CAPABILITY_CACHE_TTL {
@@ -80,8 +69,6 @@ impl CursorCapabilityCache {
         Ok(fresh)
     }
 
-    /// The last harvested catalog, whatever its age. Never harvests, and
-    /// reads nothing while a harvest holds the cache.
     pub fn cached(&self) -> Option<ProviderChatCapabilities> {
         let cached = self.inner.try_lock().ok()?;
         cached.as_ref().map(|entry| entry.capabilities.clone())
@@ -198,8 +185,6 @@ fn build_capabilities(entries: Vec<AvailableModel>) -> ProviderChatCapabilities 
         effort_label_map,
         permission_modes: cursor_permission_modes(),
         default_permission_mode: Some("agent".into()),
-        // ACP config options can be changed on a live session; Codemux sends
-        // the selected mode with the next turn rather than restarting Cursor.
         permission_granularity: EffortGranularity::PerTurn,
     }
 }
@@ -260,8 +245,6 @@ fn model_from_options(id: String, label: String, options: &[Value]) -> ChatModel
         supports_thinking_toggle,
         supports_fast_mode,
         service_tiers: vec![],
-        // Cursor's ACP initialize response advertises image prompts globally.
-        // The extension does not currently narrow this per model.
         supports_images: true,
         sub_provider: None,
         is_free: false,
@@ -288,9 +271,6 @@ pub(crate) fn cursor_permission_modes() -> Vec<PermissionModeOption> {
 
 fn dynamic_effort_label_map(entries: &[AvailableModel]) -> HashMap<String, String> {
     let mut labels = HashMap::new();
-    // Prefer an actual effort/reasoning label (for example "None") over a
-    // synthesized thinking-toggle label (for example "Off"), regardless of
-    // model catalogue order.
     for entry in entries {
         if let Some(effort) = find_effort_option(&entry.config_options) {
             for (value, label) in select_entries(effort) {
@@ -419,7 +399,6 @@ fn normalize_effort(value: impl AsRef<str>) -> Option<String> {
         "high" => Some("high".into()),
         "max" => Some("max".into()),
         "xhigh" | "extra_high" => Some("xhigh".into()),
-        // Preserve new provider-defined levels instead of filtering them out.
         _ => Some(normalized),
     }
 }

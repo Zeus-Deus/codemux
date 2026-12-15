@@ -78,8 +78,6 @@ for line in sys.stdin:
 }
 pub(crate) fn wire(root: &std::path::Path) -> Vec<Value> {
     let log = std::fs::read_to_string(root.join("wire.jsonl")).unwrap_or_default();
-    // The fixture may be mid-append, and a reader can see part of a write.
-    // Only newline-terminated records are complete; a later read sees the rest.
     let complete = log.rfind('\n').map_or("", |end| &log[..end]);
     complete
         .lines()
@@ -317,7 +315,7 @@ async fn chatgpt_retry_after_retirement_reacquires_runtime_admission() {
         .await
         .unwrap();
         let state = root.join("state.json");
-        let saved = std::fs::read(&state).unwrap(); // Synthetic fixture credentials only.
+        let saved = std::fs::read(&state).unwrap();
         std::fs::write(&state, b"temporary invalid fixture state").unwrap();
         let mut input = super::tests::queued("retry").input;
         input.text = "retry".into();
@@ -353,8 +351,6 @@ async fn chatgpt_retry_after_retirement_reacquires_runtime_admission() {
 }
 
 
-/// The executable gates only replacement initialize. All session-map checks,
-/// eviction, independent notification-driven queue drain and shutdown are real.
 #[tokio::test]
 async fn chatgpt_renewal_cannot_be_evicted_by_auto_resume_or_start() {
     use crate::agent_provider::{AgentProvider, StartSessionInput};
@@ -396,8 +392,6 @@ async fn chatgpt_renewal_cannot_be_evicted_by_auto_resume_or_start() {
             }
         }).await.expect("replacement must enter the real initialize gate");
 
-        // Poll the actual provider path while renewal owns outbound. Auto-resume
-        // repeats its has_session check exactly as ensure_live_session does.
         let mut resume = Box::pin(async {
             if direct_start || (!provider.has_session(&thread).await
                 && !provider.has_session(&thread).await) {
@@ -432,7 +426,6 @@ async fn chatgpt_renewal_cannot_be_evicted_by_auto_resume_or_start() {
         } else {
             resume_result.is_ok()
         };
-        // Always clean up before assertions, including the baseline's eviction.
         provider.stop_session(thread.clone()).await.unwrap();
         session.shutdown().await;
         let stopped = !session.child().await.is_alive();
@@ -500,10 +493,6 @@ async fn chatgpt_dead_child_recovery_preserves_generic_and_managed_provider_path
 }
 
 
-/// Scheduling-only equivalent of GitTurnDispatchCheckpoint's timeline gate:
-/// session::enqueue_or_send owns outbound before prepare; prepare retains the
-/// timeline until commit/abort (commands/agent_chat.rs:1435-1467). No AppHandle,
-/// global DB, native UI, or checkpoint implementation is replaced in production.
 #[derive(Debug)]
 struct DispatchTimelineFixture {
     timeline: Arc<Mutex<()>>,
@@ -550,8 +539,6 @@ async fn chatgpt_checkpoint_dispatch_revert_and_duplicate_start_do_not_deadlock(
     provider.start_session(input.clone()).await.unwrap();
     let session = provider.sessions.read().await.get(&thread).unwrap().clone();
     let timeline = Arc::new(Mutex::new(()));
-    // Revert owns timeline before reading provider.turn_active, exactly as
-    // agent_chat_revert_turn_checkpoint does at commands/agent_chat.rs:1749-1750.
     let timeline_guard = timeline.clone().lock_owned().await;
     let checkpoint = Arc::new(DispatchTimelineFixture {
         timeline, prepared: Mutex::new(None),
@@ -600,7 +587,6 @@ async fn chatgpt_checkpoint_dispatch_revert_and_duplicate_start_do_not_deadlock(
 }
 
 
-/// Await the production watchdog event, not a sleep chosen to guess its timing.
 async fn timeline_wait_for_dead_session(
     events: &mut broadcast::Receiver<ProviderRuntimeEvent>, thread: &ThreadId,
 ) {
@@ -637,9 +623,6 @@ async fn chatgpt_duplicate_start_rechecks_exact_arc_after_outbound_wait() {
     timeline_wait_for_dead_session(&mut events, &thread).await;
     assert!(old.is_dead());
 
-    // Prebuild a real replacement at the same logical thread in an independent
-    // map. Publishing its Arc is the only scheduling fixture seam: it models a
-    // competing rebuild while the candidate waits for the OLD outbound owner.
     let mut donor = CodexAgentProvider::new(config);
     donor.chatgpt_owner = Some(owner.clone());
     donor.start_session(input.clone()).await.unwrap();
@@ -650,7 +633,6 @@ async fn chatgpt_duplicate_start_rechecks_exact_arc_after_outbound_wait() {
     let changed = if let Ok(mut map) = provider.sessions.try_write() {
         map.insert(thread.clone(), replacement.clone()); true
     } else { false };
-    // Drop the future on RED to release the original map owner before cleanup.
     let mut start = Some(start);
     if !changed { start.take(); }
     drop(outbound);
@@ -694,8 +676,6 @@ async fn chatgpt_duplicate_start_retries_removed_binding_while_stop_waits() {
     assert!(matches!(futures_util::poll!(start.as_mut()), Poll::Pending));
     let mut stop = Box::pin(provider.stop_session(thread.clone()));
     assert!(matches!(futures_util::poll!(stop.as_mut()), Poll::Pending));
-    // Stop must unbind before waiting for shutdown's outbound gate. A duplicate
-    // carrying a now-obsolete live Arc must retry the empty map, not reject it.
     let unbound = provider.sessions.try_read().ok()
         .is_some_and(|map| !map.contains_key(&thread));
     let mut start = Some(start);
@@ -746,7 +726,6 @@ async fn chatgpt_retained_send_cannot_revive_session_after_stop() {
     let outbound = retained.lifecycle_guard().await;
     let mut stop = Box::pin(provider.stop_session(thread.clone()));
     assert!(matches!(futures_util::poll!(stop.as_mut()), Poll::Pending));
-    // This send already holds the old Arc and waits behind shutdown's gate.
     let mut send = Box::pin(retained.enqueue_or_send(super::tests::queued("late").input));
     assert!(matches!(futures_util::poll!(send.as_mut()), Poll::Pending));
     drop(outbound);
@@ -759,7 +738,6 @@ async fn chatgpt_retained_send_cannot_revive_session_after_stop() {
     let closed = matches!(retained.state.lock().await.status, SessionStatus::Closed);
     let lease_released = retained.runtime_lease.lock().await.is_none();
     let child_dead = !retained.child().await.is_alive();
-    // Clean up even if the regression has resurrected an unmapped session.
     retained.shutdown().await;
     assert!(sent.is_err() && closed && lease_released && child_dead);
     assert!(!provider.sessions.read().await.contains_key(&thread));
@@ -1014,7 +992,6 @@ async fn orchestration_message_codex_machine_send_keeps_provider_hold_and_held_i
     {
         let mut state=session.state.lock().await;
         state.active_turn=None;state.status=SessionStatus::Ready;
-        // Exercise a stale drain even if its provider hold was lost.
         state.queue_hold=Default::default();state.queued_turns.push_back(queued);
     }
     session.drain_queue().await;
@@ -1023,8 +1000,6 @@ async fn orchestration_message_codex_machine_send_keeps_provider_hold_and_held_i
     session.shutdown().await.unwrap();
 }
 
-// These adapter tests exercise callback lifetime with a controllable host.
-// Native orchestration now enters through the authenticated dispatcher.
 fn native_host_registry(host: Arc<dyn crate::mcp::registry::HostTools>) -> McpRegistry {
     let registry=McpRegistry::new();registry.set_host_tools(host.clone());
     registry.set_native_delegation_handler(Arc::new(move|actor,name,args,call_id|{

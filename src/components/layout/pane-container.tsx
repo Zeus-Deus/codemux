@@ -13,9 +13,6 @@ interface Props {
   workspace: WorkspaceSnapshot;
 }
 
-// #127: memo is effective because setAppState performs structural sharing, so
-// the `workspace` snapshot keeps a stable ref across backend ticks when nothing
-// in it changed — shallow compare then skips the whole pane-tree render.
 export const PaneContainer = memo(function PaneContainer({ workspace }: Props) {
   const mobile = useMobileLayout();
   const activeSurface = workspace.surfaces.find(
@@ -23,9 +20,6 @@ export const PaneContainer = memo(function PaneContainer({ workspace }: Props) {
   );
   const surfaceId = activeSurface?.surface_id ?? "";
   const zoomRequest = usePaneZoomStore((s) => s.zoomedPaneBySurface[surfaceId]);
-  // A zoom only holds while its pane is the active one in a real split. Moving
-  // focus elsewhere, closing the pane, or collapsing the split back to one
-  // pane all end it, so a later return to that pane never re-zooms by surprise.
   const zoomedPaneId =
     zoomRequest &&
     activeSurface?.root.kind === "split" &&
@@ -52,8 +46,6 @@ export const PaneContainer = memo(function PaneContainer({ workspace }: Props) {
         isSurfaceRoot
         zoomedPaneId={zoomedPaneId}
       />
-      {/* The other panes are only hidden, so say so, and give the mouse a
-          way back to the split. */}
       {zoomedPaneId && (
         <button
           type="button"

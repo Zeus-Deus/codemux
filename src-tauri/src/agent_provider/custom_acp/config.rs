@@ -1,4 +1,3 @@
-//! Local launch definitions. Environment values never appear in listing DTOs.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 

@@ -52,25 +52,6 @@ function downloadTheme(theme: ThemeDefinition) {
   URL.revokeObjectURL(url);
 }
 
-/**
- * The Theme Studio — a modal over whatever you were on, not a rail.
- *
- * Three things it deliberately does differently from the sheet it replaced:
- *
- *  - **It is a centered modal, so the surface behind stays mounted.** Opened
- *    from Settings ▸ Appearance, Esc returns you to Appearance rather than to
- *    the home screen. The command palette mounts inside Settings for the same
- *    reason — see `openCommandPaletteWith`.
- *  - **It does not touch the running app.** The old sheet applied the
- *    candidate to the real root and reverted on close, which meant a 380px
- *    column of form and an app you had to look past. The preview is now a
- *    panel inside the modal ({@link ThemePreviewShell}), so cancelling has
- *    nothing to undo and the preview can show a diff and a terminal — the
- *    surfaces a palette is actually judged on.
- *  - **Generate and Import are the only two tabs.** Hand-editing roles is the
- *    rare path; as a third peer it turned a two-way choice into a three-way
- *    one, so it is a link at the foot of the left column.
- */
 export function ThemeStudio() {
   const request = useUIStore((state) => state.themeStudio);
   const close = useUIStore((state) => state.closeThemeStudio);
@@ -103,8 +84,6 @@ function StudioBody({
   const updateSettings = useSyncedSettingsStore((state) => state.updateSettings);
   const customThemes = useMemo(() => parseCustomThemes(customPayloads), [customPayloads]);
 
-  // Seeded once per open — the Dialog remounts this body for every request,
-  // so the request is genuinely initial state rather than a prop to re-sync.
   const seed = useMemo(() => {
     if ("copyTheme" in request && request.copyTheme) {
       const copy = request.copyTheme;
@@ -140,8 +119,6 @@ function StudioBody({
       background: fromSeeds ? normalizeColor(editing.seeds!.background) ?? "#11161a" : "#11161a",
       accent: fromSeeds ? normalizeColor(editing.seeds!.accent) ?? "#e8956a" : "#e8956a",
       roleDraft: editing,
-      // An imported or hand-edited theme has no seeds to reopen from, so the
-      // only honest editor for it is the role list.
       rolesOpen: !fromSeeds,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -176,16 +153,12 @@ function StudioBody({
     return parseCustomTheme({ ...roleDraft, id: editingThemeId ?? roleDraft.id, label });
   }, [editingThemeId, label, roleDraft]);
 
-  /** What Save writes, and what the preview panel paints. */
   const candidate = rolesOpen
     ? editedTheme
     : tab === "generate"
       ? generatedTheme
       : imported?.theme ?? null;
 
-  /** Parse on paste. There is no Parse button: the result sentence — the
-   *  format and the count — is the feedback, and waiting for a click to show
-   *  it just delays the only thing worth knowing. */
   const readSource = useCallback((text: string, fallbackLabel?: string) => {
     setImportText(text);
     if (text.trim() === "") {
@@ -229,8 +202,6 @@ function StudioBody({
     onClose();
   };
 
-  /** The saved theme this session is editing, if any. Export and delete only
-   *  mean something once a theme exists on disk. */
   const savedTheme = editingThemeId
     ? customThemes.find((theme) => theme.id === editingThemeId) ?? null
     : null;
@@ -246,7 +217,6 @@ function StudioBody({
         theme: removingActive ? "default" : settings.appearance.theme,
       },
     }).catch(console.error);
-    // Deleting what the app is wearing has to leave it wearing something.
     if (removingActive) applyTheme(BUILT_IN_THEMES[0]!);
     onClose();
   };
@@ -331,7 +301,6 @@ function StudioBody({
         </Button>
       </div>
 
-      {/* Body */}
       <div className="flex min-h-0 flex-1">
         <div key={rolesOpen ? "roles" : tab} data-studio-editor className="flex w-82.5 flex-none flex-col gap-4 overflow-y-auto border-r border-line px-5 py-4">
           {rolesOpen ? (
@@ -377,7 +346,6 @@ function StudioBody({
           />
         </div>
 
-        {/* Live preview — the reason the modal is 1000px wide */}
         <div data-studio-preview className="flex min-w-0 flex-1 flex-col gap-2.5 bg-background px-5 py-4">
           <div className="flex flex-none items-center gap-2.5">
             <Eyebrow>
@@ -396,7 +364,6 @@ function StudioBody({
         </div>
       </div>
 
-      {/* Footer */}
       <div data-studio-actions className="flex flex-none items-center gap-2.5 px-5 pt-3 pb-4">
         <span className="flex-1 text-label text-subtle-foreground">
           Applies to shell, terminal, code and editor.
@@ -438,8 +405,6 @@ function StudioBody({
     </DialogContent>
   );
 }
-
-// ── Left column: Generate ────────────────────────────────────────────────
 
 function GenerateColumn({
   label,
@@ -484,12 +449,6 @@ function GenerateColumn({
   );
 }
 
-/**
- * The solved palette plus the contrast it actually achieved.
- *
- * The generator's claim is that it solves contrast for you; printing the two
- * ratios is what makes that checkable rather than a promise.
- */
 function SolvedRoles({ theme }: { theme: ThemeDefinition }) {
   const swatches = [
     theme.roles.background, theme.roles.sidebar, theme.roles.card, theme.roles.border,
@@ -504,8 +463,6 @@ function SolvedRoles({ theme }: { theme: ThemeDefinition }) {
         <span className="font-mono text-caption text-muted-foreground">
           {THEME_ROLES.length} tokens
         </span>
-        {/* Which way the palette was solved, decided by the background you
-            typed rather than by a switch you have to find. */}
         <span className="font-mono text-caption text-subtle-foreground">
           · {theme.scheme}
         </span>
@@ -549,8 +506,6 @@ function ContrastReadout({ theme }: { theme: ThemeDefinition }) {
     </div>
   );
 }
-
-// ── Left column: Import ──────────────────────────────────────────────────
 
 function ImportColumn({
   sourceKind,
@@ -648,13 +603,6 @@ function ImportColumn({
   );
 }
 
-/**
- * The roles the source didn't carry, which Codemux invented.
- *
- * Listed rather than counted because "22 of 24" doesn't tell you *which* two
- * are ours — and those are exactly the ones worth a look before you apply it.
- * Capped, with the remainder stated rather than silently dropped.
- */
 function DerivedRoles({ result }: { result: ThemeImportResult }) {
   const SHOWN = 4;
   const shown = result.derived.slice(0, SHOWN);
@@ -688,8 +636,6 @@ function DerivedRoles({ result }: { result: ThemeImportResult }) {
     </div>
   );
 }
-
-// ── Left column: role editor ─────────────────────────────────────────────
 
 function RoleEditorColumn({
   draft,
@@ -743,8 +689,6 @@ function RoleEditorColumn({
     </>
   );
 }
-
-// ── Shared bits ──────────────────────────────────────────────────────────
 
 function ColumnLabel({ children }: { children: React.ReactNode }) {
   return <span className="text-caption font-medium text-subtle-foreground">{children}</span>;

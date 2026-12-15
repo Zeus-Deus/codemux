@@ -42,7 +42,6 @@ describe("IssuePickerPanel", () => {
     const { container, view } = renderPanel();
     expect(view.getByText("Open Issues")).toBeInTheDocument();
     expect(view.getByPlaceholderText("Search issues...")).toBeInTheDocument();
-    // Skeleton rows pulse (gated on motion-safe)
     expect(container.querySelectorAll('[class*="animate-pulse"]').length).toBeGreaterThan(0);
   });
 

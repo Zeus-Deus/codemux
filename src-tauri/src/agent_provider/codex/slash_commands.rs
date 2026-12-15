@@ -1,5 +1,3 @@
-//! TUI actions with a real app-server equivalent. Do not send these as prompts.
-
 use serde_json::{json, Value};
 
 use crate::agent_provider::claude::slash_commands::ProviderSlashCommand;

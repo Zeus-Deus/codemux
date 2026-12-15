@@ -13,10 +13,6 @@ use codemux_lib::dialog_preflight;
 
 #[tokio::test]
 async fn preflight_distinguishes_missing_backends_from_cancel() {
-    // ── 1. No portal, no zenity → actionable error ───────────────
-    // Point the session bus somewhere dead and strip PATH so neither
-    // backend can be found. This replicates a minimal i3/Arch setup
-    // (no xdg-desktop-portal running, zenity not installed).
     std::env::set_var(
         "DBUS_SESSION_BUS_ADDRESS",
         "unix:path=/nonexistent/codemux-preflight-test",
@@ -35,9 +31,6 @@ async fn preflight_distinguishes_missing_backends_from_cancel() {
         "error must name the installable fixes, got: {error}"
     );
 
-    // ── 2. zenity alone satisfies the preflight ──────────────────
-    // rfd falls back to spawning zenity when the portal call fails,
-    // so a present zenity binary means dialogs can open.
     let dir = tempfile::tempdir().expect("tempdir");
     let fake_zenity = dir.path().join("zenity");
     std::fs::write(&fake_zenity, "#!/bin/sh\nexit 0\n").expect("write fake zenity");

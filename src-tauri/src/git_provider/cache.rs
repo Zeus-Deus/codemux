@@ -36,16 +36,12 @@ impl<V: Clone> Default for TtlCache<V> {
 }
 
 impl<V: Clone> TtlCache<V> {
-    /// Free function form (rather than `Default::default`) so a static
-    /// can be declared as `LazyLock::new(TtlCache::new)`.
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Cached value when one is younger than `ttl`, otherwise the result
-    /// of `fetch` (stored on success only).
     pub fn get_or_fetch<E>(
         &self,
         key: &str,
@@ -57,10 +53,6 @@ impl<V: Clone> TtlCache<V> {
                 if entry.fetched_at.elapsed() < ttl {
                     return Ok(entry.value.clone());
                 }
-                // Drop it now rather than leaving it to be overwritten:
-                // the fetch below may fail, and a stale value must not
-                // sit in the map holding its payload alive until the
-                // next *successful* call for that key.
                 entries.remove(key);
             }
         }
@@ -78,9 +70,6 @@ impl<V: Clone> TtlCache<V> {
         Ok(fresh)
     }
 
-    /// Drop every entry whose key starts with `prefix`. Keys are built
-    /// path-first, so this is how a single repository's entries are
-    /// dropped without disturbing another's.
     pub fn invalidate_prefix(&self, prefix: &str) {
         if let Ok(mut entries) = self.entries.lock() {
             entries.retain(|key, _| !key.starts_with(prefix));
@@ -138,13 +127,9 @@ mod tests {
         assert!(cache
             .get_or_fetch("k", LIST_TTL, || Err::<u32, String>("boom".into()))
             .is_err());
-        // The failed lookup left nothing behind, so the next call runs.
         assert_eq!(cache.get_or_fetch("k", LIST_TTL, || Ok::<u32, String>(3)), Ok(3));
     }
 
-    /// An expired entry is dropped when it is read, not left to be
-    /// overwritten by a later success that may never come — a repository
-    /// the user removed would otherwise hold its payload forever.
     #[test]
     fn an_expired_entry_is_evicted_even_when_the_refetch_fails() {
         let cache: TtlCache<u32> = TtlCache::new();
@@ -165,7 +150,6 @@ mod tests {
 
         cache.invalidate_prefix("/repo-a|");
 
-        // Repo A refetches; repo B still serves its cached value.
         assert_eq!(
             cache.get_or_fetch("/repo-a|1", LIST_TTL, || Ok::<u32, String>(99)),
             Ok(99)

@@ -50,8 +50,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manager = Arc::new(OpenCodeServerManager::new());
     let provider = OpenCodeAgentProvider::new(manager, OpenCodeProviderConfig::default());
 
-    // Subscribe to the global event stream BEFORE start_session so we
-    // catch the SessionConfigured event.
     let mut events = provider.event_stream();
 
     let thread_id = ThreadId(format!("smoke-{}", uuid::Uuid::new_v4()));

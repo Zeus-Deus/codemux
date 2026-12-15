@@ -1,7 +1,3 @@
-//! The user's approvals of MCP servers a project's own files define (see
-//! `mcp::project_trust`). Device-local and never synced. Kept out of the
-//! generic settings table so paired devices, which may read settings,
-//! never see the fingerprints or project paths.
 use super::*;
 
 pub(super) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -43,7 +39,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Forget an approval. Returns whether there was one.
     pub fn revoke_mcp_project_approval(&self, fingerprint: &str) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM mcp_project_approvals WHERE fingerprint=?1", [fingerprint])

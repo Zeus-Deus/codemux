@@ -1,19 +1,8 @@
-/**
- * A plugin page this device opens when Codemux starts. Kept on the device in
- * localStorage, never synced. It names the installation, which the host
- * derives from the plugin id *and* its source, so another publisher's plugin
- * with the same id never inherits it; reinstalling from the same source keeps
- * the same installation. Anything missing, failed or not allowed starts the
- * usual way, so a broken plugin never stands between the person and their
- * work.
- */
 import type { PluginInstallation } from "./contract";
 import { isPluginActive } from "./model";
 
 export interface PluginStartPage {
-  /** Null only in a preference saved before installations were recorded. */
   readonly installationId: string | null;
-  /** The manifest id, kept to resolve an older preference without guessing. */
   readonly pluginId: string;
   readonly viewId: string;
 }
@@ -54,18 +43,12 @@ function safeStorage(): Storage | null {
   }
 }
 
-/** The preference for one installation's page. */
 export const pluginStartPageFor = (installation: PluginInstallation, viewId: string): PluginStartPage => ({
   installationId: installation.installationId,
   pluginId: installation.manifest.id,
   viewId,
 });
 
-/**
- * The installation a preference names. An older preference saved only the
- * plugin id; it resolves only while exactly one installed plugin has that id
- * (any state), so two sources never get confused.
- */
 export function pluginStartPageInstallationId(
   preference: PluginStartPage | null,
   installations: ReadonlyArray<PluginInstallation>,
@@ -83,17 +66,13 @@ export type PluginStartPageResolution =
       readonly kind: "open";
       readonly installationId: string;
       readonly viewId: string;
-      /** An older preference resolved; save this so it stops depending on the plugin id. */
       readonly upgraded: PluginStartPage | null;
     };
 
-/** Waits only while the plugin list is loading; everything else falls back at once. */
 export function resolvePluginStartPage(input: {
   readonly preference: PluginStartPage | null;
   readonly catalogue: "pending" | "ready" | "unavailable";
-  /** Every installation in the catalogue, runnable or not. */
   readonly installations: ReadonlyArray<PluginInstallation>;
-  /** Safe mode: no plugin page opens. */
   readonly executionDisabled: boolean;
 }): PluginStartPageResolution {
   const { preference } = input;

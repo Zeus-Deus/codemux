@@ -1,4 +1,3 @@
-//! App-owned cross-host tasks. Consent is local UI state, never MCP metadata.
 pub mod app;
 pub(crate) mod authority;
 pub mod commands;

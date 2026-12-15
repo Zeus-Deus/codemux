@@ -1,4 +1,3 @@
-//! Hermes identity and cleanup holds deliberately outlive local chat deletion.
 use super::*;
 use crate::agent_provider::hermes::binding::Binding;
 
@@ -12,8 +11,6 @@ pub(super) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 impl DatabaseStore {
-    /// Archive restore creates a new workspace identity. Reattach only local
-    /// history at the exact retained cwd; native identity/cleanup holds stay intact.
     pub fn restore_hermes_chat_history(
         &self,
         old: &str,
@@ -24,8 +21,6 @@ impl DatabaseStore {
         conn.execute("UPDATE agent_chat_sessions SET workspace_id=?2 WHERE workspace_id=?1 AND cwd=?3 AND provider='hermes'", params![old, restored, cwd]).map_err(|e| e.to_string())?;
         Ok(())
     }
-    /// Commit UI intent and the provider binding together, including offline changes.
-    /// Effective model remains separate until a native load verifies it.
     pub fn update_hermes_intent(
         &self,
         thread: &str,

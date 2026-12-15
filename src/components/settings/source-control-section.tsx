@@ -1,22 +1,3 @@
-/**
- * Settings → Source Control.
- *
- * Two jobs, in the order a user hits them:
- *
- * 1. **Diagnostics.** When PR/MR UI is missing the cause is almost always
- *    a CLI that is absent or signed out, and those have different fixes.
- *    Each row therefore states which of the two it is and shows the exact
- *    command or URL that resolves it.
- * 2. **Self-hosted classification.** Detection reads a remote's hostname.
- *    `git.acme.internal` reveals nothing, so this is where a user says
- *    what that server runs. Written to synced settings, which backend
- *    detection treats as its highest-priority input.
- *
- * Products with no adapter are still listed, dimmed. Omitting them would
- * leave a user wondering whether Codemux failed to detect their host or
- * simply does not support it.
- */
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Plus, RotateCw, X } from "lucide-react";
 
@@ -42,7 +23,6 @@ import {
 import { discoverSourceControl } from "@/tauri/commands";
 import type { ProviderCapabilities, ProviderDiagnostic } from "@/tauri/types";
 
-/** Placeholder for a product the backend did not report on at all. */
 const EMPTY_CAPABILITIES: ProviderCapabilities = {
   has_pull_requests: false,
   has_checks: false,
@@ -61,8 +41,6 @@ import { SubsectionHeader } from "./settings-primitives";
 import { StatusLine, type ProviderStatus } from "./provider-parts";
 import { Spinner } from "@/components/ui/spinner";
 
-// ── Diagnostics ──────────────────────────────────────────────────────
-
 type RowTone = "ready" | "attention" | "inert";
 
 function toneOf(row: ProviderDiagnostic): RowTone {
@@ -77,12 +55,6 @@ function rowStatus(row: ProviderDiagnostic): ProviderStatus {
   return { tone: "ok", label };
 }
 
-/**
- * What this product's adapter actually serves, in the order a user cares
- * about. Read off the backend's declared capabilities rather than
- * restated here, so a product that does not serve a surface (GitLab and
- * deployment environments, today) says so without this file knowing why.
- */
 function servedFeatures(
   row: ProviderDiagnostic,
   provider: ProviderPresentation,
@@ -99,7 +71,6 @@ function servedFeatures(
   return labels.filter(([on]) => on).map(([, label]) => label);
 }
 
-/** "a, b and c" — an Oxford-comma-free list, because these are short. */
 function formatList(items: string[]): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
@@ -112,8 +83,6 @@ function statusLabel(row: ProviderDiagnostic): string {
   return "Ready";
 }
 
-/** Mask an account name until the user asks for it. Length is preserved
- *  (capped) so the field still reads as populated. */
 function maskAccount(account: string): string {
   return "•".repeat(Math.min(Math.max(account.length, 3), 12));
 }
@@ -144,11 +113,6 @@ function ProviderRow({
   const tone = toneOf(row);
   const { Icon } = provider;
 
-  // The single actionable sentence for a non-ready state. Install beats
-  // sign-in: there is no point telling someone to run a command whose
-  // binary they do not have. The not-installed line names the binary
-  // itself, which is why the row above it is suppressed in that case —
-  // repeating "glab" twice reads as noise, not emphasis.
   const fixIt =
     tone !== "attention"
       ? null
@@ -228,29 +192,15 @@ function ProviderRow({
   );
 }
 
-// ── Custom hosts ─────────────────────────────────────────────────────
-
-/**
- * Reduce user input to the bare hostname detection compares against.
- *
- * People paste what they have — a full clone URL, a URL with a path, a
- * host with a trailing slash. All of those name the same server, so
- * accept them rather than rejecting on formatting.
- */
 export function normalizeHostInput(raw: string): string | null {
   let value = raw.trim().toLowerCase();
   if (value === "") return null;
-  // scheme://…
   const schemeSplit = value.split("://");
   if (schemeSplit.length > 1) value = schemeSplit[1];
-  // user@host or scp-style git@host:path
   const atIndex = value.lastIndexOf("@");
   if (atIndex >= 0) value = value.slice(atIndex + 1);
-  // strip path / query / port
   value = value.split(/[/:?#]/)[0];
   if (value === "") return null;
-  // A hostname, not a sentence. Also rejects the wildcard-ish input a
-  // user might try, which detection has no way to honour.
   if (!/^[a-z0-9.-]+$/.test(value)) return null;
   return value;
 }
@@ -438,8 +388,6 @@ function CustomHostsEditor() {
   );
 }
 
-// ── Section ──────────────────────────────────────────────────────────
-
 export function SourceControlSection() {
   const [rows, setRows] = useState<ProviderDiagnostic[] | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -459,16 +407,9 @@ export function SourceControlSection() {
 
   useEffect(() => {
     void rescan();
-    // Mount only — the Rescan button drives every subsequent probe.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Render in the map's canonical order and fill gaps, so a backend that
-  // returns fewer rows (older build, partial probe) still shows every
-  // product rather than silently dropping one. Where a backend row
-  // exists it is used verbatim — the adapter is what decides whether a
-  // product is supported and what it serves; the map below only supplies
-  // copy for a row that never arrived.
   const ordered = useMemo(() => {
     const byKind = new Map((rows ?? []).map((r) => [r.kind, r]));
     return ALL_PROVIDER_KINDS.map((kind) => {
@@ -548,15 +489,6 @@ export function SourceControlSection() {
   );
 }
 
-/**
- * The opt-out for in-app pull-request links.
- *
- * The interception is on by default because the page can do more with a
- * pull request than a browser tab can. But "my review tooling is a
- * browser extension" is a real answer, and shift-click every time is not
- * a setting — so the preference lives here, and everything that opens a
- * link reads it.
- */
 function PrLinkDestination() {
   const inBrowser = useSyncedSettingsStore(selectOpenPrLinksInBrowser);
   const updateSetting = useSyncedSettingsStore((s) => s.updateSetting);

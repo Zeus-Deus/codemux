@@ -33,45 +33,29 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
-/// Public gallery endpoint. Undocumented but stable; it is what the VS Code
-/// client itself uses.
 const EXTENSION_QUERY_URL: &str =
     "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery";
 
-/// The gallery API is versioned through the Accept header, not the URL.
 const GALLERY_ACCEPT: &str = "application/json;api-version=3.0-preview.1";
 
-/// Asset type of the packaged extension inside a version's `files` list.
 const VSIX_ASSET_TYPE: &str = "Microsoft.VisualStudio.Services.VSIXPackage";
 
-/// Hard ceiling on a downloaded `.vsix`. Colour-theme extensions are a few
-/// hundred KB; anything past this is either mispackaged or hostile.
 const MAX_VSIX_BYTES: u64 = 60 * 1024 * 1024;
 
-/// Per-archive-member ceiling. Guards against zip bombs — a single theme
-/// JSON or manifest well past this is not something we want to buffer.
 const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Result cap, mirrored in the request body's `pageSize`.
 const MAX_RESULTS: usize = 12;
 
-/// One marketplace hit, as shown in the import picker.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MarketplaceTheme {
-    /// `publisher.name` — the identifier `code --install-extension` takes.
     pub extension_id: String,
     pub display_name: String,
     pub publisher: String,
     pub install_count: u64,
     pub version: String,
-    /// Direct download URL for the newest version's `.vsix` asset.
     pub vsix_url: String,
 }
 
-/// Whether a contributed theme paints on a light or a dark canvas.
-///
-/// Serializes as `"light"` / `"dark"`, matching `ThemeScheme` in
-/// `src/lib/themes.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeScheme {
@@ -79,22 +63,13 @@ pub enum ThemeScheme {
     Dark,
 }
 
-/// One colour theme contributed by a downloaded extension.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MarketplaceThemeVariant {
     pub label: String,
-    /// `vs`, `vs-dark`, `hc-black` or `hc-light`, verbatim from the manifest.
     pub ui_theme: String,
-    /// [`ui_theme`](Self::ui_theme) read as a scheme.
     pub scheme: ThemeScheme,
-    /// Raw JSONC text of the theme file (comments and trailing commas
-    /// intact — the frontend parser tolerates both).
     pub content: String,
 }
-
-// ---------------------------------------------------------------------------
-// extensionquery response shapes
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
 struct QueryResponse {
@@ -154,10 +129,6 @@ struct QueryStatistic {
     value: f64,
 }
 
-/// Pure parser for an `extensionquery` response body.
-///
-/// Entries without a VSIX asset on their newest version are skipped —
-/// there is nothing to download for them.
 fn parse_extension_query(body: &str) -> Result<Vec<MarketplaceTheme>, String> {
     let parsed: QueryResponse = serde_json::from_str(body)
         .map_err(|e| format!("Marketplace returned an unexpected response: {e}"))?;
@@ -165,7 +136,6 @@ fn parse_extension_query(body: &str) -> Result<Vec<MarketplaceTheme>, String> {
     let mut out = Vec::new();
     for result in parsed.results {
         for ext in result.extensions {
-            // Versions come back newest-first.
             let Some(version) = ext.versions.first() else {
                 continue;
             };
@@ -215,27 +185,14 @@ fn parse_extension_query(body: &str) -> Result<Vec<MarketplaceTheme>, String> {
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// package.json / contributes.themes
-// ---------------------------------------------------------------------------
-
-/// A usable `contributes.themes[]` entry.
 #[derive(Debug, Clone, PartialEq)]
 struct ThemeEntry {
     label: String,
     ui_theme: String,
     scheme: ThemeScheme,
-    /// Archive-relative path, already resolved to `extension/...`.
     archive_path: String,
 }
 
-/// Read a manifest `uiTheme` as a scheme.
-///
-/// The four values VS Code defines are the two base themes and their two
-/// high-contrast variants. Anything else (or nothing at all) is treated as
-/// dark: the field is required in practice, and dropping an entry over an
-/// unknown spelling would lose a theme the frontend can classify from its
-/// own background anyway.
 fn scheme_for_ui_theme(ui_theme: &str) -> ThemeScheme {
     match ui_theme {
         "vs" | "hc-light" => ThemeScheme::Light,
@@ -243,11 +200,6 @@ fn scheme_for_ui_theme(ui_theme: &str) -> ThemeScheme {
     }
 }
 
-/// Turn a `contributes.themes[].path` into a path inside the `.vsix`.
-///
-/// The manifest lives at `extension/package.json` and theme paths are
-/// relative to that directory, commonly written `./themes/foo.json`.
-/// Rejects anything that would escape `extension/` (zip-slip).
 fn resolve_theme_path(raw: &str) -> Result<String, String> {
     let normalized = raw.replace('\\', "/");
     let trimmed = normalized.trim();
@@ -272,11 +224,6 @@ fn resolve_theme_path(raw: &str) -> Result<String, String> {
     Ok(format!("extension/{}", parts.join("/")))
 }
 
-/// Pure parser for a VSIX `extension/package.json`.
-///
-/// Returns the extension's human name (for error messages) plus its theme
-/// entries with archive-resolved paths and their declared scheme. Entries
-/// with an unusable path are dropped rather than failing the whole import.
 fn parse_contributes_themes(package_json: &str) -> Result<(String, Vec<ThemeEntry>), String> {
     let value: serde_json::Value = serde_json::from_str(package_json)
         .map_err(|e| format!("The extension's package.json is not valid JSON: {e}"))?;
@@ -322,14 +269,6 @@ fn parse_contributes_themes(package_json: &str) -> Result<(String, Vec<ThemeEntr
     Ok((name, entries))
 }
 
-// ---------------------------------------------------------------------------
-// Archive extraction (sync — always called from spawn_blocking)
-// ---------------------------------------------------------------------------
-
-/// Read one archive member as UTF-8 text, capped at [`MAX_ENTRY_BYTES`].
-///
-/// Falls back to a case-insensitive name match: a few publishers ship
-/// manifest paths whose case doesn't match the stored entry.
 fn read_archive_text<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     path: &str,
@@ -359,7 +298,6 @@ fn read_archive_text<R: Read + std::io::Seek>(
     }
 
     let mut buf = Vec::with_capacity(entry.size().min(MAX_ENTRY_BYTES) as usize);
-    // `take` is a second belt on top of the declared size: the header can lie.
     entry
         .by_ref()
         .take(MAX_ENTRY_BYTES + 1)
@@ -375,7 +313,6 @@ fn read_archive_text<R: Read + std::io::Seek>(
     String::from_utf8(buf).map_err(|_| format!("\"{path}\" is not valid UTF-8 text."))
 }
 
-/// Pull every colour theme out of an in-memory `.vsix`.
 fn extract_themes(bytes: Vec<u8>) -> Result<Vec<MarketplaceThemeVariant>, String> {
     let cursor = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(cursor)
@@ -399,7 +336,6 @@ fn extract_themes(bytes: Vec<u8>) -> Result<Vec<MarketplaceThemeVariant>, String
                 scheme: entry.scheme,
                 content,
             }),
-            // One broken file shouldn't sink an extension that ships several.
             Err(err) => log::warn!("vscode_marketplace: skipping theme file: {err}"),
         }
     }
@@ -412,13 +348,6 @@ fn extract_themes(bytes: Vec<u8>) -> Result<Vec<MarketplaceThemeVariant>, String
     Ok(variants)
 }
 
-// ---------------------------------------------------------------------------
-// Tauri commands
-// ---------------------------------------------------------------------------
-
-/// Search the VS Code Marketplace for extensions matching `query`.
-///
-/// Restricted to the VS Code category; capped at [`MAX_RESULTS`] hits.
 #[tauri::command]
 pub async fn vscode_marketplace_search(query: String) -> Result<Vec<MarketplaceTheme>, String> {
     let query = query.trim().to_string();
@@ -429,8 +358,6 @@ pub async fn vscode_marketplace_search(query: String) -> Result<Vec<MarketplaceT
     let body = serde_json::json!({
         "filters": [{
             "criteria": [
-                // 8 = category, 10 = search text, 12 = flags (4096 excludes
-                // unpublished extensions).
                 { "filterType": 8, "value": "Microsoft.VisualStudio.Code" },
                 { "filterType": 10, "value": query },
                 { "filterType": 12, "value": "4096" }
@@ -440,8 +367,6 @@ pub async fn vscode_marketplace_search(query: String) -> Result<Vec<MarketplaceT
             "sortBy": 0,
             "sortOrder": 0
         }],
-        // 914 = IncludeFiles | IncludeVersionProperties | IncludeStatistics
-        //       | IncludeLatestVersionOnly.
         "flags": 914
     });
 
@@ -471,7 +396,6 @@ pub async fn vscode_marketplace_search(query: String) -> Result<Vec<MarketplaceT
     parse_extension_query(&text)
 }
 
-/// Download a `.vsix` and return its colour themes as raw JSONC.
 #[tauri::command]
 pub async fn vscode_marketplace_fetch_themes(
     vsix_url: String,
@@ -496,8 +420,6 @@ pub async fn vscode_marketplace_fetch_themes(
         ));
     }
 
-    // Cheap pre-check when the server declares a length; the streaming
-    // guard below is what actually enforces the ceiling.
     if let Some(len) = response.content_length() {
         if len > MAX_VSIX_BYTES {
             return Err(too_large_error(len));
@@ -509,7 +431,6 @@ pub async fn vscode_marketplace_fetch_themes(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("Could not download the extension: {e}"))?;
         if bytes.len() as u64 + chunk.len() as u64 > MAX_VSIX_BYTES {
-            // Drop the stream without draining it — the connection closes.
             return Err(too_large_error(MAX_VSIX_BYTES + 1));
         }
         bytes.extend_from_slice(&chunk);
@@ -519,7 +440,6 @@ pub async fn vscode_marketplace_fetch_themes(
         return Err("The extension download was empty.".to_string());
     }
 
-    // `zip` is synchronous; keep it off the async runtime's worker threads.
     tokio::task::spawn_blocking(move || extract_themes(bytes))
         .await
         .map_err(|e| format!("Theme extraction failed: {e}"))?
@@ -538,9 +458,6 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// Trimmed to the fields we read, but shaped exactly like a real
-    /// `extensionquery` response (including the light/dark irrelevant
-    /// extras and an entry with no VSIX asset).
     const SAMPLE_QUERY_RESPONSE: &str = r#"{
       "results": [{
         "extensions": [
@@ -589,7 +506,6 @@ mod tests {
     #[test]
     fn parses_extension_query_response() {
         let themes = parse_extension_query(SAMPLE_QUERY_RESPONSE).expect("parses");
-        // The middle entry has no VSIX asset and is skipped.
         assert_eq!(themes.len(), 2);
 
         assert_eq!(
@@ -619,7 +535,6 @@ mod tests {
         let themes = parse_extension_query(body).expect("parses");
         assert_eq!(themes.len(), 1);
         assert_eq!(themes[0].install_count, 0);
-        // Empty display names fall back to the raw name / publisher id.
         assert_eq!(themes[0].display_name, "n");
         assert_eq!(themes[0].publisher, "p");
     }
@@ -658,12 +573,10 @@ mod tests {
             resolve_theme_path("theme.json").unwrap(),
             "extension/theme.json"
         );
-        // Windows-style separators show up in a few published manifests.
         assert_eq!(
             resolve_theme_path(".\\themes\\a.json").unwrap(),
             "extension/themes/a.json"
         );
-        // Redundant `./` segments collapse.
         assert_eq!(
             resolve_theme_path("./themes/./a.json").unwrap(),
             "extension/themes/a.json"
@@ -703,7 +616,6 @@ mod tests {
         }"#;
         let (name, entries) = parse_contributes_themes(manifest).expect("parses");
         assert_eq!(name, "Dracula Official");
-        // The light variant is kept — only the zip-slip path is dropped.
         assert_eq!(
             entries,
             vec![
@@ -735,7 +647,6 @@ mod tests {
         assert_eq!(scheme_for_ui_theme("hc-light"), ThemeScheme::Light);
         assert_eq!(scheme_for_ui_theme("vs-dark"), ThemeScheme::Dark);
         assert_eq!(scheme_for_ui_theme("hc-black"), ThemeScheme::Dark);
-        // Missing or misspelled: kept as a dark theme rather than dropped.
         assert_eq!(scheme_for_ui_theme(""), ThemeScheme::Dark);
         assert_eq!(scheme_for_ui_theme("Vs-Dark"), ThemeScheme::Dark);
     }

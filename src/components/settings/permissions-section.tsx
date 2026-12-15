@@ -23,10 +23,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { SectionHeader, SettingsNotice } from "./settings-primitives";
 
 interface Props {
-  /** Active workspace's project root, or null when no project is
-   *  selected (e.g. the user opened settings from the home pane).
-   *  Project-scoped rules and the local-settings file are unavailable
-   *  when this is null. */
   projectRoot: string | null;
 }
 
@@ -37,17 +33,7 @@ interface Group {
   rules: PermissionRule[];
 }
 
-/**
- * "Permissions" settings section. Reads `~/.claude/settings.json`,
- * `<project>/.claude/settings.json`, and
- * `<project>/.claude/settings.local.json` and lists each tool-permission
- * rule grouped by scope. Removing a rule rewrites the source file in
- * place — the change applies to *new* sessions; live sessions retain
- * their cached permission map until they restart.
- */
 export function PermissionsSection({ projectRoot }: Props) {
-  // A project's rules, outstanding reads, and removal dialog belong to
-  // the root that opened them.
   return <PermissionRules key={projectRoot ?? undefined} projectRoot={projectRoot} />;
 }
 
@@ -83,8 +69,6 @@ function PermissionRules({ projectRoot }: Props) {
     setRemoving(true);
     try {
       await removeToolPermission(pendingRemoval, projectRoot);
-      // Optimistic local update; refetch from disk to stay in sync
-      // with anything Claude CLI may have written concurrently.
       const removed = pendingRemoval;
       setList((cur) =>
         cur
@@ -99,10 +83,6 @@ function PermissionRules({ projectRoot }: Props) {
       refresh();
     } catch (err) {
       toast.error("Failed to remove rule", { description: String(err) });
-      // Close the dialog on failure too — the toast has the error
-      // detail, and leaving it open with no inline error left users
-      // confused (they tend to retry, hitting "rule not found" the
-      // second time when the first attempt actually succeeded).
       setPendingRemoval(null);
     } finally {
       setRemoving(false);
@@ -339,7 +319,6 @@ function describeRule(rule: PermissionRule): string {
 }
 
 function shortPath(path: string): string {
-  // Trim the user's home prefix so the dialog stays readable.
   const home = "/home/";
   const idx = path.indexOf(home);
   if (idx === 0) {

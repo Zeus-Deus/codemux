@@ -33,9 +33,6 @@ export function dontAskAgainKey(hostId: number): string {
   return `${DONT_ASK_AGAIN_KEY_PREFIX}${hostId}`;
 }
 
-/** Synchronous check the caller uses BEFORE opening the dialog so
- *  the right-click → push → submenu pick stays a single tap for
- *  users who flipped the toggle. */
 export function shouldSkipPushConfirm(hostId: number): boolean {
   try {
     return localStorage.getItem(dontAskAgainKey(hostId)) === "1";

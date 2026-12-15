@@ -83,16 +83,6 @@ export const CACHE_TTL_MS = PROVIDER_AUTH_TTL_MS;
 
 interface CacheEntry<T> { value: T; ts: number; }
 
-/**
- * The probe's verdict in the vocabulary this panel renders.
- *
- * `GhStatus` covers the three states a CLI can be in. "Unsupported" is
- * the fourth and it is not one of them: a checkout on a host Codemux has
- * no adapter for has no CLI to install or sign in to, so it must render
- * the not-a-supported-repo state rather than an install prompt for a
- * tool that is very possibly already installed. A checkout with no remote
- * is unsupported too, but its fix is adding a remote, so it says so.
- */
 type ProviderGate = GhStatus | { status: "Unsupported"; hasRemote: boolean };
 
 /**
@@ -125,7 +115,6 @@ function useRecheckWhile(active: boolean, recheck: () => void) {
 
 const repoCheckCache = new Map<string, CacheEntry<boolean>>();
 
-/** Auth status for one checkout, if a usable verdict is still warm. */
 function cachedStatus(cwd: string, kind: string): ProviderAuthStatus | null {
   return getCachedProviderAuth(cwd, kind);
 }
@@ -139,26 +128,16 @@ export function getCachedRepoCheck(key: string): boolean | undefined {
   return entry.value;
 }
 
-/** Stores only positive repo-check results; unsupported paths re-check
- *  every call. */
 export function setCachedRepoCheck(key: string, value: boolean): void {
   if (!value) return;
   repoCheckCache.set(key, { value, ts: Date.now() });
 }
 
-/** Reset all caches — for tests only. */
 export function _resetCaches(): void {
   repoCheckCache.clear();
   _resetProviderAuthCache();
 }
 
-/**
- * Auth status for whichever product serves this workspace.
- *
- * One host-scoped probe for every product, including GitHub: the backend
- * resolves the checkout's provider and asks *that* adapter, which for
- * GitHub is the same `gh auth status` call this used to make directly.
- */
 async function fetchProviderAuthStatus(
   cwd: string,
   provider: ProviderPresentation,
@@ -166,7 +145,6 @@ async function fetchProviderAuthStatus(
   return fetchProviderAuth(cwd, provider.kind);
 }
 
-/** The probe's verdict in the vocabulary this panel already renders. */
 function toProviderGate(status: ProviderAuthStatus): ProviderGate {
   if (!status.supported) {
     return { status: "Unsupported", hasRemote: status.has_remote !== false };
@@ -175,8 +153,6 @@ function toProviderGate(status: ProviderAuthStatus): ProviderGate {
   if (!status.authenticated) return { status: "NotAuthenticated" };
   return { status: "Authenticated", username: status.username ?? "" };
 }
-
-// ── Helpers ──
 
 function ReviewSkeleton() {
   return (
@@ -200,35 +176,17 @@ function ReviewSkeleton() {
   );
 }
 
-// ── Main ReviewPanel ──
-
 export function ReviewPanel({ workspace }: Props) {
   const cwd = workspace.worktree_path ?? workspace.cwd;
   const provider = providerForWorkspace(workspace);
-  /**
-   * A pull request this pane just opened, held until the backend's
-   * workspace snapshot catches up.
-   *
-   * `pr_number` arrives on the snapshot from a poll that runs on its own
-   * schedule, so without this the panel would drop back to "No pull
-   * request yet" for a few seconds immediately after creating one — the
-   * one moment the user is certain there is one.
-   */
   const [justCreated, setJustCreated] = useState<PullRequestInfo | null>(null);
 
-  // Strictly the checked-out branch's PR. The workspace snapshot may also
-  // carry a *badge-only* side-branch association (a PR the workspace opened
-  // from a branch it has since left — see `isPrOnCurrentBranch`), and this
-  // panel is a working surface, not a badge: honouring one here would review
-  // a branch the user is not on while hiding the "Create PR" affordance for
-  // the branch they actually are on.
   const hasPr =
     justCreated != null ||
     (workspace.pr_number != null &&
       isPrOnCurrentBranch(workspace.pr_head_branch, workspace.git_branch));
   const prNumber = workspace.pr_number ?? justCreated?.number ?? null;
 
-  // The snapshot has caught up; the local hold is no longer needed.
   useEffect(() => {
     if (workspace.pr_number != null) setJustCreated(null);
   }, [workspace.pr_number]);
@@ -237,9 +195,6 @@ export function ReviewPanel({ workspace }: Props) {
     const cached = cachedStatus(cwd, provider.kind);
     return cached ? toProviderGate(cached) : null;
   });
-  // The per-operation declarations for this checkout, from the same
-  // probe that answers the auth gate — so no surface needs a second
-  // command, and no control renders before its right to exist is known.
   const [operations, setOperations] = useState<ProviderOperations>(
     () => cachedStatus(cwd, provider.kind)?.operations ?? NO_OPERATIONS,
   );
@@ -259,16 +214,13 @@ export function ReviewPanel({ workspace }: Props) {
 
   const isBaseBranch = defaultBranch != null && workspace.git_branch === defaultBranch;
 
-  // Detect default branch
   useEffect(() => {
     getDefaultBranch(cwd).then(setDefaultBranch).catch(() => setDefaultBranch(null));
   }, [cwd]);
 
-  // Bumped to ask the auth question again without remounting.
   const [authProbe, setAuthProbe] = useState(0);
   const recheckAuth = useCallback(() => setAuthProbe((n) => n + 1), []);
 
-  // Auth init — uses module-level cache with TTL
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -277,9 +229,6 @@ export function ReviewPanel({ workspace }: Props) {
         if (cancelled) return;
         const gate = toProviderGate(status);
 
-        // The repo check lands before the gate opens, so a re-check that
-        // finds a fresh login goes straight to the review rather than
-        // through a no-PR state first.
         if (gate.status === "Authenticated") {
           let isRepo = getCachedRepoCheck(cwd);
           if (isRepo === undefined) {
@@ -308,8 +257,6 @@ export function ReviewPanel({ workspace }: Props) {
     (ghStatus?.status === "Unsupported" && !ghStatus.hasRemote);
   useRecheckWhile(awaitingOutsideFix, recheckAuth);
 
-  // Only the mounted review pane watches this PR. All PR surfaces share
-  // the visibility/idle clock and the account's refusal cooldown.
   const pollingActive = usePrPollingActive();
   const paused = useRateLimitPause() > 0 && budgetApplies(provider.kind);
   const checksKey = ["pr", "checks", workspace.workspace_id, prNumber] as const;
@@ -376,8 +323,6 @@ export function ReviewPanel({ workspace }: Props) {
 
   usePrRefusal(cwd, provider.kind, [prDetailQuery, checksQuery, reviewsQuery, inlineQuery]);
 
-  // Is this branch on the remote at all? Decides which of the two
-  // no-PR empty states applies.
   const branchInfoQuery = useQuery({
     queryKey: ["pr", "branch-info", workspace.workspace_id, workspace.git_branch] as const,
     queryFn: () => getGitBranchInfo(cwd),
@@ -385,28 +330,16 @@ export function ReviewPanel({ workspace }: Props) {
     staleTime: 10_000,
   });
 
-  // The pull request this pane just opened stands in until the first
-  // poll answers for it, so the panel never flashes a skeleton over a
-  // pull request the user has just watched itself create.
   const pr: PullRequestInfo | null = prDetailQuery.data ?? justCreated ?? null;
   const checks: CheckInfo[] = checksQuery.data ?? [];
   const reviews: ReviewComment[] = reviewsQuery.data ?? [];
   const inlineComments: InlineReviewComment[] = inlineQuery.data ?? [];
 
-  /**
-   * How old the newest good data is, when the polls are currently
-   * failing — null while they're healthy.
-   *
-   * Binding rule 2: a failed refresh never blanks what is being read.
-   * The panel keeps rendering the last good PR and says how old it is;
-   * only a PR that has *never* loaded gets a skeleton.
-   */
   const staleAgeMs =
     prDetailQuery.isError && prDetailQuery.dataUpdatedAt > 0
       ? Date.now() - prDetailQuery.dataUpdatedAt
       : null;
 
-  // Helper to invalidate every PR query for this workspace at once.
   const invalidatePrQueries = useCallback(() => {
     return queryClient.invalidateQueries({
       predicate: (q) =>
@@ -426,15 +359,6 @@ export function ReviewPanel({ workspace }: Props) {
     useUIStore.getState().setRightPanelTab(workspace.workspace_id, "changes");
   }, [workspace.workspace_id]);
 
-  /**
-   * The form's success path: the pane becomes the review view for the
-   * pull request that was just opened, without an intervening blank.
-   *
-   * Three things in order — hold the new pull request locally, seed the
-   * detail cache under its number so the first render has real data, and
-   * ask the backend to re-read the workspace's pull request so
-   * `pr_number` lands on the snapshot and the local hold can retire.
-   */
   const handlePrCreated = (newPr: PullRequestInfo) => {
     setJustCreated(newPr);
     queryClient.setQueryData(
@@ -446,15 +370,10 @@ export function ReviewPanel({ workspace }: Props) {
     void refreshWorkspacePr(workspace.workspace_id).catch(() => {});
   };
 
-  // ── Render ──
-
   if (initialLoading) {
     return <ReviewSkeleton />;
   }
 
-  // A host with no adapter is not a missing-CLI problem, and telling a
-  // user with `gh` on their PATH to install it is simply wrong — so
-  // the no-adapter cases are answered before the CLI states below.
   if (ghStatus?.status === "Unsupported" && !ghStatus.hasRemote) {
     return <NoRemoteState onOpenChanges={openChangesPane} onRecheck={recheckAuth} />;
   }
@@ -473,9 +392,6 @@ export function ReviewPanel({ workspace }: Props) {
     return <SignedOutState provider={provider} onRecheck={recheckAuth} />;
   }
 
-  // Authenticated and the repo is supported, but the PR itself can't be
-  // fetched and never has been: that is a reachability problem, not an
-  // empty state.
   if (hasPr && !pr && prDetailQuery.isError) {
     return (
       <RepoUnreachableState
@@ -488,10 +404,6 @@ export function ReviewPanel({ workspace }: Props) {
 
   if (hasPr && pr) {
     return (
-      // No scroll wrapper: the detail lays itself out to the pane's full
-      // height and scrolls only its tab body, so the action bar sits on
-      // the bottom edge of the pane rather than wherever the description
-      // happened to end.
       <ReviewDetail
         pr={pr}
         checks={checks}
@@ -576,8 +488,6 @@ export function ReviewPanel({ workspace }: Props) {
           onOpenChanges={openChangesPane}
           onCommitAndPush={() => {
             if (dirtyFiles > 0) {
-              // Committing needs a message, and the Changes pane is
-              // where that conversation already happens.
               openChangesPane();
               return;
             }
@@ -598,8 +508,4 @@ export function ReviewPanel({ workspace }: Props) {
   );
 }
 
-// Re-exported so the pane keeps a single import surface for the review
-// subtree even though the threads list now renders inside ReviewDetail.
-// `repoSlugFromUrl` moved to `@/lib/source-control` when the Pull
-// Requests page needed it without pulling the panel in.
 export { ReviewThreads, repoSlugFromUrl };

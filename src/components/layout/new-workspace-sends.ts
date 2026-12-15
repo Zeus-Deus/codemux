@@ -31,10 +31,6 @@ export function promotionStartedAt(draftId: DraftId): number | undefined {
   return startedAt.get(draftId);
 }
 
-/** First sends from this session that are creating a brand-new workspace:
- *  in flight, or promoted and still inside the draft store's post-promotion
- *  grace window. An existing-workspace draft creates nothing, so it never
- *  gets a stand-in. */
 export function selectNewWorkspaceDraftsInFlight(
   s: ChatDraftStore,
 ): ChatDraft[] {

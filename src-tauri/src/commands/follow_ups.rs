@@ -45,7 +45,6 @@ use super::delegation::{
 use super::usage_resume::now_ms;
 
 pub const TOOL_NAME: &str = "suggest_tasks";
-/// Event the frontend listens to; payload `{ parent_thread_id }`.
 pub const FOLLOW_UP_CHANGED_EVENT: &str = "follow-up-changed";
 
 const MAX_SUGGESTIONS: usize = 5;
@@ -53,18 +52,12 @@ const MIN_TASK_CHARS: usize = 20;
 const MAX_TITLE_CHARS: usize = 60;
 const MAX_TASK_CHARS: usize = 8_000;
 
-/// Session instructions for chats that list `suggest_tasks`. Without them
-/// agents list follow-ups in prose (Claude sees MCP tools by name only until
-/// it searches for one), so the tool goes unused.
 pub const SUGGEST_TASKS_GUIDANCE: &str = "Before replying, use Codemux MCP `suggest_tasks` for work outside scope or too large to finish now, such as bugs, stale docs or missing tests. \
 Submit up to five cards, each with a 3–8 word title and a self-contained brief for another agent. Exclude work you will do yourself. \
 The user starts cards manually. Never list tasks in prose, ask to start them or wait for them. Mention suggestions in at most one short sentence, then end your turn.";
 
 const TOOL_DESCRIPTION: &str = "Suggest follow-up tasks to the user without starting them. Use it unprompted when you notice work outside the current request or too large to do now, instead of listing follow-ups in prose. The user sees each task as a card and can start it in its own git worktree with a coding agent, ask you to do it here, or ignore it. It returns at once and starts nothing: do not wait, poll or repeat the tasks in your reply; continue or end your turn normally.\n\nEach task is read by an agent that sees nothing from this conversation: write a self-contained brief with the goal, the relevant files, constraints and how to check the result. It will work on a branch made from this workspace's latest commit, so say if it depends on uncommitted changes.";
 
-// ── Pure rules ───────────────────────────────────────────────────────
-
-/// One validated suggestion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Suggestion {
     pub title: String,
@@ -86,8 +79,6 @@ struct SuggestArg {
     provider: Option<String>,
 }
 
-/// Validate a `suggest_tasks` call's arguments. `Err` is the one-sentence
-/// refusal the model sees.
 pub(crate) fn parse_suggestions(arguments: &Value) -> Result<Vec<Suggestion>, String> {
     let args: SuggestArgs = serde_json::from_value(arguments.clone())
         .map_err(|_| "Pass `tasks`: an array of { title, task, provider? } objects.".to_string())?;
@@ -138,16 +129,11 @@ pub(crate) fn parse_suggestions(arguments: &Value) -> Result<Vec<Suggestion>, St
         .collect()
 }
 
-/// Whether a provider-visible tool name is Codemux's `suggest_tasks`
-/// (Claude: `mcp__codemux__mcp__codemux__suggest_tasks`, Codex:
-/// `codemux_mcp__codemux__suggest_tasks`).
 fn is_suggest_name(name: &str) -> bool {
     let scoped = format!("codemux__{TOOL_NAME}");
     name == TOOL_NAME || name == scoped || name.ends_with(&format!("__{scoped}"))
 }
 
-/// The arguments of a persisted tool call, if it is a `suggest_tasks` call.
-/// Codex wraps host tools in a `dynamicToolCall` envelope.
 pub(crate) fn suggest_arguments(tool_name: &str, input: &Value) -> Option<Value> {
     if is_suggest_name(tool_name) {
         return Some(input.clone());
@@ -165,9 +151,6 @@ pub(crate) fn suggest_arguments(tool_name: &str, input: &Value) -> Option<Value>
     }
 }
 
-/// Whether `caller` is offered `suggest_tasks`: Claude and Codex chats in
-/// any permission mode (it only suggests), never a running delegated or
-/// started child.
 fn offered(caller: &HostCaller, caller_is_child: bool) -> bool {
     !caller_is_child && matches!(caller.provider, ProviderKind::Claude | ProviderKind::Codex)
 }
@@ -211,7 +194,6 @@ fn suggest_tool() -> McpTool {
     }
 }
 
-/// The tool for `caller`, if it is offered.
 pub(crate) fn tool_for<R: Runtime>(app: &AppHandle<R>, caller: &HostCaller) -> Option<McpTool> {
     let is_child = app
         .try_state::<DelegationState>()
@@ -219,12 +201,10 @@ pub(crate) fn tool_for<R: Runtime>(app: &AppHandle<R>, caller: &HostCaller) -> O
     offered(caller, is_child).then(suggest_tool)
 }
 
-/// Whether `prefixed_name` is this host tool.
 pub(crate) fn is_tool(prefixed_name: &str) -> bool {
     prefixed_name == prefix_tool_name("codemux", TOOL_NAME)
 }
 
-/// Answer a `suggest_tasks` call: validate, start nothing, return at once.
 pub(crate) fn call<R: Runtime>(
     app: &AppHandle<R>,
     caller: &HostCaller,
@@ -251,7 +231,6 @@ pub(crate) fn call<R: Runtime>(
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-/// The new branch's name: the title in kebab case, unique in the repo.
 pub(crate) fn branch_name_for(title: &str, existing: &HashSet<String>) -> String {
     let name = crate::branch_name::sanitize_branch_name(&title.to_lowercase());
     let name = if name.is_empty() {
@@ -261,8 +240,6 @@ pub(crate) fn branch_name_for(title: &str, existing: &HashSet<String>) -> String
     };
     crate::branch_name::deconflict_against(&name, existing)
 }
-
-// ── Git ──────────────────────────────────────────────────────────────
 
 fn git_command(dir: &Path) -> Command {
     let mut command = crate::git::git_command();
@@ -302,8 +279,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The commit a child branches from: the parent's checked-out HEAD.
-/// Uncommitted edits in the parent are deliberately not carried.
 pub(crate) fn head_sha(cwd: &Path) -> Result<String, String> {
     git(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| {
         "This workspace has no commit to branch from yet. Commit first, then start the task."
@@ -311,7 +286,6 @@ pub(crate) fn head_sha(cwd: &Path) -> Result<String, String> {
     })
 }
 
-/// Files with uncommitted changes. `include_untracked` also counts new files.
 fn dirty_files(cwd: &Path, include_untracked: bool) -> Result<Vec<String>, String> {
     let untracked = if include_untracked {
         "--untracked-files=all"
@@ -326,7 +300,6 @@ fn dirty_files(cwd: &Path, include_untracked: bool) -> Result<Vec<String>, Strin
         .collect())
 }
 
-/// `(additions, deletions, commits)` on `HEAD` since `base`.
 fn branch_stats(worktree: &Path, base: &str) -> Result<(u32, u32, u32), String> {
     let range = format!("{base}..HEAD");
     let numstat = git(worktree, &["diff", "--no-ext-diff", "--no-textconv", "--numstat", &format!("{base}...HEAD")])?;
@@ -349,13 +322,11 @@ fn branch_stats(worktree: &Path, base: &str) -> Result<(u32, u32, u32), String> 
     Ok((additions, deletions, commits))
 }
 
-/// One branch to merge, in order.
 #[derive(Debug, Clone)]
 pub(crate) struct MergeCandidate {
     pub child_thread_id: String,
     pub title: String,
     pub branch: String,
-    /// The child's worktree, checked for uncommitted work first.
     pub worktree: Option<PathBuf>,
 }
 
@@ -380,14 +351,9 @@ pub struct MergeConflict {
     pub title: String,
     pub branch: String,
     pub files: Vec<String>,
-    /// Git's own words when the merge failed for another reason.
     pub message: Option<String>,
 }
 
-/// What Merge all did. Merging stops at the first conflict, which is
-/// aborted, so `merged` lists only branches that are in. `stopped` says why
-/// it stopped early for another reason (someone else's merge appeared);
-/// whatever merged before that is still listed, so its state is kept.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 pub struct MergeAllResult {
     pub target_branch: Option<String>,
@@ -402,8 +368,6 @@ const MERGE_IN_PROGRESS: &str =
 const MERGE_APPEARED: &str =
     "Stopped: another merge started in this workspace. It was left as it is; finish or abort it, then merge the rest.";
 
-/// Checkouts Merge all is merging into right now, by git directory, so two
-/// app-initiated runs never interleave in one checkout.
 static MERGING: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -432,15 +396,10 @@ impl Drop for MergeLock {
     }
 }
 
-/// The commit `MERGE_HEAD` names in the checkout at `dir`, if a merge is in
-/// progress.
 fn merge_head(dir: &Path) -> Option<String> {
     git(dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).ok()
 }
 
-/// Run `git merge`, keeping its exit code: 1 means the merge ran and
-/// stopped on conflicts; a refusal to start (an unfinished merge, unmerged
-/// files, local changes in the way) exits with another code.
 fn git_merge(dir: &Path, args: &[&str]) -> Result<(), (Option<i32>, String)> {
     let output = git_command(dir)
         .arg("merge")
@@ -464,20 +423,10 @@ fn owns_failed_merge(dir: &Path, exit_code: Option<i32>, theirs: &str) -> bool {
     exit_code == Some(1) && merge_head(dir).as_deref() == Some(theirs)
 }
 
-/// Whether the checkout containing `dir` has a merge in progress. Asked
-/// through git so it holds in a linked worktree (where `.git` is a file)
-/// and from a subdirectory of the checkout.
 fn merge_in_progress(dir: &Path) -> bool {
     merge_head(dir).is_some()
 }
 
-/// Merge `candidates` into the checkout at `target` with `--no-ff`, in
-/// order. Refuses a target with a merge in progress or uncommitted changes.
-/// A child with uncommitted work in its worktree is reported as not
-/// mergeable, never merged half-done. On a conflict the merge this run
-/// started is aborted and nothing after it is attempted; a merge it did not
-/// start is never aborted. A merge someone else starts mid-run ends the run
-/// with `stopped`, keeping what already merged.
 pub(crate) fn merge_branches(
     target: &Path,
     candidates: &[MergeCandidate],
@@ -485,9 +434,6 @@ pub(crate) fn merge_branches(
     merge_branches_with(target, candidates, |_| {})
 }
 
-/// [`merge_branches`] with a hook run after each candidate's last preflight
-/// check and just before its merge, so tests can interleave another
-/// process's git operation in that window.
 fn merge_branches_with(
     target: &Path,
     candidates: &[MergeCandidate],
@@ -561,15 +507,11 @@ fn merge_branches_with(
             continue;
         }
         let message = format!("Merge {}: {}", candidate.branch, candidate.title);
-        // Someone may have started a merge since the check above. Stop
-        // without touching it, and keep what already merged.
         if merge_in_progress(target) {
             result.stopped = Some(MERGE_APPEARED.into());
             break;
         }
         before_merge(candidate);
-        // The commit this merge asks for: a merge in progress afterwards is
-        // ours only if it names exactly this commit.
         let theirs = git(
             target,
             &["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", candidate.branch)],
@@ -586,8 +528,6 @@ fn merge_branches_with(
             }),
             Err((exit_code, error)) => {
                 if merge_in_progress(target) && !owns_failed_merge(target, exit_code, &theirs) {
-                    // Someone else's merge got in between our check and
-                    // ours. Never abort it, and keep its resolution work.
                     result.stopped = Some(MERGE_APPEARED.into());
                     break;
                 }
@@ -596,7 +536,6 @@ fn merge_branches_with(
                     .lines()
                     .map(str::to_string)
                     .collect();
-                // Leave the workspace exactly as it was before this merge.
                 if merge_in_progress(target) {
                     let _ = git(target, &["merge", "--abort"]);
                 }
@@ -616,8 +555,6 @@ fn merge_branches_with(
     Ok(result)
 }
 
-// ── App glue ─────────────────────────────────────────────────────────
-
 pub(crate) fn emit_changed<R: Runtime>(app: &AppHandle<R>, parent_thread_id: &str) {
     let _ = app.emit(
         FOLLOW_UP_CHANGED_EVENT,
@@ -625,7 +562,6 @@ pub(crate) fn emit_changed<R: Runtime>(app: &AppHandle<R>, parent_thread_id: &st
     );
 }
 
-/// The card row a started task fills: `<tool call id>#<index>`.
 pub(crate) fn placement_of(row: &FollowUpTaskRow) -> WorktreePlacement {
     WorktreePlacement {
         branch: row.branch.clone(),
@@ -633,8 +569,6 @@ pub(crate) fn placement_of(row: &FollowUpTaskRow) -> WorktreePlacement {
     }
 }
 
-/// A started task finished (the delegation tracker calls this once, from
-/// `finish`): store its outcome, then its git stats, and tell the card.
 pub(crate) fn on_task_finished<R: Runtime>(app: &AppHandle<R>, child: &str, outcome: &str) {
     let Some(db) = app.try_state::<DatabaseStore>() else {
         return;
@@ -673,9 +607,6 @@ pub(crate) fn on_task_finished<R: Runtime>(app: &AppHandle<R>, child: &str, outc
     });
 }
 
-/// Children whose `follow_up_start` is still between claiming the
-/// suggestion and handing the task to the delegation tracker, in this
-/// process. Startup reconciliation must not touch them.
 static STARTING: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -685,7 +616,6 @@ fn starting() -> std::sync::MutexGuard<'static, HashSet<String>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Marks a child as starting for as long as it lives.
 struct StartingGuard(String);
 
 impl StartingGuard {
@@ -701,13 +631,6 @@ impl Drop for StartingGuard {
     }
 }
 
-/// Settle rows a previous run left `running` without ever handing them to
-/// the delegation tracker (quit or crash during `follow_up_start`, before
-/// its restart journal entry was written). Rows the tracker knows (`is_live`)
-/// or that this process is starting right now are left alone. A start that
-/// never got its workspace gives the suggestion back so it can be started
-/// again; one that did is Stopped, like any task the app closed on.
-/// Returns the parents whose rows changed.
 pub(crate) fn reconcile_interrupted_starts(
     db: &DatabaseStore,
     is_live: impl Fn(&str) -> bool,
@@ -734,8 +657,6 @@ pub(crate) fn reconcile_interrupted_starts(
     parents
 }
 
-/// [`reconcile_interrupted_starts`] at launch, after the delegation journal
-/// was drained (journaled children are already Stopped by then).
 pub(crate) fn reconcile_on_launch<R: Runtime>(app: &AppHandle<R>) {
     let Some(db) = app.try_state::<DatabaseStore>() else {
         return;
@@ -751,7 +672,6 @@ pub(crate) fn reconcile_on_launch<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// An agent that can run a started task, for the card's picker.
 #[derive(Debug, Clone, Serialize)]
 pub struct FollowUpProvider {
     pub id: String,
@@ -759,8 +679,6 @@ pub struct FollowUpProvider {
     pub installed: bool,
 }
 
-/// Claude and Codex always, then every other delegation candidate whose
-/// CLI is on `PATH`.
 #[tauri::command]
 pub async fn follow_up_providers() -> Vec<FollowUpProvider> {
     CANDIDATES
@@ -777,7 +695,6 @@ pub async fn follow_up_providers() -> Vec<FollowUpProvider> {
         .collect()
 }
 
-/// Every task started from `parent_thread_id`'s suggestions.
 #[tauri::command]
 pub fn follow_up_list(
     db: tauri::State<'_, DatabaseStore>,
@@ -793,7 +710,6 @@ pub struct FollowUpStarted {
     pub branch: String,
 }
 
-/// The parent chat's workspace, as it is now.
 fn parent_workspace(
     app_state: &AppStateStore,
     db: &DatabaseStore,
@@ -822,8 +738,6 @@ fn parent_cwd(
     )
 }
 
-/// Admission can lose the race with Stop while git preparation runs. Release
-/// the suggestion claim so the next explicit Start can try again.
 fn admit_follow_up_intent(db: &DatabaseStore, row: &FollowUpTaskRow, intent: &crate::database::delegation_tasks::TaskRecord) -> Result<(), String> {
     if let Err(error) = db.admit_delegation_task(intent, None, &json!({"suggestion":row.tool_call_id,"index":row.index,"child":row.child_thread_id})) {
         db.delete_follow_up_task(&row.child_thread_id)?;
@@ -832,7 +746,6 @@ fn admit_follow_up_intent(db: &DatabaseStore, row: &FollowUpTaskRow, intent: &cr
     Ok(())
 }
 
-/// Start a persisted suggestion in its own worktree from the parent's HEAD.
 #[tauri::command]
 pub async fn follow_up_start<R: Runtime>(
     app: AppHandle<R>,
@@ -851,7 +764,6 @@ pub async fn follow_up_start<R: Runtime>(
         .filter(|kind| CANDIDATES.contains(kind))
         .ok_or_else(|| format!("Codemux cannot start a task with \"{provider}\"."))?;
 
-    // The suggestion, from the parent's own persisted transcript.
     let stored = db
         .find_tool_use_input(parent, &tool_call_id)
         .ok_or_else(|| "This suggestion is no longer in the chat's history.".to_string())?;
@@ -906,9 +818,6 @@ pub async fn follow_up_start<R: Runtime>(
     let child = uuid::Uuid::new_v4().to_string();
     let _starting = StartingGuard::new(&child);
 
-    // Claims the suggestion before the slow part, so a second click fails.
-    // If the app quits before the journal entry below, the next launch
-    // settles the row (`reconcile_on_launch`).
     let mut row = FollowUpTaskRow {
         child_thread_id: child.clone(),
         parent_thread_id: parent.to_string(),
@@ -933,8 +842,6 @@ pub async fn follow_up_start<R: Runtime>(
     db.insert_follow_up_task(&row)
         .map_err(|_| "This task was already started.".to_string())?;
     emit_changed(&app, parent);
-    // Persist ownership before setup can await. A parent Stop must fence a
-    // worktree child even before its workspace or provider session exists.
     let mut intent=crate::database::delegation_tasks::TaskRecord::new(format!("local:{}",uuid::Uuid::new_v4()),parent.into(),Some(child.clone()),provider_id(provider).into(),suggestion.title.clone(),suggestion.task.clone(),row.created_at_ms);
     intent.parent_title=db.get_agent_chat_title(parent);intent.workspace_id=workspace.workspace_id.0.clone();intent.cwd=repo_path.display().to_string();intent.isolation="worktree".into();intent.preparation_state="preparing".into();intent.tool_call_id=Some(row.tool_call_id.clone());
     intent.admission_generation = Some(admission_generation);
@@ -949,8 +856,6 @@ pub async fn follow_up_start<R: Runtime>(
             repo_path: repo_path.display().to_string(),
             branch: branch.clone(),
             new_branch: true,
-            // The commit stands in as the base until the parent's branch,
-            // when known, is recorded below.
             base: crate::workspace_service::WorktreeBase::Commit {
                 sha: base_sha.clone(),
                 label: None,
@@ -992,13 +897,10 @@ pub async fn follow_up_start<R: Runtime>(
     let _ = db.set_follow_up_placement(&child, &workspace_id, &worktree_path);
     app_state.set_workspace_parent(&workspace_id, Some(workspace.workspace_id.0.clone()));
     app_state.rename_workspace(&workspace_id, suggestion.title.clone());
-    // Diffs and the sidebar read the parent's branch, not a bare commit.
     if parent_branch.is_some() {
         app_state.set_workspace_base_branch(&workspace_id, parent_branch);
     }
 
-    // The child's chat row first, so Open and its pickers work before the
-    // session exists, and its title is not auto-derived.
     let model = model
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty());
@@ -1067,9 +969,6 @@ pub async fn follow_up_start<R: Runtime>(
     })
 }
 
-/// Merge every finished, unmerged child branch of `parent_thread_id` into
-/// the parent's checkout, oldest first. Off the main thread; see
-/// [`merge_branches`] for the rules.
 #[tauri::command]
 pub async fn follow_up_merge_all<R: Runtime>(
     app: AppHandle<R>,
@@ -1245,8 +1144,6 @@ pub(crate) mod tests {
         assert_eq!(branch_name_for("???", &existing), "follow-up");
     }
 
-    // ── git, in a temp repo with isolated HOME and config ──
-
     pub(crate) fn task_row(child: &str, parent: &str) -> FollowUpTaskRow {
         FollowUpTaskRow { child_thread_id:child.into(), parent_thread_id:parent.into(), tool_call_id:format!("suggest-{child}"), index:0, workspace_id:String::new(), parent_workspace_id:"workspace".into(), repo_path:String::new(), worktree_path:String::new(), branch:format!("task-{child}"), base_sha:"a".repeat(40), provider:"codex".into(), title:"Review".into(), outcome:"running".into(), additions:None, deletions:None, commits:None, uncommitted:None, merged:false, created_at_ms:1 }
     }
@@ -1303,7 +1200,6 @@ pub(crate) mod tests {
         let head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
         std::fs::write(repo.join("a.txt"), "edited but not committed\n").unwrap();
         assert_eq!(head_sha(&repo).unwrap(), head);
-        // A branch made from that base does not carry the edit.
         git(&repo, &["branch", "child", &head_sha(&repo).unwrap()]).unwrap();
         assert_eq!(git(&repo, &["rev-parse", "child"]).unwrap(), head);
         assert_eq!(
@@ -1341,7 +1237,6 @@ pub(crate) mod tests {
             "--no-ff makes a merge commit"
         );
 
-        // Already in: nothing to merge.
         let again = merge_branches(&repo, &[candidate("one")]).unwrap();
         assert!(again.merged.is_empty());
         assert_eq!(again.skipped[0].reason, "No new commits to merge.");
@@ -1391,7 +1286,6 @@ pub(crate) mod tests {
         commit_on(&repo, "theirs", "e.txt", "e\n");
         let result = merge_branches_with(&repo, &[candidate("one"), candidate("two")], |next| {
             if next.branch == "two" {
-                // Another process starts its own merge right before ours.
                 git(&repo, &["merge", "--no-ff", "--no-commit", "theirs"]).unwrap();
             }
         })
@@ -1412,11 +1306,9 @@ pub(crate) mod tests {
         commit_on(&repo, "theirs", "e.txt", "e\n");
         git(&repo, &["merge", "--no-ff", "--no-commit", "theirs"]).unwrap();
         let kid = git(&repo, &["rev-parse", "kid"]).unwrap();
-        // Git refuses to start our merge over theirs.
         let (code, refused) = git_merge(&repo, &["--no-ff", "--no-edit", "kid"]).unwrap_err();
         assert!(!owns_failed_merge(&repo, code, &kid), "{code:?} {refused}");
         assert!(merge_in_progress(&repo), "still in progress");
-        // A conflict this run produced is its own.
         git(&repo, &["merge", "--abort"]).unwrap();
         commit_on(&repo, "left", "a.txt", "one\nLEFT\nthree\n");
         commit_on(&repo, "right", "a.txt", "one\nRIGHT\nthree\n");
@@ -1435,8 +1327,6 @@ pub(crate) mod tests {
         git(&repo, &["commit", "-q", "-am", "main edit"]).unwrap();
         let kid = git(&repo, &["rev-parse", "kid"]).unwrap();
         let result = merge_branches_with(&repo, &[candidate("kid")], |_| {
-            // After our last check, a terminal merges the same branch, hits
-            // the conflict and starts resolving it.
             assert!(git(&repo, &["merge", "--no-ff", "--no-edit", "kid"]).is_err());
             std::fs::write(repo.join("a.txt"), "one\nRESOLVED BY HAND\nthree\n").unwrap();
         })
@@ -1482,7 +1372,6 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(parent.join(".git").is_file(), "a linked worktree");
-        // The user's own merge, staged but not committed.
         git(&parent, &["merge", "--no-ff", "--no-commit", "theirs"]).unwrap();
         assert!(merge_in_progress(&parent));
         std::fs::create_dir(parent.join("src")).unwrap();
@@ -1555,13 +1444,10 @@ pub(crate) mod tests {
             merged: false,
             created_at_ms: index as i64,
         };
-        // Quit while its worktree was being created: no workspace yet.
         db.insert_follow_up_task(&row("no-ws", 0, "", "running"))
             .unwrap();
-        // Quit after the workspace existed but before the journal entry.
         db.insert_follow_up_task(&row("has-ws", 1, "ws-child", "running"))
             .unwrap();
-        // Tracked by the delegation state, and being started right now.
         db.insert_follow_up_task(&row("live", 2, "ws-live", "running"))
             .unwrap();
         db.insert_follow_up_task(&row("starting", 3, "", "running"))
@@ -1616,7 +1502,6 @@ pub(crate) mod tests {
             created_at_ms: 1,
         };
         db.insert_follow_up_task(&row).unwrap();
-        // The journal is empty: the start never reached it.
         super::super::delegation::drain_journal(app.handle());
         assert!(
             db.get_follow_up_task("orphan").is_none(),
@@ -1671,7 +1556,6 @@ pub(crate) mod tests {
                 .map(|tool| tool.name)
                 .collect::<Vec<_>>()
         };
-        // Discovery is independent of start mode; dispatch enforces ceilings.
         assert_eq!(
             names(&caller(ProviderKind::Codex, Some("workspace-write"))),
             vec!["delegate_task", "task_status", "task_cancel", "task_answer", "suggest_tasks"]
@@ -1702,8 +1586,6 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(refused["isError"], true);
 
-        // Running children may delegate within shared budgets, but suggestions
-        // for a user-started worktree are still neither offered nor served.
         let state = app.state::<DelegationState>();
         state.reserve_worktree(
             "parent",

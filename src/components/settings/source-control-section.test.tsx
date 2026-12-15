@@ -97,7 +97,6 @@ describe("provider diagnostics", () => {
     }
     expect(screen.getByTestId("source-control-row-azure_devops")).toHaveTextContent("Azure DevOps");
 
-    // The account stays masked until clicked.
     const reveal = screen.getByRole("button", { name: /reveal account name/i });
     expect(reveal).not.toHaveTextContent("octo-dev");
     fireEvent.click(reveal);
@@ -111,8 +110,6 @@ describe("provider diagnostics", () => {
   });
 
   it("distinguishes a missing CLI from a signed-out one, with the matching fix", async () => {
-    // The two states have different remedies; conflating them is the
-    // exact confusion this pane exists to remove.
     discoverMock.mockResolvedValue([
       READY_GITHUB,
       diag({ kind: "gitlab", cli_installed: false, authenticated: false }),
@@ -140,8 +137,6 @@ describe("provider diagnostics", () => {
   });
 
   it("still lists every product when the backend returns a short list", async () => {
-    // A partial answer must not silently drop a product — the user
-    // would read the absence as "Codemux doesn't support GitLab".
     discoverMock.mockResolvedValue([READY_GITHUB]);
     render(<SourceControlSection />);
     for (const kind of ["github", "gitlab", "bitbucket", "azure_devops"]) {
@@ -206,8 +201,6 @@ describe("custom hosts editor", () => {
   });
 
   it("tolerates settings written without a source_control section", async () => {
-    // Older synced blobs predate the section entirely; reading them must
-    // not throw on the way to an empty editor.
     useSyncedSettingsStore.setState({
       settings: {
         ...useSyncedSettingsStore.getState().settings,

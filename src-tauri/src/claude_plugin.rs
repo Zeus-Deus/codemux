@@ -19,16 +19,12 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The env var Claude Code reads extra plugin directories from.
 pub const PLUGIN_DIRS_ENV: &str = "CLAUDE_CODE_PLUGIN_DIRS";
 
-/// The agent marker the plugin's local `codemux mcp` runs under.
 pub const TERMINAL_AGENT_KIND: &str = "terminal";
 
-/// Directory name of the plugin under each Codemux data directory.
 const PLUGIN_DIR_NAME: &str = "claude-plugin";
 
-/// The app data directories (release, dev) whose plugin is Codemux's.
 const APP_DATA_DIRS: [&str; 2] = ["codemux", "codemux-dev"];
 
 #[cfg(windows)]
@@ -36,8 +32,6 @@ const SEPARATOR: char = ';';
 #[cfg(not(windows))]
 const SEPARATOR: char = ':';
 
-/// Write a plugin into `dir` whose `codemux` MCP server runs `command args`
-/// with `env`. Each file is replaced atomically and only when it changed.
 pub fn ensure_plugin(dir: &Path, command: &str, args: &[String], env: &[(&str, &str)]) -> std::io::Result<()> {
     let manifest = serde_json::json!({
         "name": "codemux",
@@ -60,17 +54,12 @@ fn pretty(value: &serde_json::Value) -> Vec<u8> {
     bytes
 }
 
-/// This app's plugin, written on first use and refreshed once per process so
-/// it always names the running binary. `None` when it could not be written;
-/// terminals then start without it.
 pub fn local_plugin_dir() -> Option<&'static Path> {
     static PREPARED: OnceLock<Option<PathBuf>> = OnceLock::new();
     PREPARED.get_or_init(prepare_local_plugin).as_deref()
 }
 
 fn prepare_local_plugin() -> Option<PathBuf> {
-    // Tests write their plugin only inside an isolated root, never into the
-    // developer's own data directory.
     #[cfg(test)]
     crate::test_isolation::isolated_root()?;
     let dir = plugin_dir_in(&dirs::data_dir()?.join(crate::APP_DIR_NAME));
@@ -85,16 +74,10 @@ fn prepare_local_plugin() -> Option<PathBuf> {
     }
 }
 
-/// Where Codemux keeps its plugin under one of its data directories. Both
-/// the writers and [`owned_plugin_dirs`] derive paths from it.
 fn plugin_dir_in(data_dir: &Path) -> PathBuf {
     data_dir.join(PLUGIN_DIR_NAME)
 }
 
-/// Every plugin directory this user's Codemux writes: the release and dev
-/// app's, and the remote host's under its default state root. Only these
-/// exact paths are Codemux's; a user directory that merely ends in
-/// `codemux/claude-plugin` is not.
 fn owned_plugin_dirs() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = dirs::data_dir()
         .map(|data| APP_DATA_DIRS.iter().map(|name| data.join(name)).collect())
@@ -104,9 +87,6 @@ fn owned_plugin_dirs() -> Vec<PathBuf> {
     roots.iter().map(|root| plugin_dir_in(root)).collect()
 }
 
-/// The plugin a remote host's terminals get: the host's own
-/// `codemux-remote mcp` for the daemon state in the default state root,
-/// the one place [`owned_plugin_dirs`] recognizes as the host's.
 #[cfg(unix)]
 pub fn ensure_remote_host_plugin(codemux_remote: &Path) -> std::io::Result<PathBuf> {
     ensure_remote_host_plugin_in(&crate::remote::config::default_state_dir(), codemux_remote)
@@ -120,8 +100,6 @@ fn ensure_remote_host_plugin_in(state_dir: &Path, codemux_remote: &Path) -> std:
     Ok(dir)
 }
 
-/// The `CLAUDE_CODE_PLUGIN_DIRS` value for a terminal: `ours` first, then the
-/// inherited directories that are not Codemux's own.
 pub fn plugin_dirs_value(ours: &Path, inherited: Option<&OsStr>) -> OsString {
     plugin_dirs_value_with(ours, inherited, &owned_plugin_dirs())
 }
@@ -137,11 +115,6 @@ fn plugin_dirs_value_with(ours: &Path, inherited: Option<&OsStr>, owned: &[PathB
     value
 }
 
-/// Removes every Codemux plugin directory from this process's inherited
-/// `CLAUDE_CODE_PLUGIN_DIRS`. An app or `codemux serve` started from a
-/// Codemux terminal would otherwise hand the terminal tools to its own chat
-/// sidecars and helper agents. Call it first thing at startup, next to
-/// [`crate::control_identity::scrub_inherited_agent_identity`].
 pub fn scrub_inherited_plugin_dirs() {
     let Some(kept) = inherited_without_codemux_dirs() else {
         return;
@@ -156,16 +129,10 @@ pub fn scrub_inherited_plugin_dirs() {
     }
 }
 
-/// This process's `CLAUDE_CODE_PLUGIN_DIRS` without Codemux's directories, or
-/// `None` when it holds none. Every agent child Codemux spawns gets this
-/// value (see `json_rpc_child`), so a runtime started from a Codemux
-/// terminal never hands that terminal's tools to the agents it launches;
-/// they get their own tools per session instead.
 pub fn inherited_without_codemux_dirs() -> Option<OsString> {
     without_codemux_dirs(&std::env::var_os(PLUGIN_DIRS_ENV)?, &owned_plugin_dirs())
 }
 
-/// `value` without the `owned` directories, or `None` when it had none.
 fn without_codemux_dirs(value: &OsStr, owned: &[PathBuf]) -> Option<OsString> {
     let dirs = split(value);
     if !dirs.iter().any(|dir| is_owned(dir, owned)) {
@@ -261,7 +228,6 @@ mod tests {
         );
     }
 
-    /// What Codemux writes for a user whose data dir is `/h/.local/share`.
     #[cfg(unix)]
     fn owned() -> Vec<PathBuf> {
         ["codemux", "codemux-dev", "codemux-remote"].iter().map(|name| plugin_dir_in(&Path::new("/h/.local/share").join(name))).collect()
@@ -280,8 +246,6 @@ mod tests {
         );
     }
 
-    /// Only the exact paths Codemux writes are its own: a user's checkout
-    /// whose path merely ends the same way stays.
     #[cfg(unix)]
     #[test]
     fn startup_scrub_keeps_only_the_users_dirs() {

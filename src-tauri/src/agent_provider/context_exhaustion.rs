@@ -1,12 +1,9 @@
-//! Classify terminal provider errors. Compaction lifecycle and output caps
-//! are independent of whether the provider rejected the input context.
 use serde_json::Value;
 
 pub(super) fn claude(result: &Value) -> bool {
     if result["terminal_reason"] == "prompt_too_long" {
         return true;
     }
-    // Older SDKs only return this diagnostic on the failed API result.
     let prompt_too_long = |value: &Value| {
         value.as_str().is_some_and(|text| {
             let text = text.trim();

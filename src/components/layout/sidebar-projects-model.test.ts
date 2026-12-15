@@ -144,7 +144,6 @@ describe("buildProjectsModel", () => {
     expect(ids(parent.children)).toEqual(["child-b", "child-a"]);
     const childA = parent.children.find((r) => r.workspace.workspace_id === "child-a")!;
     expect(ids(childA.children)).toEqual(["grandchild"]);
-    // Children count toward the project's live total.
     expect(app.liveCount).toBe(5);
   });
 

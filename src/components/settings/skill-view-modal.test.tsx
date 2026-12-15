@@ -117,9 +117,6 @@ describe("SkillViewModal", () => {
   });
 
   it("explicit Close button calls onClose", () => {
-    // Radix Dialog also renders an icon-X close button with the same
-    // accessible name. Pick the footer button (variant=outline) so we
-    // exercise our own onClick path, not Radix's built-in.
     const onClose = vi.fn();
     render(<SkillViewModal skill={makeSkill()} onClose={onClose} />);
     const closeButtons = screen.getAllByRole("button", { name: "Close" });

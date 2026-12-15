@@ -16,19 +16,11 @@ import { CompatibilityBadge } from "./compatibility-badge";
 
 interface Props {
   skill: Skill;
-  /** Whether this skill is enabled (visible in slash popup +
-   *  injected on send). Disabled skills stay rendered here so the
-   *  user can flip them back on. */
   enabled: boolean;
-  /** Toggle the enabled / disabled state. */
   onToggleEnabled: () => void;
-  /** Omitted when the row stands for several differing versions; each
-   *  version then carries its own View / Open actions. */
   onView?: () => void;
   onOpenFile?: () => void;
-  /** Where this skill was found, e.g. ["Claude", "Codex"]. */
   sources?: string[];
-  /** Extra control shown before the switch (the versions toggle). */
   trailing?: ReactNode;
 }
 
@@ -76,9 +68,6 @@ export function SkillRow({
       className={cn(
         "group flex min-h-12 items-center gap-3 rounded-control px-2 py-1.5 transition-colors duration-100",
         "hover:bg-sel",
-        // Disabled skills render in the quiet ink so users can see
-        // they're still discovered but won't fire — the per-row
-        // switch is the affordance to bring them back.
         !enabled && "text-subtle-foreground",
       )}
     >
@@ -167,10 +156,6 @@ export function SkillRow({
           )}
         </div>
         {trailing}
-        {/* Switch sits outside the hover-reveal cluster — always
-            visible so users know per-row enable/disable exists at
-            a glance. Stops propagation so accidental clicks on the
-            row don't fall through to the View action. */}
         <Switch
           checked={canToggle && enabled}
           onCheckedChange={onToggleEnabled}
@@ -189,7 +174,6 @@ export function SkillRow({
   );
 }
 
-/** Quiet labels naming each source of a skill. */
 export function SourceTags({ sources }: { sources: string[] }) {
   return (
     <span className="flex items-center gap-2.5" data-testid="skill-source-tags">

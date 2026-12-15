@@ -9,8 +9,6 @@ import { DisabledFeaturePlaceholder } from "./disabled-feature-placeholder";
 
 afterEach(() => {
   cleanup();
-  // Reset UI store side effects between tests so the previous test's
-  // setShowSettings spy doesn't bleed in.
   useUIStore.setState({ showSettings: false, settingsSection: null });
 });
 
