@@ -1,16 +1,3 @@
-//! Tauri commands for the Hosts feature (Settings → Hosts).
-//!
-//! These wrap the `DatabaseStore` CRUD with the right error shape for
-//! the frontend. Sync push is fire-and-forget after each mutation:
-//! every successful write triggers a background `hosts_sync::push` so
-//! the user's other devices see the change within seconds. If sync
-//! fails (offline, server down), the row stays marked `dirty` locally
-//! and `hosts_sync::pull` will retry on next foreground.
-//!
-//! SSH credentials are NEVER part of any payload here. The frontend
-//! only sends `name` + `ssh_target`; auth is the OS's job
-//! (`~/.ssh/config`, agent, keys).
-
 mod ssh_config;
 
 use crate::database::{DatabaseStore, HostRecord};
@@ -72,8 +59,6 @@ pub(crate) fn validate_ssh_target(target: &str) -> Result<(), String> {
     }
 }
 
-/// Trim and check what the user typed for a device. Shared by add and
-/// edit so both enforce the same rules.
 fn validate_host_fields(name: &str, ssh_target: &str) -> Result<(String, String), String> {
     let name = name.trim();
     let ssh_target = ssh_target.trim();
@@ -99,7 +84,6 @@ pub fn hosts_add<R: tauri::Runtime>(
 ) -> Result<HostView, String> {
     let (name, ssh_target) = validate_host_fields(&name, &ssh_target)?;
     let record = db.insert_host(&name, &ssh_target)?;
-    // Probe right away so the new device's dot doesn't wait for a poll.
     #[cfg(unix)]
     tauri::async_runtime::spawn(crate::hosts_inventory::refresh_host(app.clone(), record.id));
     schedule_background_sync(app);
@@ -116,7 +100,6 @@ pub fn hosts_update<R: tauri::Runtime>(
 ) -> Result<HostView, String> {
     let (name, ssh_target) = validate_host_fields(&name, &ssh_target)?;
     let record = db.update_host(id, &name, &ssh_target)?;
-    // A new target makes the current status stale.
     #[cfg(unix)]
     tauri::async_runtime::spawn(crate::hosts_inventory::refresh_host(app.clone(), record.id));
     schedule_background_sync(app);
@@ -136,10 +119,6 @@ pub fn hosts_delete<R: tauri::Runtime>(
     Ok(())
 }
 
-/// One status row per configured host, in `hosts_list` order. Hosts not
-/// probed yet this session come back `probed: false` with whatever
-/// `last_seen_at` / `disk_bytes` the row remembers, so the Devices page
-/// can render every card from this one call.
 #[tauri::command]
 pub fn hosts_status_list(
     db: State<'_, DatabaseStore>,
@@ -148,17 +127,11 @@ pub fn hosts_status_list(
     status.views_for(&db.list_hosts())
 }
 
-/// This machine's name ("ai-node"), shown as the local device in the
-/// device picker.
 #[tauri::command]
 pub fn get_local_device_name() -> String {
     crate::web_remote::registration::device_name()
 }
 
-/// Host aliases from `~/.ssh/config` and the files it includes, offered
-/// as suggestions when adding a device. Wildcard patterns and names that
-/// aren't usable SSH targets are left out; no config means no
-/// suggestions.
 #[tauri::command]
 pub async fn hosts_ssh_config_hosts() -> Vec<String> {
     let Some(home) = dirs::home_dir() else {
@@ -174,13 +147,6 @@ pub async fn hosts_ssh_config_hosts() -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Turn the host-side `git`/`gh` probe output into a human note for the
-/// connection-test message. Pure — unit-tested.
-///
-/// This is the automations preflight: an automation that triages PRs or
-/// issues needs the host to have `git` and an authenticated `gh`, so the
-/// "Test connection" result flags it up at setup time rather than at the
-/// first 9am run.
 fn interpret_github_probe(stdout: &str) -> String {
     let git_ok = stdout.contains("GIT_OK");
     let gh_ok = stdout.contains("GH_OK");
@@ -196,13 +162,8 @@ fn interpret_github_probe(stdout: &str) -> String {
     }
 }
 
-/// SSH to the host and probe `git` + `gh` in one round-trip. Returns a
-/// note to append to the connection-test message, or an empty string if
-/// the probe itself could not run.
 #[cfg(unix)]
 async fn probe_host_github(ssh_target: &str) -> String {
-    // The trailing `true` keeps a signed-out `gh` from reading as an ssh
-    // failure, which would drop the git finding too.
     let output = crate::ssh::exec::run_remote(
         ssh_target,
         "git --version >/dev/null 2>&1 && echo GIT_OK; \
@@ -240,8 +201,6 @@ pub async fn hosts_test_connection<R: tauri::Runtime>(
     db: State<'_, DatabaseStore>,
     id: i64,
 ) -> Result<HostTestResult, String> {
-    // Look up the host record by local id so the frontend doesn't
-    // have to round-trip the ssh_target.
     let host = db
         .list_hosts()
         .into_iter()
@@ -263,20 +222,8 @@ pub async fn hosts_test_connection<R: tauri::Runtime>(
                 uname,
                 ..
             } => {
-                // Automations preflight — flag a host that can't reach
-                // GitHub before an automation silently fails at run time.
                 let github_note = probe_host_github(&host.ssh_target).await;
 
-                // Version-aware upgrade detection: if the host's
-                // codemux-remote is older than the one bundled with
-                // this Codemux, surface it as `needs_install: true`
-                // so the UI shows the Install button (which then
-                // re-uploads + restarts via the same path as a fresh
-                // install). Without this, an upgraded Codemux would
-                // silently keep using stale codemux-remote on every
-                // host the user never explicitly pushed to.
-                // A newer helper (from a newer desktop sharing the
-                // device) is never downgraded.
                 let our_version = env!("CARGO_PKG_VERSION");
                 let upgrade_available = crate::hosts_upgrade::is_older(&version, our_version);
                 let uname_suffix = uname.as_ref().map(|u| format!(" ({u})")).unwrap_or_default();
@@ -310,14 +257,6 @@ pub async fn hosts_test_connection<R: tauri::Runtime>(
                     .as_ref()
                     .map(|u| format!(" ({u})"))
                     .unwrap_or_default();
-                // `needs_install: true` drives the same Install button
-                // in either case — the button re-uploads over whatever
-                // is there. But the message distinguishes a genuinely
-                // absent binary from a present-but-corrupted one (issue
-                // #133) so the user understands they're repairing, not
-                // installing fresh — and that repair is safe for a
-                // running daemon (the new file is swapped in without a
-                // restart).
                 let message = if binary_present_but_broken {
                     format!(
                         "Reachable, but codemux-remote is present and not working \
@@ -379,13 +318,8 @@ fn device_connection_error(reason: String) -> String {
 pub struct HostTestResult {
     pub ok: bool,
     pub message: String,
-    /// True when the probe succeeded but `codemux-remote` isn't
-    /// installed. The UI uses this to switch from "show test result"
-    /// to "offer the bootstrap-install modal."
     #[serde(default)]
     pub needs_install: bool,
-    /// Reported `uname -sm` from the probe. Forwarded to the
-    /// bootstrap-install flow so we don't have to re-probe.
     #[serde(default)]
     pub uname: Option<String>,
 }
@@ -414,8 +348,6 @@ pub async fn hosts_bootstrap_install<R: tauri::Runtime>(
         use crate::ssh::bootstrap::{
             bootstrap_remote, BootstrapOptions, BootstrapResult,
         };
-        // Waits out a background upgrade of this device: two uploads at
-        // once would share its temp file.
         let _device = crate::hosts_upgrade::claim_device(&host.ssh_target).await;
         let outcome = bootstrap_remote(
             BootstrapOptions::new(&host.ssh_target, uname.trim())
@@ -457,14 +389,6 @@ pub async fn hosts_bootstrap_install<R: tauri::Runtime>(
                     _ => String::new(),
                 };
 
-                // Enable and start the headless `serve` daemon without
-                // restarting an already-running service or its terminals.
-                // Unlike the scheduler this needs no auth token or server
-                // id — it's a per-host local control plane. After this
-                // returns successfully, an MCP-capable agent on the host
-                // that the user points at `codemux-remote mcp` can use it.
-                // Same best-effort contract: a failure logs and is
-                // surfaced in the result message, doesn't fail bootstrap.
                 let serve_note = match crate::ssh::bootstrap::ensure_serve_running(
                     &host.ssh_target,
                     "~/.local/bin/codemux-remote",
@@ -536,8 +460,6 @@ pub(crate) struct RemoteReinstallOutcome {
     serve_enabled: bool,
 }
 
-/// After a successful install the device is ready: show it online now,
-/// then read its facts and workspaces in the background.
 #[cfg(unix)]
 fn mark_host_ready<R: tauri::Runtime>(app: &tauri::AppHandle<R>, host_id: i64) {
     crate::hosts_inventory::record_observation(
@@ -633,9 +555,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     db: tauri::State<'_, DatabaseStore>,
     workspace_id: String,
-    // The host to push to. The frontend passes host_id directly
-    // (instead of pre-setting it on the workspace) so a failed push
-    // doesn't leave the workspace in a half-remote state.
     host_id: i64,
 ) -> Result<crate::commands::hosts::WorkspacePushOutcome, String> {
     #[cfg(unix)]
@@ -673,10 +592,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
         .git_branch
         .clone()
         .unwrap_or_else(|| "main".to_string());
-    // A repo ROOT (kind "main", no worktree_path) pushes to
-    // ~/.codemux/projects/<repo> on the host — OUTSIDE the worktrees
-    // tree — so it isn't materialised as a divergent worktree-style
-    // copy. Worktrees keep the conventional worktrees layout.
     let is_root = ws.worktree_path.is_none() && ws.workspace_kind.as_deref() == Some("main");
 
     #[cfg(unix)]
@@ -692,10 +607,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
             });
         }
 
-        // Key the host landing path on project_uid so two different repos
-        // sharing a basename don't clobber each other on the host. The exact
-        // landing path is recorded (origin_path), so pull-back resolves it
-        // directly regardless of the uid suffix.
         let puid = ws.project_uid.as_deref();
         let remote_path = if is_root {
             crate::workspace_paths::conventional_remote_root_path_keyed(puid, &project_name)
@@ -708,12 +619,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
             &local_worktree,
             &remote_path_str,
         );
-        // Chat sessions don't follow the workspace on their own: stop them
-        // before the copy so none keeps editing these files, and hold new
-        // ones off until the workspace runs on the host with its
-        // conversations there. The next send then starts each one where the
-        // workspace runs (the host once this succeeds), resuming its
-        // conversation. Every outcome releases the gate.
         let target_matches = || {
             db.list_hosts().into_iter().any(|current| {
                 current.id == host_id && current.ssh_target == host.ssh_target
@@ -731,7 +636,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
                 .map_err(prepare_error)?;
         if !daemon_running {
             helper.check_prepared_spawn().map_err(prepare_error)?;
-            // Version metadata cannot tell whether sshd allows forwarding.
             crate::ssh::tunnel::verify_installed_workspace_daemon(&host.ssh_target)
                 .await
                 .map_err(prepare_error)?;
@@ -764,8 +668,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
                         rsync_summary: Some(rsync_summary),
                     });
                 }
-                // Seal the prior terminal handles at the placement commit.
-                // Guarded cleanup retains the route that owns each old shell.
                 let closing = terminate_workspace_sessions(&app, &workspace_id);
                 crate::terminal::emit_migrating_for_workspace(
                     &app, &workspace_id, &format!("Switching to {}…", host.name),
@@ -846,7 +748,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
                     }
                 }
 
-                // Restart panes after the remote history and daemon are ready.
                 drop(migration);
                 crate::terminal::spawn_missing_ptys_for_workspace(
                     app.clone(),
@@ -901,9 +802,6 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
     }
 }
 
-/// Pull a workspace back from its current host to local. Mirrors the
-/// push flow: rsync remote → local, clear `host_id`. The user reopens
-/// panes locally and adapter-aware agents auto-resume.
 #[tauri::command]
 pub async fn workspace_pull_back<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -932,15 +830,10 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     workspace_id: String,
 ) -> Result<WorkspacePullOutcome, String> {
-    // Acquire the migration gate before capturing the host and source path.
-    // A transfer queued behind another move must use the committed placement.
     #[cfg(unix)]
     let migration =
         crate::commands::agent_chat::begin_workspace_migration(&workspace_id).await;
 
-    // Resolve State guards in a tight pre-await scope and capture
-    // owned values so the State guards drop before any `.await`
-    // (they are not Send).
     let (host, ws_clone, origin_path) = {
         let app_state: tauri::State<'_, crate::state::AppStateStore> = app.state();
         let db: tauri::State<'_, DatabaseStore> = app.state();
@@ -959,14 +852,6 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
             .into_iter()
             .find(|h| h.id == host_id)
             .ok_or_else(|| format!("Host {host_id} no longer exists locally"))?;
-        // The authoritative remote source path. For a workspace an agent
-        // CREATED on the host, this is its real on-host path (e.g.
-        // `/home/deus/projects/passpage`) — which is NOT the
-        // `~/.codemux/worktrees/<project>/<branch>` convention the desktop
-        // uses for workspaces it PUSHED. Pulling from the wrong (assumed)
-        // path is exactly what produced empty worktrees. Falls back to the
-        // convention when the sync row has no recorded origin path (the
-        // pushed-workspace case, where the two coincide).
         let origin_path = db
             .list_workspaces_sync_for_sync()
             .into_iter()
@@ -997,24 +882,12 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
 
     #[cfg(unix)]
     {
-        // Source path resolution. Prefer the workspace's REAL recorded
-        // path on the host (`origin_path`, set by the inventory poller
-        // from the daemon registry). Otherwise reconstruct the
-        // conventional path: a repo ROOT lives under `projects/`
-        // (repo-unit sync), a worktree/legacy workspace under the
-        // `worktrees/` tree. For a root with no recorded origin we try
-        // `projects/` first and FALL BACK to the legacy `worktrees/`
-        // path, so roots pushed before the repo-unit change still pull.
         let is_root =
             ws.worktree_path.is_none() && ws.workspace_kind.as_deref() == Some("main");
         let mut candidate_sources: Vec<String> = Vec::new();
         if let Some(op) = origin_path.clone() {
-            // The recorded on-disk path is authoritative — try it first.
             candidate_sources.push(op);
         }
-        // Fallbacks (used when origin_path is absent — legacy rows). Try the
-        // uid-keyed path first (where new pushes land), then the legacy
-        // basename path so workspaces pushed before the re-key still pull.
         let puid = ws.project_uid.as_deref();
         if is_root {
             candidate_sources.push(
@@ -1044,7 +917,6 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
                     .to_string(),
             );
         }
-        // De-dup while preserving order (uid-keyed == basename when no uid).
         candidate_sources.dedup();
 
         // Validate the sources under the migration gate, before contacting
@@ -1060,8 +932,6 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
             });
         }
 
-        // Resolve the source under the migration gate before interrupting
-        // active chats. Only a missing directory allows trying a fallback.
         let mut preparation = None;
         for src in &candidate_sources {
             let opts = crate::ssh::PullOptions::new(&host.ssh_target, src, &local_worktree);
@@ -1075,7 +945,6 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
         let (verified, pulled_src) = preparation.expect("at least one pull source candidate");
         let result = match verified {
             Ok(verified) => {
-                // A device can be edited while SSH runs or its chats shut down.
                 let target_matches = || {
                     app.state::<DatabaseStore>().list_hosts().iter().any(|current| {
                         current.id == host.id && current.ssh_target == host.ssh_target
@@ -1103,17 +972,11 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
                     HistoryDirection::Pull,
                 ).await;
 
-                // On success: clear host_id so the workspace is local
-                // again and the next pane spawn uses the local
-                // pty-daemon.
                 app_state.set_workspace_host_id(&workspace_id, None)?;
                 let closing = terminate_workspace_sessions(&app, &workspace_id);
                 crate::ssh::registry::shutdown_supervisor_after(
                     &workspace_id, drain_terminal_closes(closing),
                 ).await;
-                // Mirror of the push overlay: "Returning to this device…" while
-                // the remote PTYs are torn down and the local replacements come
-                // up. Same auto-dismiss on Ready / first output.
                 crate::terminal::emit_migrating_for_workspace(
                     &app,
                     &workspace_id,
@@ -1175,8 +1038,6 @@ fn validate_pull_sources(sources: &mut Vec<String>) -> Result<(), String> {
     if !crate::ssh::push::is_transfer_safe_remote_path(first) {
         return Err(crate::ssh::push::unsafe_remote_path_reason(first));
     }
-    // Invalid fallbacks cannot be transferred. Keep a valid authoritative
-    // source usable even when a legacy fallback contains unsupported text.
     sources.retain(|source| crate::ssh::push::is_transfer_safe_remote_path(source));
     Ok(())
 }
@@ -1196,13 +1057,6 @@ pub struct WorkspacePullOutcome {
     pub rsync_summary: Option<String>,
 }
 
-/// Fire-and-forget background sync attempt. Reads the cached auth token
-/// off-thread so the Tauri command returns immediately; if sync fails
-/// the row stays `dirty` and the next foreground pull will retry. Never
-/// errors back to the frontend — the local write already succeeded and
-/// that's the user's mental model ("I added a host"). Sync failure is
-/// a soft, recoverable condition we surface elsewhere (Settings →
-/// Account → "Last synced N minutes ago").
 fn schedule_background_sync<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = crate::hosts_sync::try_sync_with_app(&app).await {
@@ -1218,9 +1072,6 @@ enum HistoryDirection {
     Pull,
 }
 
-// The deadline covers both providers and the home-directory probe. A large
-// history transfer may time out, but should never keep terminal hydration
-// behind the workspace migration gate indefinitely.
 #[cfg(unix)]
 const WORKSPACE_HISTORY_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -1251,7 +1102,6 @@ async fn sync_workspace_history<R: tauri::Runtime>(
         if home.is_empty() {
             return Err("SSH home probe returned an empty path".into());
         }
-        // Use the actual path selected by the workspace transfer.
         let remote_cwd = resolve_remote_cwd(home, remote_path);
         let claude = match direction {
             HistoryDirection::Push => sync_claude_projects(ssh_target, local_cwd, &remote_cwd).await,
@@ -1272,17 +1122,6 @@ async fn sync_workspace_history<R: tauri::Runtime>(
     }
 }
 
-/// Resolve a remote workspace path — which may be `~/`-relative (the
-/// conventional / uid-keyed landing) or already absolute (a daemon-recorded
-/// `origin_path`) — into an absolute path under the remote `$HOME`.
-///
-/// The Claude session-history directory name is derived from the workspace's
-/// ABSOLUTE cwd (`claude_project_dir_name`), so the JSONL sync must encode the
-/// path the workspace ACTUALLY lives at on the host. Recomputing the bare
-/// basename here was the bug: a uid-keyed pushed workspace lives at
-/// `~/.codemux/worktrees/<name>-<uid>/<branch>`, so a basename-derived encoded
-/// dir never matched and history silently failed to sync. `~/`-prefixed paths
-/// expand against `remote_home`; already-absolute paths pass through unchanged.
 #[cfg(unix)]
 fn resolve_remote_cwd(remote_home: &str, remote_path: &str) -> std::path::PathBuf {
     match remote_path.strip_prefix("~/") {
@@ -1311,9 +1150,6 @@ async fn sync_claude_projects(
     use crate::ssh::exec::rsync_transport;
     use crate::ssh::history_process::{output, ssh_command};
 
-    // Step 1: figure out the laptop-side source dir. If no Claude
-    // session has ever been started in this workspace, the dir
-    // doesn't exist — nothing to sync, success.
     let local_home = std::env::var("HOME")
         .map_err(|_| "HOME env var not set on laptop".to_string())?;
     let local_dir_name = crate::ssh::claude_project_dir_name(local_cwd);
@@ -1332,17 +1168,11 @@ async fn sync_claude_projects(
         return Ok(());
     }
 
-    // Step 2: compute the remote-side destination dir name. The
-    // encoded path uses the REMOTE's absolute cwd (with remote
-    // $HOME), not the laptop's.
     let remote_dir_name = crate::ssh::claude_project_dir_name(remote_cwd);
     // Use `~/.claude/projects/<encoded>/` on the remote — rsync
     // tilde-expands via the remote shell.
     let remote_dest = format!("{ssh_target}:~/.claude/projects/{remote_dir_name}/");
 
-    // Step 3: ensure the remote dest dir exists. rsync creates the
-    // LAST path component but not parents; mkdir -p covers the
-    // ~/.claude/projects/<encoded>/ chain in one shot.
     let mut command = ssh_command(ssh_target).await?;
     command.arg(format!(
         "mkdir -p ~/.claude/projects/{}",
@@ -1356,10 +1186,6 @@ async fn sync_claude_projects(
         return Err(format!("mkdir on remote failed (status: {mkdir})"));
     }
 
-    // Step 4: rsync the JSONLs. Use trailing slash on source so
-    // contents (not the dir itself) land at the destination. No
-    // --delete because the remote may have OTHER sessions started
-    // there that we don't want to wipe.
     let source_with_slash = format!("{}/", local_source.display());
     let mut command = crate::execution::host_command_tokio("rsync");
     command.args(["-a", "--no-owner", "--no-group", "-e"])
@@ -1382,11 +1208,6 @@ async fn sync_claude_projects(
     Ok(())
 }
 
-/// Minimal shell-quote for the encoded dir name. Encoded paths
-/// contain only `[A-Za-z0-9_-]` so this is mostly defensive; we
-/// just escape single quotes the standard way and wrap in single
-/// quotes. Also used by terminal::daemon_backed for the agent-
-/// binary preflight check.
 pub(crate) fn shell_word_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -1423,14 +1244,11 @@ async fn pull_claude_projects(
         .join(".claude")
         .join("projects")
         .join(&local_dir_name);
-    // mkdir the local destination if it doesn't exist (first time
-    // pulling a workspace whose Claude sessions never ran locally).
     tokio::fs::create_dir_all(&local_dest)
         .await
         .map_err(|error| format!("create local dest: {error}"))?;
 
     let remote_dir_name = crate::ssh::claude_project_dir_name(remote_cwd);
-    // Check the remote dir exists first — if not, nothing to pull.
     let mut command = ssh_command(ssh_target).await?;
     command.arg(format!(
         "test -d ~/.claude/projects/{} && echo EXISTS || echo MISSING",
@@ -1500,7 +1318,6 @@ impl PushHelperVersion {
         }
     }
 
-    /// An explicit false rejects the helper before starting a cold probe.
     fn check_prepared_spawn(&self) -> Result<(), String> {
         match (self.guarded_shells, self.prepared_spawn) {
             (Some(false), _) | (_, Some(false)) => Err(format!(
@@ -1514,8 +1331,6 @@ impl PushHelperVersion {
 
 #[cfg(unix)]
 async fn verify_workspace_push_helper(ssh_target: &str) -> Result<PushHelperVersion, String> {
-    // Device setup installs or repairs the helper. Workspace moves inspect
-    // it without replacing the executable or restarting live daemons.
     let output = crate::ssh::exec::run_remote(
         ssh_target,
         r#"helper="$HOME/.local/bin/codemux-remote"
@@ -1546,14 +1361,11 @@ fi"#,
     Ok(helper)
 }
 
-/// Prepare the helper CLI for creating a workspace directly on a device.
-/// Installing a replacement leaves the device's workspace PTY daemons running.
 #[cfg(unix)]
 pub(crate) async fn ensure_remote_binary_current<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     host: &crate::database::HostRecord,
 ) -> Result<(), String> {
-    // Step 1: probe the installed binary's version.
     let stdout = crate::ssh::exec::run_remote(
         &host.ssh_target,
         "$HOME/.local/bin/codemux-remote --version 2>/dev/null || echo MISSING",
@@ -1561,8 +1373,6 @@ pub(crate) async fn ensure_remote_binary_current<R: tauri::Runtime>(
     )
     .await
     .map_err(|e| format!("version probe: {e}"))?;
-    // `codemux-remote --version` prints `codemux-remote X.Y.Z` to stdout,
-    // possibly after a login banner.
     let remote_version = stdout.lines().find_map(|line| {
         line.trim()
             .strip_prefix("codemux-remote ")
@@ -1570,13 +1380,9 @@ pub(crate) async fn ensure_remote_binary_current<R: tauri::Runtime>(
     });
     let our_version = env!("CARGO_PKG_VERSION");
     match remote_version.as_deref() {
-        // Current, or newer from a newer desktop sharing the device: it has
-        // everything this build uses, and replacing it would downgrade it.
         Some(version) if !crate::hosts_upgrade::is_older(version, our_version) => {
             return Ok(());
         }
-        // Older: the gentle upgrade swaps the binary without killing the
-        // device's terminals or restarting an active `serve` daemon.
         Some(version) => {
             eprintln!(
                 "[hosts] {} has codemux-remote {version}, upgrading to {our_version}",
@@ -1598,7 +1404,6 @@ pub(crate) async fn ensure_remote_binary_current<R: tauri::Runtime>(
     install_remote_helper(app, host).await.map(|_| ())
 }
 
-/// Install the matching bundled helper while the caller holds the device claim.
 #[cfg(unix)]
 async fn install_remote_helper<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -1634,17 +1439,6 @@ async fn install_remote_helper<R: tauri::Runtime>(
     }
 }
 
-/// Force a freshly built `codemux-remote` onto a host, *without* the
-/// version-skip check in `ensure_remote_binary_current`.
-///
-/// This is the dev-workflow primitive behind the "Reinstall agent on
-/// host" button. Rebuilding `codemux-remote` from a branch keeps the
-/// version string the same, so only a forced reinstall gets freshly built
-/// bits onto the host during development.
-///
-/// Steps: atomically upload and verify the bundled binary → enable and
-/// start the headless `serve` daemon if stopped. Running services and PTY
-/// daemons keep their sessions and use the new binary when restarted.
 #[cfg(unix)]
 async fn force_reinstall_remote_binary<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -1653,13 +1447,8 @@ async fn force_reinstall_remote_binary<R: tauri::Runtime>(
     use std::time::Duration;
 
     let _device = crate::hosts_upgrade::claim_device(&host.ssh_target).await;
-    // The upload replaces the path atomically. A running daemon keeps its
-    // old executable inode and live PTYs; a new daemon uses the new file.
     let reported_version = install_remote_helper(app, host).await?;
 
-    // `enable --now` starts a stopped service, including a missing unit
-    // repaired by this install, but never restarts an active one. A failure
-    // is best-effort because the binary on disk is already current.
     let serve_enabled = match crate::ssh::bootstrap::ensure_serve_running(
         &host.ssh_target,
         "~/.local/bin/codemux-remote",
@@ -1680,16 +1469,6 @@ async fn force_reinstall_remote_binary<R: tauri::Runtime>(
     Ok(RemoteReinstallOutcome { version: reported_version, serve_enabled })
 }
 
-/// Stash the synced OpenCode session id into the adapter captures of the
-/// workspace's OpenCode terminal panes, keyed `opencode_session_id`. The
-/// daemon-backed respawn (`terminal::daemon_backed`) reads it from the
-/// in-memory snapshot to synthesize `opencode --session <id>`, so the
-/// relaunch continues the exact conversation we just synced — the OpenCode
-/// analogue of Claude's hook-captured `claude_session_id`.
-///
-/// Set only on panes whose original command is `opencode` so a sibling
-/// shell/agent pane never inherits a stray capture. No-op when the
-/// workspace or its sessions can't be resolved.
 #[cfg(unix)]
 fn record_opencode_session_capture<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -1723,21 +1502,6 @@ fn record_opencode_session_capture<R: tauri::Runtime>(
     }
 }
 
-/// Terminate every PTY session belonging to the given workspace.
-///
-/// Called from both push (so existing local sessions stop and the
-/// frontend respawns them, this time routed through the tunnel)
-/// and pull (symmetric — terminate remote-routed sessions so they
-/// respawn locally). The frontend's terminal-cache GC detects the
-/// session dying and re-mounts the pane, which goes through
-/// `spawn_pty_for_session` → routing chooses the right daemon
-/// based on the workspace's current host_id.
-///
-/// Walks the workspace's pane tree via the existing helper and
-/// invokes `terminate_pty_session` on every collected session id.
-/// For persistent (daemon-backed) sessions, the terminate path
-/// already routes the kill through the daemon — see
-/// `terminal::terminate_pty_session`.
 #[cfg(unix)]
 fn terminate_workspace_sessions<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -1853,7 +1617,6 @@ HOME="$CODEMUX_PUSH_TEST_HOME/$target" exec sh -c "$1"
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        // This test runs alone in the isolated child.
         std::env::set_var("PATH", path);
         std::env::set_var("CODEMUX_PUSH_TEST_LOG", &log);
         std::env::set_var("CODEMUX_PUSH_TEST_HOME", fixture.path());
@@ -1907,8 +1670,6 @@ HOME="$CODEMUX_PUSH_TEST_HOME/$target" exec sh -c "$1"
 
     #[test]
     fn host_fields_reject_targets_ssh_would_read_as_options() {
-        // Targets reach `ssh` argv; a leading `-` would be parsed as a
-        // flag (`-oProxyCommand=…` runs a local command).
         assert!(validate_host_fields("evil", "-oProxyCommand=x").is_err());
         let err = validate_host_fields("zeus", "deus@zeus -p 2222").unwrap_err();
         assert!(err.contains("spaces"), "{err}");
@@ -1920,10 +1681,8 @@ HOME="$CODEMUX_PUSH_TEST_HOME/$target" exec sh -c "$1"
         assert!(note.contains("ready"));
         assert!(!note.contains("⚠"));
         for (probe, names) in [
-            // No GIT_OK — git itself is absent (an empty probe counts too).
             ("GH_OK\n", "git"),
             ("", "git"),
-            // git is present but `gh auth status` failed.
             ("GIT_OK\n", "gh auth login"),
         ] {
             let note = interpret_github_probe(probe);
@@ -1934,24 +1693,16 @@ HOME="$CODEMUX_PUSH_TEST_HOME/$target" exec sh -c "$1"
 
 #[cfg(all(test, unix))]
 mod claude_sync_path_tests {
-    //! The Claude JSONL session-continuity sync derives its remote encoded
-    //! directory from the workspace's ACTUAL on-host path, not a recomputed
-    //! basename — so history syncs for uid-keyed pushed workspaces too.
     use super::resolve_remote_cwd;
 
     #[test]
     fn expands_tilde_relative_paths_and_keeps_absolute_ones() {
         for (cwd, expected) in [
-            // A uid-keyed pushed workspace lands at a `~/`-relative path; it
-            // must expand against the remote $HOME so the encoded Claude dir
-            // matches the dir `claude --resume` reads on the remote.
             (
                 "~/.codemux/worktrees/api-11111111/main",
                 "/home/deus/.codemux/worktrees/api-11111111/main",
             ),
             ("~/.codemux/projects/api-11111111", "/home/deus/.codemux/projects/api-11111111"),
-            // An agent-CREATED workspace records an absolute origin_path —
-            // use it verbatim, no $HOME join.
             ("/home/deus/projects/passpage", "/home/deus/projects/passpage"),
         ] {
             assert_eq!(resolve_remote_cwd("/home/deus", cwd).to_string_lossy(), expected, "{cwd}");

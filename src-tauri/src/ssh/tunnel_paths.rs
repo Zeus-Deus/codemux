@@ -1,5 +1,3 @@
-//! Private stream-local socket paths for the two ends of an SSH tunnel.
-
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -12,7 +10,6 @@ use tokio::time::timeout;
 
 use super::exec::{sh_quote, validate_ssh_target};
 
-/// Leave room for the NUL on platforms with a 104-byte sun_path.
 const MAX_SOCKET_PATH_BYTES: usize = 103;
 pub(super) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_DISCOVERY_OUTPUT: u64 = 16 * 1024;
@@ -62,7 +59,6 @@ fn has_trusted_ancestors(path: &Path) -> bool {
 }
 
 pub(super) struct LocalSocket {
-    // Replacing a supervisor cannot unlink the new supervisor's socket.
     _directory: TempDir,
     pub path: PathBuf,
 }
@@ -81,8 +77,6 @@ impl LocalSocket {
             .filter(|path| path.is_absolute() && is_private_directory(path))
             .and_then(|path| fs::canonicalize(path).ok())
             .filter(|path| has_trusted_ancestors(path));
-        // The system temp root keeps the fallback short even when TMPDIR
-        // or the user's home path would exceed the Unix socket limit.
         let system_tmp = fs::canonicalize("/tmp")
             .ok()
             .filter(|path| has_trusted_ancestors(path));
@@ -122,7 +116,6 @@ pub(super) fn verified_ssh_args() -> [&'static str; 9] {
     crate::ssh_policy::VERIFIED_HOST_ARGS
 }
 
-/// Discovery and tunnel setup recheck directory ownership independently.
 pub(super) const DIRECTORY_CHECKS: &str = r#"
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 owner() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1" 2>/dev/null; }
@@ -385,7 +378,6 @@ async fn find_remote_socket(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::execution::sanitize_appimage_env_tokio(&mut cmd);
-    // A timeout stops the client's whole process group.
     let mut child = crate::ssh_policy::ProcessGroup::spawn(&mut cmd)
         .map_err(|error| format!("Could not run SSH socket discovery: {error}"))?;
     let mut stdout = child
@@ -617,8 +609,6 @@ mod tests {
         fs::write(&pid_path, std::process::id().to_string()).unwrap();
         fs::set_permissions(&pid_path, fs::Permissions::from_mode(0o600)).unwrap();
 
-        // Resume the state that exists if a discovery run is interrupted
-        // after recording the new root, but before moving the legacy socket.
         let state = home.path().join(".cmux-tunnels");
         fs::DirBuilder::new().create(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
@@ -702,8 +692,6 @@ mod tests {
 
     #[test]
     fn advisory_lock_releases_after_the_holder_exits() {
-        // Both implementations must leave the lock on the parent shell's
-        // descriptor after the utility exits, and release it upon shell exit.
         for utility in ["flock", "perl"] {
             let Some(binary) = std::env::var_os("PATH")
                 .into_iter()

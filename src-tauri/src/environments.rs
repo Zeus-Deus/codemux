@@ -37,22 +37,16 @@ use crate::database::DatabaseStore;
 use crate::web_remote::iroh::IROH_ALPN;
 use crate::web_remote::WebRemoteState;
 
-/// How long a dial may take before the frontend's transport retries.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
-/// Read buffer for one chunk forwarded to the webview.
 const READ_CHUNK: usize = 64 * 1024;
-/// Header carrying the stream id on the raw-body write command.
 const STREAM_HEADER: &str = "x-stream-id";
 
-/// This backend's identity, as other clients see it in their catalog.
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvironmentDescriptor {
-    /// Stable per-install id; the account registry's `deviceId`.
     pub id: String,
     pub name: String,
     pub platform: String,
     pub app_version: String,
-    /// Whether this machine accepts connections from the account's devices.
     pub sharing: bool,
 }
 
@@ -71,8 +65,6 @@ pub fn environment_info<R: Runtime>(app: AppHandle<R>) -> EnvironmentDescriptor 
     }
 }
 
-// ── Account device endpoints ─────────────────────────────────────────
-
 #[derive(Debug, Deserialize)]
 pub struct AccountRequest {
     pub method: String,
@@ -89,7 +81,6 @@ pub struct AccountResponse {
     pub body: Value,
 }
 
-/// Only the two calls a client needs to reach an environment.
 fn account_request_allowed(method: &str, path: &str) -> bool {
     match method {
         "GET" => path == "/api/devices",
@@ -102,8 +93,6 @@ fn account_request_allowed(method: &str, path: &str) -> bool {
 }
 
 fn account_device_id_allowed(id: &str) -> bool {
-    // DeviceRegistry uses encodeURIComponent for opaque row IDs. Keep that
-    // encoding intact, but reject separators and dot segments even when encoded.
     let Ok(decoded) = urlencoding::decode(id) else {
         return false;
     };
@@ -165,15 +154,11 @@ pub async fn environment_account_request(
     Ok(AccountResponse { status, body })
 }
 
-// ── Native iroh byte streams ─────────────────────────────────────────
-
 struct OpenStream {
     send: tokio::sync::Mutex<SendStream>,
     connection: Connection,
 }
 
-/// Managed state: one client endpoint, bound on first dial, and the open
-/// streams by id.
 #[derive(Default)]
 pub struct EnvironmentStreams {
     endpoint: tokio::sync::OnceCell<Endpoint>,
@@ -198,7 +183,6 @@ impl EnvironmentStreams {
     }
 }
 
-/// Parse the dial target the frontend resolved from a connect grant.
 fn dial_addr(node_id: &str, relay_url: Option<&str>) -> Result<EndpointAddr, String> {
     let id = EndpointId::from_str(node_id.trim())
         .map_err(|e| format!("environments: invalid node id: {e}"))?;
@@ -211,9 +195,6 @@ fn dial_addr(node_id: &str, relay_url: Option<&str>) -> Result<EndpointAddr, Str
     Ok(addr)
 }
 
-/// Open a bi-stream to an environment. Bytes it sends arrive on `on_data` as
-/// raw chunks; a final JSON `{"t":"end"}` (with `error` on failure) marks the
-/// end of the stream. Returns the stream id for writes and close.
 #[tauri::command]
 pub async fn environment_dial(
     streams: State<'_, Arc<EnvironmentStreams>>,
@@ -249,9 +230,6 @@ pub async fn environment_dial(
     Ok(id)
 }
 
-/// Deliver every chunk read from `recv` as raw bytes, then one JSON end marker
-/// (`error` is set when the read failed). `deliver` returns `false` once the
-/// webview channel is gone, which stops the read: nobody is listening.
 async fn forward<S: AsyncRead + Unpin>(recv: &mut S, mut deliver: impl FnMut(InvokeResponseBody) -> bool) {
     let mut buf = vec![0u8; READ_CHUNK];
     let error = loop {
@@ -268,8 +246,6 @@ async fn forward<S: AsyncRead + Unpin>(recv: &mut S, mut deliver: impl FnMut(Inv
     deliver(InvokeResponseBody::Json(json!({ "t": "end", "error": error }).to_string()));
 }
 
-/// Write the raw request body to a stream. The id rides the `x-stream-id`
-/// header so the bytes need no JSON encoding.
 #[tauri::command]
 pub async fn environment_stream_write(
     streams: State<'_, Arc<EnvironmentStreams>>,

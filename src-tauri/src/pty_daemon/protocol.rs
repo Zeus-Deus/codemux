@@ -30,7 +30,6 @@ use uuid::Uuid;
 /// the supervisor must respawn it rather than silently no-op backpressure.
 pub const PROTOCOL_VERSION: u32 = 2;
 
-/// Terminal capabilities advertised by both a running daemon and its helper.
 pub const GUARDED_SHELLS_SUPPORTED: bool = cfg!(unix);
 pub const PREPARED_SPAWN_SUPPORTED: bool = cfg!(unix);
 
@@ -40,19 +39,12 @@ pub const PREPARED_SPAWN_SUPPORTED: bool = cfg!(unix);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientRequest {
-    /// Handshake. The daemon replies with `Hello` carrying its version.
-    /// Stale daemons that don't speak this version are torn down by the
-    /// supervisor and respawned.
     Hello { request_id: u64 },
 
-    /// Spawn a new PTY-backed child inside the daemon. The daemon retains
-    /// the master fd; the client gets back the `pid` (so resource-monitor
-    /// + process-tree views still work) and `session_id` (echoed back).
     Spawn {
         request_id: u64,
         session_id: String,
         workspace_id: String,
-        /// Known before the Spawn acknowledgment so its exact shell can be retired.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shell_id: Option<Uuid>,
         argv: Vec<String>,
@@ -64,14 +56,12 @@ pub enum ClientRequest {
         cols: u16,
     },
 
-    /// Reserve one shell incarnation before sending its delayed SpawnOwned.
     PrepareOwnedSpawn {
         request_id: u64,
         session_id: String,
         shell_id: Uuid,
     },
 
-    /// Spawn only if the exact preparation still exists and has not expired.
     SpawnOwned {
         request_id: u64,
         session_id: String,
@@ -84,39 +74,28 @@ pub enum ClientRequest {
         cols: u16,
     },
 
-    /// Attach this connection to the named session's output stream.
-    /// The daemon will push `ServerEvent::Output` frames until `Detach`.
-    /// If the session has buffered output (collected while no client was
-    /// attached) the daemon flushes it as the first frames.
     Attach {
         request_id: u64,
         session_id: String,
     },
 
-    /// Attach only while the requested shell owns the session id.
     AttachOwned {
         request_id: u64,
         session_id: String,
         shell_id: Uuid,
     },
 
-    /// Stop receiving output frames for this session. Does NOT kill the
-    /// child — the PTY keeps running inside the daemon.
     Detach {
         request_id: u64,
         session_id: String,
     },
 
-    /// Write bytes to the PTY's master end (i.e. forward keystrokes).
     Write {
         request_id: u64,
         session_id: String,
-        /// Base64-encoded payload. Decoded by the daemon and written
-        /// straight to the master fd.
         data_b64: String,
     },
 
-    /// Resize the PTY window. Mirrors `portable_pty::PtySize`.
     Resize {
         request_id: u64,
         session_id: String,
@@ -132,20 +111,14 @@ pub enum ClientRequest {
         session_id: String,
     },
 
-    /// Retire only this incarnation, leaving other shells with the same session id alone.
     CloseOwned {
         request_id: u64,
         session_id: String,
         shell_id: Uuid,
     },
 
-    /// Enumerate all live sessions in the daemon. Used by the Tauri app
-    /// on startup to discover orphaned persistent sessions that survived
-    /// a previous run.
     List { request_id: u64 },
 
-    /// Ask the daemon to exit cleanly. All PTYs are killed first. Mostly
-    /// used by tests; production code lets the daemon stay alive.
     Shutdown { request_id: u64 },
 
     /// Pause or resume the daemon's read loop for a session (terminal output
@@ -167,8 +140,6 @@ pub enum ClientRequest {
     },
 }
 
-/// One-shot reply to a `ClientRequest`. Always carries the originating
-/// `request_id`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerResponse {
@@ -177,14 +148,10 @@ pub enum ServerResponse {
         protocol_version: u32,
         daemon_pid: u32,
         daemon_version: String,
-        /// Whether this daemon gives its shells a remote host's own Claude
-        /// Code plugin. Daemons older than that feature omit it.
         #[serde(default)]
         host_claude_plugin: bool,
-        /// Supports guarded Spawn, AttachOwned, CloseOwned and tagged output.
         #[serde(default)]
         guarded_shells: bool,
-        /// Supports single-use PrepareOwnedSpawn and SpawnOwned.
         #[serde(default)]
         prepared_spawn: bool,
     },
@@ -212,7 +179,6 @@ pub enum ServerResponse {
     },
     Closed {
         request_id: u64,
-        /// Exact subscription removed from this connection by CloseOwned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachment_id: Option<u64>,
     },
@@ -223,36 +189,24 @@ pub enum ServerResponse {
     ShuttingDown {
         request_id: u64,
     },
-    /// Reply to `SetFlowPaused`. The flag is applied best-effort; an unknown
-    /// session id returns `Error` instead (the session may have just exited,
-    /// which the client treats as benign).
     FlowPaused {
         request_id: u64,
     },
-    /// Generic error reply. Used for any request that fails — unknown
-    /// session id, spawn failure, etc.
     Error {
         request_id: u64,
         message: String,
     },
 }
 
-/// Push event from daemon to client. Not correlated to a request_id —
-/// these are server-initiated.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
-    /// PTY output frame. The client decodes the base64 and writes it
-    /// straight to its xterm channel.
     Output {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachment_id: Option<u64>,
         data_b64: String,
     },
-    /// Child process exited. After this event, the daemon removes the
-    /// session from its map and any further `Write`/`Resize`/`Attach`
-    /// targeting this id will error.
     Exited {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,15 +228,9 @@ pub struct DaemonSessionInfo {
     pub cwd: String,
     pub rows: u16,
     pub cols: u16,
-    /// Unix epoch seconds when the session was spawned.
     pub created_at: i64,
 }
 
-/// Top-level frame on the socket. We always send one of these per line.
-///
-/// The Tauri client demuxes by inspecting the variant: `Response` carries a
-/// `request_id` for correlation; `Event` is unsolicited and routed by
-/// `session_id` to whichever attach handler owns that id.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum Frame {
@@ -294,8 +242,6 @@ pub enum Frame {
 mod tests {
     use super::*;
 
-    /// A daemon from before host plugins omits the flag; the reply still
-    /// parses, and reads as "no plugin".
     #[test]
     fn hello_from_an_older_daemon_reads_as_no_host_plugin() {
         let old = r#"{"type":"hello","request_id":1,"protocol_version":2,"daemon_pid":7,"daemon_version":"0.26.2"}"#;

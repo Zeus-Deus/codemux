@@ -1,4 +1,3 @@
-//! Journal only committed core history, with independent, durable plugin delivery cursors.
 use super::{
     platform::PlatformService,
     platform_authority::{self, PlatformCaller},
@@ -25,7 +24,6 @@ pub struct RunFinalizedEvent {
     pub run_id: String,
     pub outcome: String,
     pub summary: String,
-    /// Automatic effects require committed input-to-run provenance; uncorrelated legacy runs remain observable.
     pub effects_allowed: bool,
 }
 impl PlatformEvents {
@@ -67,7 +65,6 @@ impl PlatformEvents {
             })
             .map_err(|e| e.to_string())
     }
-    /// Call after core persistence commits. Rereading history prevents an uncommitted provider tap from becoming an event.
     pub fn recover_thread(
         &self,
         db: &DatabaseStore,
@@ -113,8 +110,6 @@ impl PlatformEvents {
             .optional()
             .map_err(|e| e.to_string())?
             .unwrap_or(0);
-        // A fork's copied transcript is historical even when this journal has never
-        // seen the thread. Recheck its boundary on every sweep, including stale cursors.
         let cursor = captured_cursor.max(
             db.agent_chat_fork_origin(thread)
                 .and_then(|origin| origin.boundary_message_id)
@@ -125,8 +120,6 @@ impl PlatformEvents {
         let mut finalized = Vec::new();
         let mut sources = Vec::new();
         loop {
-            // The existing reverse cursor query bounds transcript payload memory.
-            // Only compact completion/provenance metadata survives each page.
             let rows = db
                 .list_agent_chat_messages_before(thread, before, 64)
                 .map_err(|e| format!("storage_failed: Core event recovery read failed: {e}"))?;
@@ -157,8 +150,6 @@ impl PlatformEvents {
                             sources.push((
                                 run.to_string(),
                                 nonce.is_some_and(|nonce| commands.contains(nonce)
-                                    // This host-reserved namespace is also conservatively
-                                    // suppressed if an effect commits during the sweep.
                                     || nonce.strip_prefix("plugin-").is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))),
                             ));
                         }
@@ -203,11 +194,9 @@ impl PlatformEvents {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(count)
     }
-    /// Startup reconciliation is read-only against core state and can be retried after journal failures.
     pub fn recover_committed<R: Runtime>(&self, app: &AppHandle<R>) -> Result<usize, String> {
         let db = app.state::<DatabaseStore>();
         let mut count = 0;
-        // Decode retained plugin ledgers once per sweep, rather than once per thread.
         let commands = self.command_keys();
         for (workspace, project) in super::platform_workflow::recovery_workspaces(app) {
             let mut cursor = None;
@@ -300,7 +289,6 @@ impl PlatformEvents {
             Ok(record.clone())
         })
     }
-    /// Empty gaps need no replay decision; future live events must not stay paused forever.
     pub fn clear_empty_gap(
         &self,
         store: &super::platform_store::PlatformStore,

@@ -34,7 +34,6 @@ impl Registry {
              CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
-        // A quick integrity probe: a corrupt file opens fine and fails here.
         conn.query_row("SELECT count(*) FROM decisions", [], |r| r.get::<_, i64>(0))
             .map_err(|e| e.to_string())?;
         Ok(Self { conn: Mutex::new(conn) })
@@ -102,21 +101,17 @@ impl Registry {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeModeStatus {
-    /// Non-bundled plugins start paused for this launch.
     pub paused: bool,
-    /// Why, in plain words; `None` when not paused.
     pub reason: Option<String>,
     pub disabled_by_env: bool,
 }
 
-/// Launch-time state, computed once and then held for the process lifetime.
 pub struct SafeMode {
     marker: PathBuf,
     status: Mutex<SafeModeStatus>,
 }
 
 impl SafeMode {
-    /// Inspect the leftover marker (from the previous launch) and the registry.
     pub fn detect(data_dir: &Path, registry_error: Option<&str>) -> Self {
         let marker = data_dir.join(LOADING_MARKER);
         let reason = if let Some(error) = registry_error {
@@ -145,12 +140,10 @@ impl SafeMode {
         self.status.lock().unwrap().clone()
     }
 
-    /// The renderer is about to activate plugins.
     pub fn begin_loading(&self) -> Result<(), String> {
         std::fs::write(&self.marker, b"loading").map_err(|e| e.to_string())
     }
 
-    /// The app stayed up: this launch was clean.
     pub fn startup_ok(&self) -> Result<(), String> {
         match std::fs::remove_file(&self.marker) {
             Ok(()) => Ok(()),
@@ -159,7 +152,6 @@ impl SafeMode {
         }
     }
 
-    /// "Resume plugins" in the banner.
     pub fn resume(&self) {
         let mut status = self.status.lock().unwrap();
         status.paused = false;

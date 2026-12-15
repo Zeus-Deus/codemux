@@ -1,22 +1,3 @@
-//! The `codemux pty-daemon` subprocess.
-//!
-//! Run as: `codemux pty-daemon --socket /path/to/sock`.
-//!
-//! Lifetime: started detached by the Tauri app on first need, outlives the
-//! app (intentionally — this is the whole point of step 1). Adopted by the
-//! next Tauri startup via `manifest::read_manifest` + `Hello` handshake.
-//!
-//! Concurrency model:
-//! - One tokio task per inbound client connection (the Tauri app opens one
-//!   per session it cares about, plus a control connection for List/Spawn).
-//! - One blocking std::thread per spawned PTY for the read loop, draining
-//!   the master fd into the daemon's per-session output buffer; the buffer
-//!   fans out to whichever client connection is currently attached.
-//!
-//! Cross-platform note: today only Unix (tokio `UnixListener`). Windows
-//! named-pipe support is the obvious follow-up; the protocol and supervisor
-//! are already cfg-agnostic.
-
 use crate::pty_daemon::manifest::{remove_manifest, write_manifest, DaemonManifest};
 use crate::pty_daemon::protocol::{
     ClientRequest, DaemonSessionInfo, Frame, ServerEvent, ServerResponse, GUARDED_SHELLS_SUPPORTED,
@@ -54,13 +35,10 @@ static PID_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// a host (see `claude_plugin`).
 static HOST_CLAUDE_PLUGIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Gives every shell this daemon starts the host's own Claude Code plugin.
 pub fn set_host_claude_plugin(dir: PathBuf) {
     let _ = HOST_CLAUDE_PLUGIN.set(dir);
 }
 
-/// `<socket>.pid` — the pidfile path for a given daemon socket. Pure so the
-/// host-side reconnect shell and tests agree on the location.
 #[cfg(unix)]
 pub fn pid_file_for(socket_path: &std::path::Path) -> PathBuf {
     let mut raw = socket_path.as_os_str().to_os_string();
@@ -68,9 +46,6 @@ pub fn pid_file_for(socket_path: &std::path::Path) -> PathBuf {
     PathBuf::from(raw)
 }
 
-/// Write `<socket>.pid` containing this daemon's pid and remember it for
-/// removal on exit. Best-effort: a failure just means a reconnect can't
-/// confirm liveness and will spawn a fresh daemon (correct, if wasteful).
 #[cfg(unix)]
 fn write_pid_file(socket_path: &std::path::Path) {
     let path = pid_file_for(socket_path);
@@ -80,8 +55,6 @@ fn write_pid_file(socket_path: &std::path::Path) {
     let _ = PID_FILE.set(path);
 }
 
-/// Remove the pidfile written by `write_pid_file`. Idempotent; no-op if the
-/// daemon never wrote one.
 #[cfg(unix)]
 fn remove_pid_file() {
     if let Some(path) = PID_FILE.get() {
@@ -89,25 +62,10 @@ fn remove_pid_file() {
     }
 }
 
-/// Capacity of the per-session output broadcast channel. Tuned for
-/// short-lived disconnects: roughly 30 seconds of typical TUI redraw output
-/// at 64KB chunks. A consumer that lags past this has lost bytes, so the
-/// daemon resyncs it: `RESYNC_PREFIX` followed by a fresh replay snapshot.
 const OUTPUT_CHANNEL_CAPACITY: usize = 512;
 
-/// Sent ahead of the snapshot when a lagged client is resynced. CAN aborts
-/// any escape sequence the dropped bytes cut short, and RIS resets the
-/// terminal so the snapshot redraws onto a clean screen instead of on top of
-/// whatever the partial stream left behind. RIS also clears terminal modes
-/// (alt screen, mouse, bracketed paste), so a full-screen app may need to
-/// redraw if the replay buffer no longer holds the sequences that set them.
 pub(crate) const RESYNC_PREFIX: &[u8] = b"\x18\x1bc";
 
-/// Maximum size of the "cold-start replay" buffer per session. Captures
-/// recent output so a freshly-attached client sees something on-screen
-/// instead of an empty terminal. 256KB is enough for ~one screenful of an
-/// alt-screen TUI; for shell scrollback we rely on the existing
-/// `scrollback.rs` system.
 const REPLAY_BUFFER_BYTES: usize = 256 * 1024;
 
 /// Flow-control backstop: the maximum time the read loop will honour a
@@ -118,8 +76,6 @@ const REPLAY_BUFFER_BYTES: usize = 256 * 1024;
 /// in ~this long" instead of "the child is blocked on write forever".
 const FLOW_MAX_PARK: Duration = Duration::from_secs(10);
 
-/// Poll interval for the read loop's pause gate. Small enough that a resume
-/// is observed promptly, large enough that a parked thread costs ~nothing.
 const FLOW_PARK_POLL: Duration = Duration::from_millis(10);
 
 /// Frames pushed through a session's broadcast channel. The reader thread
@@ -142,41 +98,20 @@ struct DaemonSession {
     rows: u16,
     cols: u16,
     created_at: i64,
-    /// PTY master, behind a Mutex so the resize path (request handler) and
-    /// the writer path (also request handler) don't race. The reader runs
-    /// on a dedicated std::thread holding its own `try_clone_reader`.
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
-    /// Writer half, also mutex-guarded for the same reason.
     writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
-    /// Broadcast channel for output AND exit frames. Each attached client
-    /// owns one receiver; the read thread and waiter thread are the only
-    /// senders.
     frame_tx: broadcast::Sender<SessionFrame>,
-    /// Cold-start replay window. Evicting old bytes leaves the rest in place.
     replay: Arc<Mutex<VecDeque<u8>>>,
-    /// Final exit code once the waiter thread has reaped the child. Used
-    /// by late attachers who connect after the child exited: they see this
-    /// value in the `Listed` response instead of getting silence.
     exit_code: Arc<Mutex<Option<i32>>>,
-    /// Terminal output flow control. When `true`, the per-session read
-    /// thread stops draining the master fd, so the child blocks on write
-    /// once the kernel PTY buffer fills. Set/cleared by `SetFlowPaused`;
-    /// force-cleared on `Attach` and `Close` and by the read loop's
-    /// `FLOW_MAX_PARK` backstop. Shared (Arc) with the read thread.
     flow_paused: Arc<AtomicBool>,
 }
 
-/// One connection's view of a session's output.
 struct Subscription {
-    // Retain the snapshot even after the waiter removes an exited session.
     session: Arc<DaemonSession>,
     request_id: Option<u64>,
     tagged: bool,
     rx: broadcast::Receiver<SessionFrame>,
-    /// Frames owed to this connection alone, delivered before anything on
-    /// `rx`: the replay snapshot, plus `Exited` for an already-ended session.
     backlog: VecDeque<SessionFrame>,
-    /// First live frame (or lag signal) that woke the connection.
     ready: Option<Result<SessionFrame, broadcast::error::TryRecvError>>,
 }
 
@@ -204,8 +139,6 @@ impl Subscription {
 #[cfg(unix)]
 async fn wait_for_output(attached: &mut HashMap<String, Subscription>) {
     use futures_util::{stream::FuturesUnordered, StreamExt};
-    // The app normally has a connection per shell. Avoid allocating on
-    // that path. Other clients can subscribe to several shells at once.
     if attached.len() == 1 {
         attached.values_mut().next().unwrap().wait_ready().await;
     } else {
@@ -239,9 +172,6 @@ fn answered_mode_query(report: &[u8]) -> Option<Vec<u8>> {
     Some([b"\x1b[".as_slice(), mode, b"$p"].concat())
 }
 
-/// Subscribe to live output and capture the replay snapshot as one step.
-/// The read loop appends and publishes each chunk under the same replay
-/// lock, so every chunk lands in exactly one of the snapshot or `rx`.
 async fn subscribe(session: &Arc<DaemonSession>, prefix: &[u8]) -> Subscription {
     let replay = session.replay.lock().await;
     let exit_code = session.exit_code.lock().await;
@@ -255,9 +185,6 @@ async fn subscribe(session: &Arc<DaemonSession>, prefix: &[u8]) -> Subscription 
     if !snapshot.is_empty() {
         backlog.push_back(SessionFrame::Output(snapshot));
     }
-    // Late-attachers to an exited session: emit Exited immediately so they
-    // don't sit waiting on a dead channel. Capture the code and subscribe
-    // under the waiter's publication lock, so Exited is delivered once.
     if let Some(code) = *exit_code {
         backlog.push_back(SessionFrame::Exited(code));
     }
@@ -368,12 +295,6 @@ pub async fn run(socket_path: PathBuf) -> Result<(), String> {
         );
     }
 
-    // Per-socket liveness pidfile. The shared manifest above is a single
-    // file that a second per-workspace remote daemon would clobber; the
-    // pidfile is keyed to this socket so the SSH-tunnel reconnect probe can
-    // tell whether THIS socket already has a live (detached) daemon to
-    // reuse — the mechanism behind "close the app, the host agent keeps
-    // running, reopen reattaches."
     write_pid_file(&socket_path);
 
     let state: SharedState = Arc::new(Mutex::new(DaemonState::default()));
@@ -385,13 +306,6 @@ pub async fn run(socket_path: PathBuf) -> Result<(), String> {
         env!("CARGO_PKG_VERSION"),
     );
 
-    // Idle reaper: a daemon with zero live sessions continuously for
-    // `IDLE_REAP` removes its manifest and exits, so an abandoned daemon
-    // doesn't linger forever and stale manifests don't confuse the next
-    // adoption. HARD GUARD: it re-checks the session count under the same
-    // lock immediately before exit, so it can NEVER reap with a live
-    // session — and any spawn/attach naturally resets the idle clock by
-    // making `sessions` non-empty on the next check.
     {
         let reaper_state = state.clone();
         let reaper_socket = socket_path.clone();
@@ -446,7 +360,6 @@ pub async fn run(socket_path: PathBuf) -> Result<(), String> {
             }
             Err(error) => {
                 eprintln!("[codemux::pty_daemon] accept failed: {error}");
-                // Brief backoff; a tight loop on EMFILE would burn CPU.
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
         }
@@ -460,13 +373,8 @@ async fn handle_connection(
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
-    // Each client connection holds receivers for whatever sessions it's
-    // attached to. When the receiver yields a frame, we forward to the
-    // socket. Detach removes the entry.
     let mut attached: HashMap<String, Subscription> = HashMap::new();
 
-    // A terminal can wake the connection halfway through a paste. Keep
-    // the partial request across output drains until the newline arrives.
     let mut pending: Vec<u8> = Vec::new();
     loop {
         let mut to_detach: Vec<String> = Vec::new();
@@ -476,9 +384,6 @@ async fn handle_connection(
                     Ok(frame) => frame,
                     Err(broadcast::error::TryRecvError::Empty) => break,
                     Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
-                        // Frames were dropped, so the client's terminal is
-                        // now missing bytes. Resync it from the replay
-                        // buffer rather than carrying on corrupted.
                         eprintln!(
                             "[codemux::pty_daemon] client lagged {skipped} frames on \
                              session {sid}, resyncing from replay"
@@ -490,7 +395,6 @@ async fn handle_connection(
                         continue;
                     }
                     Err(broadcast::error::TryRecvError::Closed) => {
-                        // Publication ended; detach.
                         to_detach.push(sid.clone());
                         break;
                     }
@@ -511,8 +415,6 @@ async fn handle_connection(
                             exit_code: code,
                         });
                         write_frame(&mut write_half, &frame).await?;
-                        // The session will be removed by the waiter
-                        // thread; we just detach our local receiver.
                         to_detach.push(sid.clone());
                         break;
                     }
@@ -523,21 +425,19 @@ async fn handle_connection(
             attached.remove(&sid);
         }
 
-        // Both reads are cancellation safe. Idle connections sleep until
-        // real socket or PTY traffic, including an exit from a quiet shell.
         let chunk = tokio::select! {
             read = reader.fill_buf() => read.map_err(|error| format!("read: {error}"))?,
             _ = wait_for_output(&mut attached), if !attached.is_empty() => continue,
         };
         if chunk.is_empty() {
-            return Ok(()); // EOF — client closed
+            return Ok(());
         }
         let newline = chunk.iter().position(|&b| b == b'\n');
         let take = newline.map_or(chunk.len(), |i| i + 1);
         pending.extend_from_slice(&chunk[..take]);
         reader.consume(take);
         if newline.is_none() {
-            continue; // partial line — keep accumulating across iterations
+            continue;
         }
 
         let line_bytes = std::mem::take(&mut pending);
@@ -698,17 +598,12 @@ async fn handle_request(
                     };
                 }
             };
-            // Acquire in request order before entering the blocking pool.
-            // The owned guard keeps later input serialized even if this
-            // request is cancelled while the synchronous PTY write runs.
             let mut writer = Arc::clone(&session.writer).lock_owned().await;
             match tokio::task::spawn_blocking(move || {
                 writer
                     .write_all(&bytes)
                     .map_err(|error| format!("pty write: {error}"))?;
                 writer.flush().map_err(|error| format!("pty flush: {error}"))?;
-                // Only change history after successful delivery. Leave live
-                // bytes alone and keep any later, unanswered mode requests.
                 if let Some(query) = answered_mode_query(&bytes) {
                     let mut replay = session.replay.blocking_lock();
                     let history = replay.make_contiguous();
@@ -833,7 +728,6 @@ async fn handle_request(
             }
         }
         ClientRequest::Shutdown { request_id } => {
-            // Best-effort: kill everything, drop the manifest, exit.
             let mut guard = state.lock().await;
             for (_, session) in guard.sessions.drain() {
                 kill_session_pid(session.pid);
@@ -841,8 +735,6 @@ async fn handle_request(
             drop(guard);
             remove_manifest();
             remove_pid_file();
-            // Spawn the exit after replying so the client gets the
-            // ShuttingDown frame.
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 std::process::exit(0);
@@ -896,7 +788,6 @@ async fn attach_session(
             message: format!("a newer attachment owns session {session_id}"),
         };
     }
-    // Attaching resumes a shell left flow-paused by a disconnected client.
     session.flow_paused.store(false, Ordering::Relaxed);
     let mut subscription = subscribe(&session, b"").await;
     subscription.request_id = Some(request_id);
@@ -906,7 +797,6 @@ async fn attach_session(
 }
 
 fn terminate_session(session: &DaemonSession) {
-    // Resume the reader so it can observe EOF after the process is gone.
     session.flow_paused.store(false, Ordering::Relaxed);
     kill_session_pid(session.pid);
 }
@@ -954,8 +844,6 @@ async fn spawn_pty(
                 shell_id
             }
         };
-        // Claim the slot and consume its permit atomically. A normal Spawn
-        // also supersedes an unused preparation for the same session.
         guard.prepared_spawns.remove(&session_id);
         guard.spawning.insert(session_id.clone(), shell_id);
         shell_id
@@ -1042,7 +930,6 @@ async fn spawn_reserved_pty(
     for key in crate::webview_tuning::RENDERER_ENV_VARS {
         cmd.env_remove(key);
     }
-    // Likewise an agent identity: a user's terminal is always the owner.
     crate::terminal::strip_agent_identity_env(&mut cmd);
 
     let mut child = pair
@@ -1057,9 +944,6 @@ async fn spawn_reserved_pty(
             return Err("spawned child has no pid".to_string());
         }
     };
-    // Keep the Child handle so we can reap it and report an honest exit
-    // code via the Exited event. The child moves into the waiter thread
-    // spawned below.
 
     // Drop the slave handle in the parent so EOF propagates correctly once
     // the child exits (same invariant as the in-process spawn path).
@@ -1120,7 +1004,6 @@ async fn spawn_reserved_pty(
         guard.sessions.insert(session_id.clone(), session.clone());
     }
 
-    // Read loop on a blocking thread — portable-pty's reader is sync.
     let read_session_id = session_id.clone();
     let read_tx = tx.clone();
     let read_replay = replay;
@@ -1128,8 +1011,6 @@ async fn spawn_reserved_pty(
     std::thread::spawn(move || {
         let mut reader = reader;
         let mut buf = [0u8; 8192];
-        // Tracks how long we've been continuously parked, for the
-        // `FLOW_MAX_PARK` backstop.
         let mut paused_since: Option<Instant> = None;
         loop {
             // Flow-control gate. While the attached client signals it's
@@ -1181,9 +1062,6 @@ async fn spawn_reserved_pty(
                 }
             }
         }
-        // EOF on the master — child has exited or the slave was closed.
-        // We DO NOT touch the session map here; the waiter thread owns
-        // teardown so the exit_code lands before the session disappears.
     });
 
     // Waiter thread: owns the Child, blocks on wait(), publishes the real
@@ -1200,9 +1078,6 @@ async fn spawn_reserved_pty(
         let mut child = child;
         let code: i32 = match child.wait() {
             Ok(status) => {
-                // ExitStatus on Unix encodes signal+code; portable-pty's
-                // ExitStatus exposes only the numeric code. Anything other
-                // than a clean exit reports as a non-zero code already.
                 status.exit_code() as i32
             }
             Err(error) => {
@@ -1212,8 +1087,6 @@ async fn spawn_reserved_pty(
                 -1
             }
         };
-        // Remove only this incarnation before telling a client it can restart.
-        // Close may have already removed it and a same-id spawn may own the slot.
         rt_handle.block_on(async {
             let mut guard = wait_state.lock().await;
             if guard.sessions.get(&wait_session_id).is_some_and(|session| {
@@ -1222,7 +1095,6 @@ async fn spawn_reserved_pty(
                 guard.sessions.remove(&wait_session_id);
             }
             drop(guard);
-            // Record the code for subscriptions that already obtained the session.
             let mut exit_code = wait_exit_code.lock().await;
             *exit_code = Some(code);
             let _ = wait_tx.send(SessionFrame::Exited(code));
@@ -1264,7 +1136,6 @@ mod tests {
     ) -> (super::SharedState, std::sync::Arc<super::DaemonSession>) {
         use super::*;
 
-        // No child or daemon process: only an unused PTY and private socket pairs.
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         let (frame_tx, _) = broadcast::channel(capacity);
         let session = Arc::new(DaemonSession {
@@ -1334,8 +1205,6 @@ mod tests {
         spawner.prepare_owned_spawn(id.into(), cancelled).await.unwrap();
         closer.close_owned(id.into(), cancelled).await.unwrap();
 
-        // An unused permit can expire or be superseded without affecting
-        // another shell's identity.
         let expired = Uuid::new_v4();
         spawner.prepare_owned_spawn(id.into(), expired).await.unwrap();
         state.lock().await.prepared_spawns.get_mut(id).unwrap().expires_at = Instant::now();
@@ -1468,7 +1337,6 @@ mod tests {
             assert_eq!(live.recv().await.unwrap(), bytes);
         }
         client.write(id.clone(), b"\x1b[?2004;2$y").await.unwrap();
-        // A later unanswered query and a real mode change must both survive.
         let tail = b"\x1b[?2004h\x1b[?2004$p";
         publish_test_output(&session, tail).await;
         assert_eq!(live.recv().await.unwrap(), tail);
@@ -1496,8 +1364,6 @@ mod tests {
         let (second, second_task) = output_test_client(state);
         let mut second_output = second.attach(session.session_id.clone()).await.unwrap();
         assert_eq!(second_output.recv().await.unwrap(), b"history");
-        // The second Hello response follows the drain after the first, so
-        // any leaked replay has reached the client before we inspect it.
         first.hello().await.unwrap();
         first.hello().await.unwrap();
         assert!(
@@ -1568,8 +1434,6 @@ mod tests {
         let (client, task) = output_test_client(state);
         let mut output = client.attach(session.session_id.clone()).await.unwrap();
         let mut healthy = super::subscribe(&session, b"").await;
-        // The current-thread runtime cannot drain the connection during this
-        // burst, so overflowing its two-frame broadcast is deterministic.
         for bytes in [b"one".as_slice(), b"two", b"three", b"four"] {
             publish_test_output(&session, bytes).await;
             let super::SessionFrame::Output(live) = healthy.rx.try_recv().unwrap() else {
@@ -1603,8 +1467,6 @@ mod tests {
         let (state, session) = output_test_session(2).await;
         let (client, task) = output_test_client(state.clone());
         let output = client.attach(session.session_id.clone()).await.unwrap();
-        // An owned attachment must retain its tag across resync for both
-        // the replay snapshot and the exit that retires the receiver.
         let (owner, owner_task) = output_test_client(state.clone());
         owner.hello().await.unwrap();
         let owned_output = owner
@@ -1700,8 +1562,6 @@ mod tests {
             Some(SessionFrame::Output(data)) if data == b"history"
         ));
         assert!(matches!(late.backlog.pop_front(), Some(SessionFrame::Exited(17))));
-        // The late attach must not re-send scrollback or the exit to a viewer
-        // that is already attached.
         assert!(matches!(
             existing.rx.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
@@ -1746,8 +1606,6 @@ mod tests {
             }
         }
 
-        // Exercise both synchronous operations on the remote daemon's
-        // current-thread runtime.
         for block_flush in [false, true] {
             let (state, session_a) = output_test_session(2).await;
             let (_, session_b) = output_test_session(2).await;
@@ -1796,8 +1654,6 @@ mod tests {
                 &mut HashMap::new(),
             )
             .await;
-            // Close must not wait for the writer either. PID zero is the
-            // fixture's sentinel; this never signals a real process.
             let closed = handle_request(
                 ClientRequest::Close {
                     request_id: 3,
@@ -1941,9 +1797,6 @@ mod tests {
 
     #[test]
     fn pid_file_is_socket_path_plus_pid_suffix() {
-        // The host-side SSH reconnect probe and the daemon must agree on
-        // the pidfile location: it's exactly `<socket>.pid`. A drift here
-        // would silently break daemon reuse (reattach after app close).
         assert_eq!(
             pid_file_for(Path::new("/tmp/codemux-ptyd-abc.sock"))
                 .to_str()
@@ -1977,7 +1830,6 @@ mod tests {
             .unwrap();
         assert!(response.contains("attached"), "{response}");
         response.clear();
-        // Force a PTY wakeup between two parts of one request.
         client_write
             .write_all(b"{\"type\":\"hello\",\"requ")
             .await

@@ -57,9 +57,6 @@ impl TaskStore {
             let event = TaskEvent {
                 sequence,
                 event: if payload.len() > 1_000_000 {
-                    // Keep the full immutable event in the host journal. A
-                    // bounded reference advances the normal cursor, so later
-                    // approvals, terminal snapshots and Stop remain readable.
                     serde_json::json!({
                         "type": "runtime_warning", "thread_id": task.child_thread_id,
                         "message": format!("Large native event retained on host. Read its complete JSON with codemux-remote task event --id {id} --sequence {sequence} --offset 0; continue at next_offset."),
@@ -117,9 +114,6 @@ impl TaskStore {
     }
     pub fn claim(&self, id: &str) -> Result<std::fs::File, String> {
         validate_id(id)?;
-        // Reconciliation briefly owns the same flock before the first worker
-        // claims launch. Wait for it, but reject an already claimed worker
-        // without waiting for that worker's lifetime lease.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let lease = loop {
             if let Some(lease) = self.try_lease(id)? { break lease; }
@@ -153,8 +147,6 @@ impl TaskStore {
         tx.commit().map_err(db_error)?;
         Ok(lease)
     }
-    /// An absence receipt is causal: delayed admissions of this UUID are
-    /// rejected by the same SQLite write transaction, even after restart.
     pub(super) fn cancel_or_fence(&self, id: &str) -> Result<bool,String> {
         validate_id(id)?;
         let mut conn=self.conn.lock().map_err(db_error)?;
@@ -200,7 +192,6 @@ impl TaskStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let mut task = load(&tx, id)?;
-        // Late native events remain inspectable, but cannot rewrite settled facts.
         if !task.status.is_terminal() {
             f(&mut task);
             if task.cancel_requested && !task.status.is_terminal() {
@@ -226,7 +217,6 @@ impl TaskStore {
         let prior:Option<(String,Option<String>)>=tx.query_row("SELECT decision,original_request FROM task_responses WHERE task_id=?1 AND request_id=?2",rusqlite::params![id,response.request_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_error)?;
         if let Some((prior,prior_binding))=prior {
             if prior!=decision || prior_binding.as_deref()!=Some(&original) {return Err("Approval conflicts with queued/attempted immutable consent".into());}
-            // This acknowledges the durable enqueue/attempt, not another callback.
             return tx.commit().map_err(db_error);
         }
         let task = load(&tx, id)?;
@@ -239,8 +229,6 @@ impl TaskStore {
         }
         tx.commit().map_err(db_error)
     }
-    /// Mark delivery as attempted *before* invoking a native callback. Neither
-    /// worker restart nor a transport retry can blindly replay that callback.
     pub fn take_responses(&self, id: &str) -> Result<Vec<RespondRequest>, String> {
         validate_id(id)?;
         let mut conn = self.conn.lock().map_err(db_error)?;
@@ -265,7 +253,7 @@ impl TaskStore {
                         decision: serde_json::from_str(&row.get::<_, String>(1).map_err(db_error)?)
                             .map_err(db_error)?,
                     });
-                    break; // Claim one callback, never a cancellation-blind batch.
+                    break;
                 }
             }
             responses
@@ -370,7 +358,6 @@ impl TaskStore {
             );",
         )
         .map_err(db_error)?;
-        // Legacy queued rows stay unbound and cannot claim a callback.
         let bound:bool=conn.prepare("PRAGMA table_info(task_responses)").map_err(db_error)?.query_map([],|r|r.get::<_,String>(1)).map_err(db_error)?.collect::<Result<Vec<_>,_>>().map_err(db_error)?.iter().any(|name|name=="original_request");
         if !bound {conn.execute_batch("ALTER TABLE task_responses ADD COLUMN original_request TEXT").map_err(db_error)?;}
         Ok(Self {
@@ -378,8 +365,6 @@ impl TaskStore {
             root: root.to_path_buf(),
         })
     }
-    /// Returns true only for the durable first admission. Retrying does not
-    /// revalidate runtime availability, spawn, or recover an uncertain launch.
     #[cfg(test)]
     pub fn admit(&self, request: &LaunchRequest) -> Result<bool, String> {
         self.admit_bound(request, None)

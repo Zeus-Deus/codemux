@@ -52,7 +52,6 @@ use super::WebRemoteState;
 /// a future native mobile app) can detect and adapt to it.
 pub const API_VERSION: u32 = 1;
 
-/// `GET /api/snapshot` — authenticated one-shot state bootstrap.
 pub async fn serve<R: Runtime>(State(app): State<AppHandle<R>>, headers: HeaderMap) -> Response {
     authorized_snapshot(&app, &headers, || build_snapshot(&app))
 }
@@ -67,7 +66,6 @@ fn authorized_snapshot<R: Runtime>(
         Err(response) => return response,
     };
     let response = build();
-    // Reading state and serializing the snapshot may outlast the session.
     if super::server::session_active(app, &session.id) {
         response
     } else {
@@ -76,10 +74,6 @@ fn authorized_snapshot<R: Runtime>(
 }
 
 fn build_snapshot<R: Runtime>(app: &AppHandle<R>) -> Response {
-    // The *same* snapshot the `get_app_state` command returns — one code path,
-    // no duplicated serialization. Reads label the revision they already
-    // reflect and consume none, so this bootstrap gives the client a baseline
-    // that is in the same sequence as the deltas it is about to receive.
     let app_state = app
         .state::<crate::state::AppStateStore>()
         .snapshot_at_current_revision();
@@ -89,22 +83,17 @@ fn build_snapshot<R: Runtime>(app: &AppHandle<R>) -> Response {
 
     (
         StatusCode::OK,
-        // A live state snapshot: never cache it, always re-fetch fresh.
         [(header::CACHE_CONTROL, "no-store")],
         Json(body),
     )
         .into_response()
 }
 
-/// Build the versioned snapshot envelope. Kept separate from [`serve`] so the
-/// payload contract can be unit-tested without a running HTTP stack, and so the
-/// route and the tests share one shape.
 fn snapshot_json(app_state: &crate::state::AppStateSnapshot, status: &super::WebRemoteStatus) -> Value {
     json!({
         "api_version": API_VERSION,
         "app_state": app_state,
         "status": status,
-        // Additive: lets the phone app name the machine it paired with.
         "desktop_name": super::registration::device_name(),
     })
 }
@@ -128,7 +117,6 @@ mod tests {
     // required scenario; the GateError → HTTP status mapping (MissingCreds =>
     // 401, Origin => 403) is proven by `server::tests::gate_errors_map_to_
     // expected_http_status`.
-
     fn insert_session(db: &crate::database::DatabaseStore, approved: bool) -> String {
         let token = random_token();
         db.web_remote_insert_session("snap-sess", Some("Phone"), None, &sha256_hex(&token), approved)
@@ -138,7 +126,6 @@ mod tests {
 
     #[test]
     fn snapshot_requires_authentication() {
-        // No bearer and no session cookie → 401 (missing_credentials).
         let db = crate::database::init_test_database();
         insert_session(&db, true);
         assert_eq!(
@@ -162,8 +149,6 @@ mod tests {
 
     #[test]
     fn snapshot_admits_an_approved_session() {
-        // An approved, non-revoked session with a valid bearer passes admission
-        // → the handler proceeds to build the 200 payload.
         let db = crate::database::init_test_database();
         let token = insert_session(&db, true);
         let mut h = HeaderMap::new();
@@ -207,8 +192,6 @@ mod tests {
 
     #[test]
     fn envelope_carries_app_state_status_and_version() {
-        // `app_state` must be the real `AppStateSnapshot` (the same value
-        // `get_app_state` returns), so build it from the same store path.
         let app_state = crate::state::AppStateStore::default().snapshot();
         let status = super::super::WebRemoteStatus {
             enabled: true,
@@ -236,12 +219,9 @@ mod tests {
 
         let body = snapshot_json(&app_state, &status);
 
-        // Versioned envelope.
         assert_eq!(body["api_version"], 1);
         assert!(body["desktop_name"].as_str().is_some_and(|name| !name.is_empty()));
 
-        // `app_state` is the serialized AppStateSnapshot — spot-check its
-        // stable shape so a field rename can't silently change the contract.
         assert!(body["app_state"].is_object());
         assert!(
             body["app_state"].get("schema_version").is_some(),

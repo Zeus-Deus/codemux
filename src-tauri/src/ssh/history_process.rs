@@ -1,5 +1,3 @@
-//! Cancellation-safe subprocesses for the bounded workspace history phase.
-
 use tokio::process::Command;
 
 pub(crate) use crate::ssh_policy::owned_output as output;

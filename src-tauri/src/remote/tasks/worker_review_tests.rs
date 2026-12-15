@@ -36,7 +36,6 @@ async fn r1_native_claude_before_ack_approval_keeps_runtime_identity_and_origina
         {"after":"respond-to-request","delay_ms":10,"emit":"notification","method":"sdk-message","params":{"threadId":thread,"message":{"type":"result","subtype":"success"}}}
     ]), "export FAKE_CLAUDE_SEND_ACK_DELAY_MS=250").await;
     let worker = tokio::spawn({let store=store.clone();let id=id.clone(); async move {execute(store,&id,provider,"fixture-workspace".into()).await}});
-    // Wait on the actual observed callback, not an assumed startup duration.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let observed = loop {
         let snapshot = store.snapshot(&id).unwrap();

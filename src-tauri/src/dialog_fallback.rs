@@ -43,11 +43,6 @@ use std::time::Duration;
 ///   accessibility bridge is the usual culprit) stalls `gtk_init`.
 const SANITIZE_VARS: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "GTK_MODULES", "GTK3_MODULES"];
 
-/// Default safety timeout. Generous enough that a user genuinely
-/// browsing the filesystem is never cut off, but bounded so a zenity
-/// wedged at init eventually releases the dialog. Overridable via
-/// `CODEMUX_ZENITY_TIMEOUT_MS` (used by tests, and as an operational
-/// escape hatch).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn timeout() -> Duration {
@@ -58,7 +53,6 @@ fn timeout() -> Duration {
         .unwrap_or(DEFAULT_TIMEOUT)
 }
 
-/// A zenity command pre-seeded with the sanitized environment.
 fn base_command(zenity: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(zenity);
     cmd.arg("--no-markup");
@@ -74,7 +68,6 @@ fn base_command(zenity: &Path) -> tokio::process::Command {
     cmd
 }
 
-/// Apply rfd-compatible `--file-filter NAME | *.ext *.ext` arguments.
 fn add_filters(cmd: &mut tokio::process::Command, name: Option<&str>, extensions: Option<&[String]>) {
     if let (Some(name), Some(exts)) = (name, extensions) {
         if !exts.is_empty() {
@@ -85,11 +78,6 @@ fn add_filters(cmd: &mut tokio::process::Command, name: Option<&str>, extensions
     }
 }
 
-/// Run a prepared zenity command to completion under the timeout.
-///
-/// Returns `Ok(Some(stdout))` when the user confirmed a selection
-/// (zenity exits 0 with output), `Ok(None)` on cancel (exit 1 / empty),
-/// and `Err(msg)` when zenity could not be run or timed out.
 async fn run(mut cmd: tokio::process::Command) -> Result<Option<String>, String> {
     let child = cmd
         .stdout(Stdio::piped())
@@ -98,8 +86,6 @@ async fn run(mut cmd: tokio::process::Command) -> Result<Option<String>, String>
         .map_err(|err| format!("could not launch zenity: {err}"))?;
 
     match tokio::time::timeout(timeout(), child.wait_with_output()).await {
-        // Timed out: the future is dropped here, and `kill_on_drop`
-        // reaps the wedged zenity so it can't linger.
         Err(_) => Err("zenity timed out (no dialog appeared)".to_string()),
         Ok(Err(err)) => Err(format!("zenity failed: {err}")),
         Ok(Ok(output)) => {
@@ -108,25 +94,20 @@ async fn run(mut cmd: tokio::process::Command) -> Result<Option<String>, String>
             if output.status.success() && !trimmed.is_empty() {
                 Ok(Some(trimmed.to_string()))
             } else {
-                // Non-zero exit or empty output == user cancelled.
                 Ok(None)
             }
         }
     }
 }
 
-/// Folder picker. `Ok(None)` on cancel.
 pub async fn pick_folder(zenity: &Path, title: &str) -> Result<Option<PathBuf>, String> {
     let mut cmd = base_command(zenity);
     cmd.args(["--file-selection", "--directory", "--title", title]);
     Ok(run(cmd).await?.map(PathBuf::from))
 }
 
-/// Multi-file picker. Returns an empty vec on cancel.
 pub async fn pick_files(zenity: &Path, title: &str) -> Result<Vec<PathBuf>, String> {
     let mut cmd = base_command(zenity);
-    // Newline separator so paths containing the default `|` don't split
-    // incorrectly.
     cmd.args([
         "--file-selection",
         "--multiple",
@@ -141,7 +122,6 @@ pub async fn pick_files(zenity: &Path, title: &str) -> Result<Vec<PathBuf>, Stri
         .unwrap_or_default())
 }
 
-/// Single-file open dialog with an optional filter. `Ok(None)` on cancel.
 pub async fn pick_open_file(
     zenity: &Path,
     title: &str,
@@ -154,7 +134,6 @@ pub async fn pick_open_file(
     Ok(run(cmd).await?.map(PathBuf::from))
 }
 
-/// Save-as dialog. `Ok(None)` on cancel.
 pub async fn save_file(
     zenity: &Path,
     title: &str,

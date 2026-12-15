@@ -415,7 +415,6 @@ async fn platform_fork_event_recovery_skips_copied_history_and_keeps_new_complet
         let db = app.state::<DatabaseStore>();
         db.upsert_agent_chat_session("source", &workspace, None, "claude")
             .unwrap();
-        // More than one recovery page of copied, effect-eligible human runs.
         for run in 0..23 {
             db.control_append_user_message("source", &json!({"type":"user_message","text":"human work","message_id":format!("human-{run}"),"client_nonce":format!("human-{run}")}).to_string(), &format!("old-{run}"), false).unwrap();
             db.append_agent_chat_message("source", &json!({"type":"turn_completed","thread_id":"source","turn_id":format!("old-{run}"),"status":{"kind":"success"}}).to_string()).unwrap();
@@ -460,7 +459,6 @@ async fn platform_fork_event_recovery_skips_copied_history_and_keeps_new_complet
                     .unwrap(),
                 boundary
             );
-            // An existing cursor below the copied boundary must also be clamped.
             journal
                 .execute("UPDATE captured SET row_id=0 WHERE thread_id='fork'", [])
                 .unwrap();
@@ -593,7 +591,6 @@ async fn platform_send_retries_across_generation_and_restart_recover_core_receip
         .await
         .unwrap_err()
         .contains("not_found"));
-    // Simulate losing the plugin result write after the core receipt committed.
     service
         .store
         .update("sample", |record| {

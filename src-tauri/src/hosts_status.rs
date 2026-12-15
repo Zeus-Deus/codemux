@@ -1,28 +1,3 @@
-//! Live per-host status as observed by the inventory poller.
-//!
-//! The Devices page shows one card per configured SSH host: online /
-//! offline, when it was last seen, how much disk its workspaces use and
-//! whether a Codemux Remote Control server is running there.
-//!
-//! Two kinds of fact feed a card:
-//!
-//! - **Persisted** — `last_seen_at`, `disk_bytes` — live as local-only
-//!   columns on the `hosts` row (see `database.rs`) so a freshly launched
-//!   app shows "last seen 2h ago" and a disk figure while the first poll
-//!   is still warming up. They are never synced: they describe what THIS
-//!   install saw over SSH.
-//! - **Live** — `reachable`, `last_error`, `remote_control_serving` —
-//!   only mean something for the current process and are held here in
-//!   memory. A host with no live entry has not been probed yet.
-//!
-//! `hosts_inventory` feeds one [`Observation`] per host per tick into
-//! [`HostStatusStore::apply`], and so do the connection test and the
-//! helper install, so a dot updates the moment the user acts. The pure
-//! [`next_live`] transition decides how an observation changes the live
-//! bits, and is what unit tests pin down. [`HostStatusStore::views_for`]
-//! overlays the live bits onto each host record's persisted columns to
-//! build the wire shape.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -30,34 +5,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::HostRecord;
 
-/// Event emitted with a `Vec<HostStatusView>` payload whenever a poll
-/// round changed any host's status. Mirrors the frontend constant.
 pub const HOSTS_STATUS_CHANGED_EVENT: &str = "hosts-status-changed";
 
-/// Wire shape for the frontend (`HostStatusView` in commands.ts).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostStatusView {
-    /// `HostView.id` — the local `hosts.id`.
     pub host_id: i64,
-    /// This process has completed at least one live probe of the host.
-    /// `false` means every other live field is a default, not a finding.
     pub probed: bool,
-    /// The last live probe succeeded.
     pub reachable: bool,
     /// RFC 3339 timestamp of the last successful probe (persisted).
     pub last_seen_at: Option<String>,
-    /// Why the host is unreachable, or — while reachable — why it needs
-    /// setup (host agent missing, damaged or out of date).
     pub last_error: Option<String>,
-    /// Sum of the host's workspace directories in bytes (persisted).
-    /// `None` while unknown.
     pub disk_bytes: Option<u64>,
-    /// A Codemux Remote Control server is up on the host.
     pub remote_control_serving: bool,
 }
 
-/// The process-local bits of a host's status. Presence of an entry in
-/// [`HostStatusStore`] is what `probed` means.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveStatus {
     pub reachable: bool,
@@ -65,88 +26,57 @@ pub struct LiveStatus {
     pub remote_control_serving: bool,
 }
 
-/// The optional facts the `workspace list` envelope carries. A daemon
-/// that predates them omits both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HostFacts {
-    /// `None` when the host skipped the walk (`CODEMUX_SKIP_DISK=1`),
-    /// ran out of budget, or is too old to report it.
     pub disk_bytes: Option<u64>,
-    /// `None` when the daemon is too old to report it.
     pub remote_control_serving: Option<bool>,
 }
 
-/// What one poll tick, connection test or install learned about a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observation {
-    /// SSH itself failed (offline, DNS, refused, key not authorized,
-    /// timed out).
     Unreachable { reason: String },
-    /// SSH connected, but the host's helper is missing, damaged or out of
-    /// date, so it needs setup. The host counts as seen; the error is
-    /// surfaced so the card can explain itself. `facts` is set when an
-    /// outdated helper still answered the inventory read.
     Degraded {
         reason: String,
         facts: Option<HostFacts>,
     },
-    /// SSH connected and the inventory came back.
     Reachable { facts: HostFacts },
-    /// SSH connected and the host's helper is current, but no inventory
-    /// was read (a connection test or an install).
     Alive,
 }
 
-/// Pure transition: fold one observation into the previous live bits.
 pub fn next_live(prev: &LiveStatus, observation: &Observation) -> LiveStatus {
     match observation {
         Observation::Unreachable { reason } => LiveStatus {
             reachable: false,
             last_error: Some(reason.clone()),
-            // A server we can't reach is not one the user can open.
             remote_control_serving: false,
         },
         Observation::Degraded { reason, facts } => LiveStatus {
             reachable: true,
             last_error: Some(reason.clone()),
             remote_control_serving: match facts {
-                // An outdated helper still reports its server.
                 Some(facts) => facts.remote_control_serving.unwrap_or(false),
-                // Nothing was read about the server either way; keep the
-                // last answer rather than flashing the "open" affordance
-                // off and on.
                 None => prev.remote_control_serving,
             },
         },
         Observation::Reachable { facts } => LiveStatus {
             reachable: true,
             last_error: None,
-            // An old daemon that doesn't report the flag can't be
-            // offering the feature either.
             remote_control_serving: facts.remote_control_serving.unwrap_or(false),
         },
         Observation::Alive => LiveStatus {
             reachable: true,
             last_error: None,
-            // Nothing was learned about the server; the next poll reads it.
             remote_control_serving: prev.remote_control_serving,
         },
     }
 }
 
-/// In-memory live-status map, managed as Tauri state. Updated by the
-/// poller and read by the `hosts_status_list` command.
 #[derive(Default)]
 pub struct HostStatusStore {
     inner: Mutex<HashMap<i64, LiveStatus>>,
 }
 
 impl HostStatusStore {
-    /// Fold an observation in. Returns `true` when the live bits changed
-    /// (including the first observation for a host), so the poller can
-    /// decide whether to emit an event. A repeat of the same outcome —
-    /// the common steady state — reports no change even though the
-    /// persisted `last_seen_at` advanced.
     pub fn apply(&self, host_id: i64, observation: &Observation) -> bool {
         let mut map = self.inner.lock().unwrap();
         let next = next_live(&map.get(&host_id).cloned().unwrap_or_default(), observation);
@@ -167,9 +97,6 @@ impl HostStatusStore {
         self.inner.lock().unwrap().remove(&host_id);
     }
 
-    /// One row per configured host, in the order given: the record's
-    /// persisted facts overlaid with whatever this process has observed.
-    /// Hosts that were never probed come back `probed: false`.
     pub fn views_for(&self, hosts: &[HostRecord]) -> Vec<HostStatusView> {
         let map = self.inner.lock().unwrap();
         hosts
@@ -212,8 +139,6 @@ mod tests {
         }
     }
 
-    // ── transitions ────────────────────────────────────────────
-
     #[test]
     fn unreachable_records_reason_and_clears_serving() {
         let next = next_live(
@@ -250,8 +175,6 @@ mod tests {
 
     #[test]
     fn degraded_with_facts_reads_serving_from_them() {
-        // An outdated helper still answers the inventory read: a first
-        // observation must show its running server, not default to off.
         let facts = |serving| HostFacts {
             disk_bytes: None,
             remote_control_serving: serving,
@@ -320,8 +243,6 @@ mod tests {
         assert!(!next.remote_control_serving);
     }
 
-    // ── store ──────────────────────────────────────────────────
-
     #[test]
     fn apply_reports_change_on_transitions_only() {
         let store = HostStatusStore::default();
@@ -381,8 +302,6 @@ mod tests {
         assert_eq!(views[0].last_seen_at.as_deref(), Some("2026-08-27T10:00:00Z"));
         assert_eq!(views[0].disk_bytes, Some(4096), "disk comes from the record");
 
-        // Persisted facts survive a restart; the live bits are defaults
-        // until the first probe, flagged by `probed: false`.
         assert_eq!(views[1].host_id, 2);
         assert!(!views[1].probed);
         assert!(!views[1].reachable);

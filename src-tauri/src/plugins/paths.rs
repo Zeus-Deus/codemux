@@ -1,7 +1,3 @@
-//! Path safety for plugin ids. The renderer only ever passes an id (a single
-//! folder name), never a path, and every resolved path is re-checked against
-//! the canonical root so a symlink or `..` can't reach outside it.
-
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,7 +17,6 @@ impl std::fmt::Display for PluginPathError {
     }
 }
 
-/// `[a-z0-9-]{1,64}`: one path segment, no dots, no separators.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -30,7 +25,6 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// `<root>/<id>` without touching the filesystem; the id is validated.
 pub fn plugin_dir(root: &Path, id: &str) -> Result<PathBuf, PluginPathError> {
     if !valid_id(id) {
         return Err(PluginPathError::InvalidId(id.to_string()));
@@ -38,16 +32,11 @@ pub fn plugin_dir(root: &Path, id: &str) -> Result<PathBuf, PluginPathError> {
     Ok(root.join(id))
 }
 
-/// `<root>/<id>/plugin.js`, canonicalized and required to stay inside the
-/// canonical root. A linked plugin folder may point anywhere, so containment
-/// is checked on the folder's own entry, which is a direct child of root.
 pub fn contained_entry(root: &Path, id: &str) -> Result<PathBuf, PluginPathError> {
     let dir = plugin_dir(root, id)?;
     let canonical_root = root
         .canonicalize()
         .map_err(|_| PluginPathError::Missing(id.to_string()))?;
-    // The folder entry itself (not its target) must be a direct child of the
-    // root. `symlink_metadata` doesn't follow the link.
     std::fs::symlink_metadata(&dir).map_err(|_| PluginPathError::Missing(id.to_string()))?;
     let entry = dir.join(super::ENTRY_FILE);
     let canonical_entry = entry
@@ -82,7 +71,6 @@ pub fn remove_plugin_dir(root: &Path, id: &str) -> Result<(), String> {
         .map_err(|_| PluginPathError::Missing(id.to_string()).to_string())?;
     let meta = std::fs::symlink_metadata(&dir)
         .map_err(|_| PluginPathError::Missing(id.to_string()).to_string())?;
-    // The parent of the folder entry must be the root itself.
     let parent = dir
         .parent()
         .and_then(|p| p.canonicalize().ok())

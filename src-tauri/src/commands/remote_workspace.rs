@@ -1,22 +1,8 @@
-//! Create a workspace whose thread runs on a device.
-//!
-//! The device gets its own checkout of the project from the project's git
-//! remote (`codemux-remote project ensure`, cloned on first use) and, for a
-//! new branch, a worktree in that checkout (`codemux-remote worktree
-//! create`). Nothing is copied from this computer. Locally Codemux keeps an
-//! attach-in-place workspace pointing at the device path: terminals reach it
-//! through the SSH-tunnelled pty-daemon and the agent-chat provider is
-//! spawned there over `ssh -T`.
-
 use tauri::Manager;
 
 use crate::commands::workspace::WorkspaceCreated;
 use crate::state::InitialChatPane;
 
-/// `project_path` is the local project root that identifies the repo;
-/// `None` starts in the device's home directory. A worktree is created only
-/// when `new_branch` is set and `branch` is given; otherwise the thread works
-/// in the device's checkout.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn create_workspace_on_host<R: tauri::Runtime>(
@@ -93,10 +79,6 @@ mod on_device {
     use crate::ssh::probe::{probe_host, ProbeOptions, ProbeOutcome};
     use crate::state::{AppStateStore, InitialChatPane, RemoteAttachWorkspace};
 
-    /// A first clone of a large repo over a slow link takes minutes. Longer
-    /// than the device's own caps (the clone, shared with its https retry,
-    /// then the origin/HEAD fix-up) plus SSH and startup slack, so its error
-    /// reaches the user instead of a bare timeout.
     const ENSURE_PROJECT_BUDGET: Duration = Duration::from_secs(
         crate::remote::git::CLONE_TIMEOUT.as_secs()
             + crate::remote::git::ORIGIN_HEAD_TIMEOUT.as_secs()
@@ -107,20 +89,17 @@ mod on_device {
     /// instead of a bare timeout.
     const CREATE_WORKTREE_BUDGET: Duration = Duration::from_secs(4 * 60);
 
-    /// Last stdout line of `codemux-remote project ensure`.
     #[derive(Debug, Deserialize)]
     struct EnsuredProject {
         path: String,
         #[serde(default)]
         cloned: bool,
-        /// `None` on a detached HEAD.
         #[serde(default)]
         branch: Option<String>,
         #[serde(default)]
         project_uid: Option<String>,
     }
 
-    /// Last stdout line of `codemux-remote worktree create`.
     #[derive(Debug, Deserialize)]
     struct CreatedWorktree {
         path: String,
@@ -152,10 +131,6 @@ mod on_device {
 
         ensure_codemux_remote(app, &host).await?;
 
-        // A Claude thread needs the ~100 MB Claude runtime on the device.
-        // Install it while the device gets the project ready, so the upload
-        // happens under "Setting up on <device>…" instead of stalling the
-        // first message. Session start re-checks it (cached).
         let wants_claude = initial_chat
             .as_ref()
             .is_some_and(|chat| chat.provider == crate::agent_provider::ProviderKind::Claude);
@@ -193,11 +168,6 @@ mod on_device {
         })
     }
 
-    /// Run the placement and the runtime install side by side. The first
-    /// failure is reported at once instead of after a long clone or upload
-    /// it makes pointless; the other step is dropped, which kills its ssh,
-    /// and a clone cut short leaves only a temp folder the next ensure
-    /// removes.
     async fn place_and_install<T>(
         place: impl std::future::Future<Output = Result<T, String>>,
         install: impl std::future::Future<Output = Result<(), String>>,
@@ -206,7 +176,6 @@ mod on_device {
         Ok(spec)
     }
 
-    /// A thread with no project starts in the device's home directory.
     async fn place_in_home(host: &HostRecord) -> Result<RemoteAttachWorkspace, String> {
         let device = host.name.as_str();
         let home = remote_home(&host.ssh_target)
@@ -218,21 +187,13 @@ mod on_device {
             remote_cwd: home.clone(),
             is_git: false,
             git_branch: None,
-            // The local home groups the thread with this computer's Home
-            // threads in the sidebar.
             project_root: dirs::home_dir().map(|p| p.display().to_string()),
-            // Not a checkout: on the device the root is the home directory.
             remote_root: Some(home),
             project_uid: None,
             workspace_kind: None,
         })
     }
 
-    /// Make sure the device's `codemux-remote` is this build's or newer;
-    /// the project and worktree steps need its CLI. An older one gets the
-    /// same gentle upgrade as the background one (the device's terminals
-    /// keep running, and an upgrade already under way is waited for); a
-    /// missing or broken one is installed.
     async fn ensure_codemux_remote<R: Runtime>(
         app: &AppHandle<R>,
         host: &HostRecord,
@@ -269,8 +230,6 @@ mod on_device {
         }
     }
 
-    /// Make sure the device has the project, plus a worktree when one was
-    /// asked for, and describe the workspace that runs there.
     async fn place_in_project(
         host: &HostRecord,
         project_path: &str,
@@ -327,11 +286,7 @@ mod on_device {
             remote_cwd,
             is_git: true,
             git_branch,
-            // The local root, not the device path: the sidebar groups by it,
-            // so the thread sits under the same project as local ones.
             project_root: Some(project_path.to_string()),
-            // The device's checkout, which env and agent context name as
-            // the project root there.
             remote_root: Some(remote_root),
             project_uid: project.project_uid,
             workspace_kind: Some(workspace_kind.into()),
@@ -355,8 +310,6 @@ mod on_device {
         }
     }
 
-    /// Pick the URL the device clones from `git remote -v` output: `origin`,
-    /// else the first remote.
     fn remote_url_for_device(remotes: &str, project: &str, device: &str) -> Result<String, String> {
         let remotes = crate::git_provider::detect::parse_remote_lines(remotes);
         let url = remotes
@@ -370,8 +323,6 @@ mod on_device {
                      Push it to a git remote first."
                 )
             })?;
-        // A remote that is a folder on this computer can't be cloned from
-        // anywhere else.
         if url.starts_with('/')
             || url.starts_with('.')
             || url.starts_with('~')
@@ -385,8 +336,6 @@ mod on_device {
         Ok(url)
     }
 
-    // Values go in `--flag=value` form so one starting with `-` can't be
-    // read as a flag.
     fn project_ensure_script(remote_url: &str, name: &str) -> String {
         codemux_remote_command(&format!(
             "project ensure {} {}",

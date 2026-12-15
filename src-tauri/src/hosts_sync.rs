@@ -1,54 +1,9 @@
-//! Hosts sync — pull/push the user's host list across their devices.
-//!
-//! Mirrors the shape of `settings_sync.rs`. SSH credentials never enter
-//! this layer; only the identity (name + ssh_target) syncs.
-//!
-//! Wire model:
-//! - `pull(token)` → GET `/api/hosts` → upsert each server row into the
-//!   local DB. Server rows are authoritative for any host whose
-//!   `server_id` matches a local row, unless that row still has
-//!   unpushed changes (`dirty=1`): the pull runs first, so the server
-//!   copy is older than the user's edit or delete.
-//! - `push(token)` → for each local row with `dirty=1`:
-//!     - if `deleted_at IS NOT NULL`: DELETE `/api/hosts/:server_id`
-//!       (when it has one), then `mark_host_synced` so the next
-//!       `purge_acknowledged_deletes` removes the tombstone.
-//!     - elif `server_id IS NULL`: POST `/api/hosts` → server returns
-//!       the assigned `id`; we `mark_host_synced(row, Some(server_id))`.
-//!     - elif `server_id IS NOT NULL`: PATCH `/api/hosts/:server_id`
-//!       with the updated fields → `mark_host_synced(row, None)`. A 404
-//!       means another device removed it; the removal wins.
-//! - A sync that changes the device list emits `hosts-changed`, so the
-//!   UI picks up devices added, renamed or removed elsewhere.
-//! - `try_sync` is the public entrypoint: pull then push, swallowing
-//!   any single-call failures so a flaky network doesn't strand the
-//!   user. Anything still dirty after a failed push stays dirty and
-//!   the next `try_sync` retries. It runs after every local edit and
-//!   once shortly after launch (`spawn_startup_host_sync`), so a device
-//!   that just signed in picks up the devices added elsewhere.
-//! - A pulled row whose `sshTarget` would not be a safe single ssh
-//!   argument is skipped: targets reach `ssh` argv, and the account is
-//!   not trusted to have validated them.
-//! - A run reads the token only once it holds the queue, and stops if
-//!   that session is replaced mid-run (`SyncSession`), so a sign-out or
-//!   account switch never sends one account's devices with another
-//!   account's token or merges its list into theirs. Every request and
-//!   every write made from an answer checks the session first: an
-//!   upload acknowledged after the switch must not stamp the old
-//!   account's `server_id` on a row the new account still has to push.
-//!
-//! Failure mode policy: a failed push leaves the row dirty and logs
-//! once. We do not surface the error to the user via toast — they
-//! already see the host in the UI, the sync indicator in Settings →
-//! Account tells them when it last completed.
-
 use crate::auth::{api_base_url, is_token_expired, load_token, AuthState};
 use crate::database::DatabaseStore;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
-/// Wire shape returned by `GET /api/hosts` and `POST /api/hosts`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerHost {
     pub id: String,
@@ -80,23 +35,12 @@ struct HostUpsertBody<'a> {
     ssh_target: &'a str,
 }
 
-/// Queues `try_sync_with_app` runs. Two overlapping runs (the startup
-/// pull racing the sync a device edit triggers) would both POST the same
-/// new row and leave the account with a duplicate device; queued, the
-/// second run finds the row already synced.
 static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Ceiling on one queued sync, so a stalled request can't hold the lock.
 const SYNC_BUDGET: Duration = Duration::from_secs(60);
 
-/// Event emitted (no payload) when a sync changed the device list, so
-/// the frontend hosts store reloads it. Mirrors `HOSTS_CHANGED_EVENT` in
-/// `src/stores/hosts-store.ts`.
 pub const HOSTS_CHANGED_EVENT: &str = "hosts-changed";
 
-/// The parts of the device list the UI shows, compared before and after
-/// a sync to tell whether it changed anything. The poller's local-only
-/// columns are left out so its writes don't count.
 fn visible_hosts(db: &DatabaseStore) -> Vec<(i64, Option<String>, String, String, bool)> {
     db.list_hosts()
         .into_iter()
@@ -104,10 +48,6 @@ fn visible_hosts(db: &DatabaseStore) -> Vec<(i64, Option<String>, String, String
         .collect()
 }
 
-/// The signed-in session a sync run works for. Local writes made from
-/// the account's answers, and the read of what to upload with its
-/// token, happen only while that session is still current: after a
-/// sign-out or account switch the run stops instead of mixing accounts.
 struct SyncSession<'a> {
     auth: &'a AuthState,
     generation: u64,
@@ -120,16 +60,11 @@ impl SyncSession<'_> {
             .ok_or_else(|| "the signed-in account changed during sync".to_string())
     }
 
-    /// Checked before each request, so a replaced session's token sends
-    /// nothing more.
     fn ensure_current(&self) -> Result<(), String> {
         self.commit(|| ())
     }
 }
 
-/// Convenience wrapper used by Tauri commands. Resolves the database
-/// + token from the app state and calls `try_sync`. Returns Ok(()) if
-/// the user isn't signed in (sync isn't an error in that case).
 pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     // Queue before reading the token: a run that waited out a sign-out
     // or account switch must sync whoever is signed in now, not upload
@@ -155,7 +90,6 @@ pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> 
         (pull_err, push_err)
     })
     .await;
-    // Checked even after a timeout: whatever landed before it is real.
     if visible_hosts(db_ref) != before {
         if let Err(e) = app.emit(HOSTS_CHANGED_EVENT, ()) {
             eprintln!("[hosts-sync] emit {HOSTS_CHANGED_EVENT}: {e}");
@@ -171,12 +105,8 @@ pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> 
     }
 }
 
-/// Pull the account's device list once shortly after launch, then wake
-/// the status poller so newly pulled devices get a live dot. Call once
-/// from app setup. A no-op when signed out.
 pub fn spawn_startup_host_sync<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
-        // Let startup IO settle first.
         tokio::time::sleep(Duration::from_secs(2)).await;
         if let Err(error) = try_sync_with_app(&app).await {
             eprintln!("[hosts-sync] startup sync failed: {error}");
@@ -186,9 +116,6 @@ pub fn spawn_startup_host_sync<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     });
 }
 
-/// Whether a pulled row may be stored. Tombstones are always applied —
-/// a deleted row is never probed — but a live row with a target `ssh`
-/// could read as an option is dropped, leaving any local copy as it was.
 fn accept_server_host(host: &ServerHost) -> bool {
     host.deleted_at.is_some()
         || crate::commands::hosts::validate_ssh_target(&host.ssh_target).is_ok()
@@ -203,17 +130,6 @@ fn valid_token(db: &DatabaseStore) -> Option<String> {
     }
 }
 
-/// Pull server state into the local DB. Idempotent. Rows that exist on
-/// the server but not locally are inserted; rows that exist locally
-/// AND on the server (matched by `server_id`) are updated in place;
-/// purely-local rows (no `server_id` yet) are untouched, and so are
-/// rows with unpushed changes (`upsert_host_from_server` skips them).
-///
-/// We never delete a local row purely because the server lacks it —
-/// that's the symmetry of the design: local creates wait for the next
-/// push to learn their `server_id`. A row whose `server_id` is non-null
-/// but missing from the server response is treated as a server-side
-/// deletion the local hasn't observed yet.
 async fn pull(token: &str, db: &DatabaseStore, session: &SyncSession<'_>) -> Result<(), String> {
     let base = api_base_url()?;
     let client = crate::auth::api_client(&base)?;
@@ -236,13 +152,7 @@ async fn pull(token: &str, db: &DatabaseStore, session: &SyncSession<'_>) -> Res
     session.commit(|| apply_server_hosts(db, &body.hosts))?
 }
 
-/// Fold one `GET /api/hosts` response into the local DB. Split from
-/// `pull` so the merge rules are testable without a server.
 fn apply_server_hosts(db: &DatabaseStore, hosts: &[ServerHost]) -> Result<(), String> {
-    // Index local rows by server_id so we know which local rows were
-    // covered by the server response. Any local row with a server_id
-    // NOT in the response was deleted server-side and should be
-    // tombstoned locally.
     let local = db.list_hosts_for_sync();
     let server_ids: std::collections::HashSet<String> =
         hosts.iter().map(|h| h.id.clone()).collect();
@@ -262,11 +172,6 @@ fn apply_server_hosts(db: &DatabaseStore, hosts: &[ServerHost]) -> Result<(), St
         )?;
     }
 
-    // Server-side deletion sweep: if a local row has a server_id that
-    // the server no longer returns, it was deleted elsewhere. Mark it
-    // tombstoned locally so it disappears from `list_hosts`. We don't
-    // mark it dirty — there's nothing to push. A row with unpushed
-    // changes is left to its push, which settles the conflict.
     for local_row in &local {
         if let Some(sid) = &local_row.server_id {
             if !server_ids.contains(sid) && local_row.deleted_at.is_none() && !local_row.dirty {
@@ -293,20 +198,13 @@ fn apply_server_hosts(db: &DatabaseStore, hosts: &[ServerHost]) -> Result<(), St
     Ok(())
 }
 
-/// Push dirty local rows to the server. Each row is handled
-/// independently so a single failed PATCH doesn't strand other dirty
-/// rows; the failure is logged and the row stays dirty for the next
-/// sync to retry.
 async fn push(token: &str, db: &DatabaseStore, session: &SyncSession<'_>) -> Result<(), String> {
     let base = api_base_url()?;
     let client = crate::auth::api_client(&base)?;
-    // Read under the session guard, so every row sent with this token
-    // existed while its account was signed in.
     let dirty = session.commit(|| db.list_dirty_hosts())?;
     let mut any_failed = false;
 
     for row in &dirty {
-        // A failed row is skipped, but a replaced session ends the run.
         session.ensure_current()?;
         let result = if row.deleted_at.is_some() {
             push_delete(&client, &base, token, row, db, session).await
@@ -321,12 +219,9 @@ async fn push(token: &str, db: &DatabaseStore, session: &SyncSession<'_>) -> Res
                 row.id
             );
             any_failed = true;
-            // Continue — other rows still deserve a try.
         }
     }
 
-    // Once all in-flight tombstones have been ack'd by the server, the
-    // local row can be physically removed.
     session.commit(|| db.purge_acknowledged_deletes())??;
 
     if any_failed {
@@ -362,7 +257,6 @@ async fn push_insert(
     session.commit(|| db.mark_host_synced(row, Some(&parsed.host.id)))?
 }
 
-/// Whether the account's device list is reachable and lacks `server_id`.
 async fn account_lacks_host(
     client: &reqwest::Client,
     base: &str,
@@ -410,16 +304,10 @@ async fn push_update(
         .await
         .map_err(|e| format!("Network error: {e}"))?;
     if resp.status().as_u16() == 404 {
-        // A server without the hosts API answers 404 too (see `pull`);
-        // keep the edit for a later push unless the account's list
-        // exists and no longer has this device.
         session.ensure_current()?;
         if !account_lacks_host(client, base, token, server_id).await {
             return Err(format!("API error: {}", resp.status()));
         }
-        // Removed on another device before this edit reached the
-        // account. The pull leaves dirty rows alone, so settle it here:
-        // the removal wins, as it does for a clean row.
         let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         return session.commit(|| {
             eprintln!("[hosts-sync] server no longer has {server_id}; dropping the local edit");
@@ -448,9 +336,6 @@ async fn push_delete(
     db: &DatabaseStore,
     session: &SyncSession<'_>,
 ) -> Result<(), String> {
-    // A row that was created and deleted entirely while offline (no
-    // server_id) has nothing to push — clear dirty so the purge that
-    // follows removes it locally.
     let Some(server_id) = &row.server_id else {
         return session.commit(|| db.mark_host_synced(row, None))?;
     };
@@ -460,12 +345,9 @@ async fn push_delete(
         .send()
         .await
         .map_err(|e| format!("Network error: {e}"))?;
-    // 404 = already gone server-side, treat as success.
     if !resp.status().is_success() && resp.status().as_u16() != 404 {
         return Err(format!("API error: {}", resp.status()));
     }
-    // Acknowledged, so the purge that follows can drop the tombstone.
-    // The pull leaves dirty rows alone, so nothing else clears it.
     session.commit(|| db.mark_host_synced(row, None))?
 }
 
@@ -520,8 +402,6 @@ mod tests {
         db.delete_host(removed).unwrap();
         db.update_host(edited_gone, "lab-renamed", "u@lab").unwrap();
 
-        // The account still has the old copies of the first two and no
-        // longer has the last two.
         let mut first = server_host("u@typo", None);
         first.name = "box".into();
         let mut second = server_host("u@old", None);
@@ -574,7 +454,6 @@ mod tests {
         app
     }
 
-    /// Sign out and into another account.
     fn switch_account(app: &tauri::AppHandle<tauri::test::MockRuntime>) {
         let db = app.state::<DatabaseStore>();
         app.state::<AuthState>()
@@ -582,7 +461,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Sign out and into another account, then add a device as that account.
     fn switch_account_and_add_device(app: &tauri::AppHandle<tauri::test::MockRuntime>) {
         switch_account(app);
         app.state::<DatabaseStore>().insert_host("b-box", "u@b-box").unwrap();
@@ -601,7 +479,6 @@ mod tests {
         let app = signed_in_app("token-a");
         let handle = app.handle().clone();
 
-        // Another sync holds the queue while this one is requested.
         let running = SYNC_LOCK.lock().await;
         let queued = try_sync_with_app(&handle);
         tokio::pin!(queued);
@@ -649,7 +526,6 @@ mod tests {
         let app = signed_in_app("token-a");
         let handle = app.handle().clone();
 
-        // The switch lands while account A's device list is in flight.
         let switcher = handle.clone();
         let list = server
             .mock("GET", "/api/hosts")
@@ -683,11 +559,6 @@ mod tests {
         assert_eq!(names, ["b-box"], "account A's list is not merged into B's");
     }
 
-    /// Sync as account A, two device changes pending, while the user
-    /// switches to account B before A answers the first `method` request
-    /// on `/api/hosts…`. Asserts the run stops there: it reports the
-    /// switch and sends nothing more with A's token (the pull's GET and
-    /// that one request are all A's server sees). Returns every local row.
     async fn sync_answered_after_account_switch(
         app: &tauri::App<tauri::test::MockRuntime>,
         method: &str,
@@ -744,8 +615,6 @@ mod tests {
 
         assert_eq!(rows.len(), 2);
         for row in rows {
-            // Stamped with A's id and marked clean, B's next pull would
-            // tombstone the device instead of uploading it.
             assert_eq!(row.server_id, None, "{} has no id from account A", row.name);
             assert!(row.dirty, "{} still goes up for account B", row.name);
         }
@@ -762,8 +631,6 @@ mod tests {
             db.update_host(first, "box-renamed", "u@box").unwrap();
             db.update_host(second, "lab-renamed", "u@lab").unwrap();
 
-            // A 404 would otherwise ask A's list whether the device is
-            // gone and drop the edit.
             let rows = sync_answered_after_account_switch(&app, "PATCH", status, "{}").await;
 
             assert_eq!(rows.len(), 2);

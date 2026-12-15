@@ -1,4 +1,3 @@
-//! Receiver-issued checkout identity and Linux directory-handle startup binding.
 use serde::{Deserialize, Serialize};
 use std::os::unix::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawFd};
 use std::path::{Path, PathBuf};
@@ -22,7 +21,6 @@ impl CheckoutIdentity {
         Ok(Self{workspace_id,canonical_path,device:meta.dev(),inode:meta.ino()})
     }
     pub fn open_registered(&self, root: &Path, path: &Path) -> Result<BoundCheckout, String> {
-        // Serialize registry removal/rebind with the actual native startup.
         let conn=rusqlite::Connection::open(super::super::config::database_path(root)).map_err(|e|e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
         conn.execute_batch("BEGIN IMMEDIATE").map_err(|e|e.to_string())?;
@@ -34,8 +32,6 @@ impl CheckoutIdentity {
         let meta=directory.metadata().map_err(|e|e.to_string())?;
         if (meta.dev(),meta.ino())!=(self.device,self.inode) {return Err("Checkout was replaced while acquiring native startup handle".into());}
         let bound=BoundCheckout{directory,registry:Some(conn)};
-        // Refuse platforms without the stable parent-held FD path. Never fall
-        // back to the mutable registered name when this facility is absent.
         if !bound.cwd().is_dir() {return Err("Stable checkout directory handle is unavailable on this host".into());}
         Ok(bound)
     }

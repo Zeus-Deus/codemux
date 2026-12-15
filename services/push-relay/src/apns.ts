@@ -12,14 +12,12 @@ export type ApnsTransport = (
 export interface ApnsOptions {
   teamId: string;
   keyId: string;
-  /** Contents of the AuthKey_XXXX.p8 file (PKCS8, P-256). */
   privateKeyPem: string;
   send?: ApnsTransport;
 }
 
 const PRODUCTION_ORIGIN = "https://api.push.apple.com";
 const SANDBOX_ORIGIN = "https://api.sandbox.push.apple.com";
-// Apple rejects tokens older than 60 minutes and throttles refreshes faster than 20 minutes.
 const PROVIDER_TOKEN_TTL_MS = 50 * 60 * 1000;
 const GONE_REASONS = new Set(["BadDeviceToken", "Unregistered"]);
 
@@ -40,8 +38,6 @@ export function createApnsSender(options: ApnsOptions, now: () => number = Date.
     return jwt;
   }
 
-  // Concurrent sends share one signing: Apple throttles a connection that
-  // presents more than one new provider token per 20 minutes.
   function providerToken(): Promise<string> {
     const t = now();
     if (cached && t - cached.issuedAt < PROVIDER_TOKEN_TTL_MS) return Promise.resolve(cached.jwt);
@@ -56,7 +52,6 @@ export function createApnsSender(options: ApnsOptions, now: () => number = Date.
       "apns-topic": target.appId,
       "apns-push-type": "alert",
       "apns-priority": "10",
-      // 0 tells APNs to attempt delivery once and not store the notification.
       "apns-expiration": String(
         message.ttlSeconds === 0 ? 0 : Math.floor(now() / 1000) + message.ttlSeconds,
       ),
@@ -98,7 +93,6 @@ function parseReason(body: string): string | undefined {
   }
 }
 
-/** Default transport: one reused HTTP/2 session per APNs origin. */
 export function createHttp2Transport(timeoutMs = 10_000): ApnsTransport {
   const sessions = new Map<string, ClientHttp2Session>();
   return async (url, headers, body) => {

@@ -32,14 +32,8 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use tokio::sync::{Mutex, OnceCell};
 
-// Non-interactive SSH shells may omit ~/.local/bin from PATH.
 const REMOTE_DAEMON_BINARY: &str = "$HOME/.local/bin/codemux-remote";
 
-/// Payload for the `tunnel-status-changed` event the UI listens to so it
-/// can render a "Reconnecting…" / "Connection lost" pill on remote
-/// workspaces. Keyed by `workspace_id`; `status` is the supervisor's own
-/// `TunnelStatus` (tagged enum: `connected` / `reconnecting` /
-/// `circuit_open` / `pending`).
 #[derive(Clone, serde::Serialize)]
 struct TunnelStatusEvent {
     workspace_id: String,
@@ -71,7 +65,6 @@ pub fn spawn_tunnel_status_forwarder<R: tauri::Runtime>(
                 },
             );
             if rx.changed().await.is_err() {
-                // Supervisor dropped — stop forwarding.
                 break;
             }
         }
@@ -115,8 +108,6 @@ fn host_changed() -> PtyDaemonError {
     PtyDaemonError::Daemon("Workspace host changed while opening the terminal tunnel".into())
 }
 
-/// Replace both supervisor and client as a single route, including when the
-/// new private local socket cannot be allocated.
 fn replace_route(
     routes: &mut TunnelRoutes,
     workspace_id: &str,
@@ -163,7 +154,6 @@ pub(crate) async fn replace_workspace_tunnel<R: tauri::Runtime>(
     next.map(|_| ())
 }
 
-/// Retire a registered route after an explicit host assignment change.
 pub(crate) async fn discard_stale_workspace_tunnel<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     workspace_id: &str,
@@ -183,7 +173,6 @@ pub(crate) async fn discard_stale_workspace_tunnel<R: tauri::Runtime>(
     }
 }
 
-/// Stop and remove the tunnel and cached client for a workspace.
 pub async fn shutdown_supervisor(workspace_id: &str) {
     shutdown_supervisor_after(workspace_id, std::future::ready(())).await;
 }
@@ -200,8 +189,6 @@ async fn retire_route_after(
     route: Option<RegisteredTunnel>,
     cleanup: impl Future<Output = ()> + Send + 'static,
 ) {
-    // Removing the entry seals it for new admissions. Finish captured close
-    // requests on its still-live socket. A canceled transfer cannot strand SSH.
     let _ = tokio::spawn(async move {
         cleanup.await;
         if let Some(route) = route {
@@ -210,7 +197,6 @@ async fn retire_route_after(
     }).await;
 }
 
-/// Stop every supervisor and its ssh process on application exit.
 pub async fn shutdown_all() {
     let supervisors: Vec<_> = match REGISTRY.get() {
         Some(routes) => routes.lock().await.drain().map(|(_, route)| route.supervisor).collect(),
@@ -219,8 +205,6 @@ pub async fn shutdown_all() {
     futures_util::future::join_all(supervisors.iter().map(|s| s.shutdown())).await;
 }
 
-/// A tunnel to the original owner of a shell after its workspace has moved.
-/// Keeps its own client so it can never use the workspace's current host.
 pub(crate) struct CleanupDaemonTunnel {
     key: String,
     client: Option<Arc<PtyDaemonClient>>,
@@ -263,24 +247,6 @@ impl CleanupDaemonTunnel {
     }
 }
 
-/// Resolve the `PtyDaemonClient` for a workspace given its host
-/// assignment.
-///
-/// - `host_id = None`: returns the singleton live local daemon client,
-///   reconnecting after its reader observes EOF.
-/// - `host_id = Some(id)`: returns the per-workspace client
-///   connected through the workspace's SSH tunnel. If no tunnel
-///   exists yet (e.g. the workspace was restored from a snapshot
-///   after an app restart and nobody has interacted with it
-///   since), one is spawned lazily using the stored host's
-///   ssh_target.
-///
-/// Waits up to `tunnel_wait` for a freshly-spawned tunnel to
-/// become reachable. Returns a clean `PtyDaemonError::Daemon` on
-/// any failure (missing host record, tunnel didn't come up,
-/// supervisor circuit-broken) — callers fall back to the
-/// in-process spawn path so the user still gets a working
-/// terminal.
 pub async fn client_for_workspace<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     workspace_id: &str,
@@ -333,8 +299,6 @@ pub async fn client_for_workspace<R: tauri::Runtime>(
     }
     let client = connect_tunnel_daemon(workspace_id, &supervisor).await?;
 
-    // A transfer can complete while the SSH connection is in flight. Only
-    // the still-current route can publish a client back into the registry.
     let mut routes = registry().await.lock().await;
     if workspace_host(app, workspace_id) != Some(Some(host_id))
         || ssh_target_for_host(app, host_id).as_deref() != Some(ssh_target.as_str())
@@ -351,17 +315,8 @@ async fn connect_tunnel_daemon(
     workspace_id: &str,
     supervisor: &TunnelSupervisor,
 ) -> Result<Arc<PtyDaemonClient>, PtyDaemonError> {
-    // Wait for the tunnel to become Connected (or fail loudly).
-    // Connected fires after SSH binds the local forward and its authenticated
-    // remote command confirms that the daemon socket is ready.
     let tunnel_wait = FIRST_CONNECT_WAIT;
     let mut rx = supervisor.subscribe();
-    // Mark the initial subscribed value as seen so `rx.changed()`
-    // wakes ONLY on subsequent updates. Without this, on a freshly
-    // subscribed receiver, changed() can resolve immediately on
-    // the current value, throwing off the wait timing. We then
-    // do an explicit borrow_and_update at the top of every
-    // iteration to pick up changes between awaits.
     let initial_status = rx.borrow_and_update().clone();
     let deadline = Instant::now() + tunnel_wait;
     crate::trace_cloud_push!(
@@ -372,8 +327,6 @@ async fn connect_tunnel_daemon(
     loop {
         iter += 1;
         let status = rx.borrow_and_update().clone();
-        // Log every iteration for the first few + every ~5s after
-        // so the log doesn't drown but we see the polling alive.
         if iter <= 3 || iter % 10 == 0 {
             crate::trace_cloud_push!(
                 "[client_for_workspace:{workspace_id}] poll iter={iter} status={status:?}"
@@ -387,8 +340,6 @@ async fn connect_tunnel_daemon(
                 break;
             }
             TunnelStatus::CircuitOpen { recent_failures } => {
-                // The supervisor keeps retrying in the background; a later
-                // call succeeds once it reports Connected again.
                 return Err(PtyDaemonError::Daemon(format!(
                     "tunnel to the host is down ({recent_failures} recent \
                      failures); retrying automatically every minute"
@@ -403,25 +354,10 @@ async fn connect_tunnel_daemon(
                 tunnel_wait
             )));
         }
-        // Wait for next status change (with a short timeout so we
-        // re-check the deadline periodically).
         let _ = tokio::time::timeout(Duration::from_millis(500), rx.changed()).await;
     }
 
-    // Connect + Hello with retry. SSH -L can have the local socket
-    // bound before the remote daemon is ready to accept (esp. for
-    // a cold-start of a multi-hundred-MB debug binary, or any
-    // first-run after a fresh install). Connect attempts during
-    // that gap fail silently with EOF or "connection refused".
-    // Retry every 500ms for up to 20s.
-    //
-    // Without this, the first spawn after a fresh push would
-    // ~always fail because the daemon takes 1-5s to come up but
-    // we'd try to connect immediately.
     let connect_deadline = Instant::now() + Duration::from_secs(20);
-    // The compiler can't see that this is read on the timeout
-    // branch (it sees per-iteration overwrites without a read in
-    // between for the happy path) — silence the warning.
     #[allow(unused_assignments)]
     let mut last_err: Option<String> = None;
     loop {
@@ -441,11 +377,6 @@ async fn connect_tunnel_daemon(
         .await
         {
             Ok(Ok(c)) => {
-                // Connection accepted — but verify the daemon is
-                // actually responsive by doing a Hello round-trip.
-                // SSH -L's connection-refused → succeed-then-EOF
-                // semantics means a successful connect() doesn't
-                // prove the remote side is healthy.
                 let remaining = connect_deadline.saturating_duration_since(Instant::now());
                 match tokio::time::timeout(remaining, c.hello_with_host_plugin()).await {
                     Ok(Ok(((pid, version, protocol), host_claude_plugin))) => {
@@ -456,8 +387,6 @@ async fn connect_tunnel_daemon(
                             "[client_for_workspace:{workspace_id}] daemon reached: \
                              pid={pid} version={version}"
                         );
-                        // A daemon that kept running across an upgrade is
-                        // reused, so its new shells keep its old behaviour.
                         if !host_claude_plugin {
                             log::warn!(
                                 "[codemux::ssh] the host's terminal daemon (codemux-remote {version}, pid {pid}) \
@@ -493,9 +422,6 @@ async fn connect_tunnel_daemon(
     }
 }
 
-/// Forget the cached client for a workspace. Called on pull-back
-/// (workspace goes back to local) and on close, before the
-/// supervisor itself shuts down.
 pub async fn forget_workspace_client(workspace_id: &str) {
     if let Some(route) = registry().await.lock().await.get_mut(workspace_id) {
         route.client = None;
@@ -508,8 +434,6 @@ mod tests {
 
     #[tokio::test]
     async fn host_change_discards_previous_route_even_when_socket_allocation_fails() {
-        // An option-like target is rejected before the supervisor invokes
-        // discovery; the test never connects to an SSH host.
         let old = TunnelSupervisor::spawn(
             "-old-fixture".into(),
             "workspace",

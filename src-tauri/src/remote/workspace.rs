@@ -21,11 +21,6 @@ use uuid::Uuid;
 
 pub use crate::remote_task_protocol::Workspace;
 
-/// Connection pool of size 1. SQLite serialises writes anyway, and
-/// rusqlite's `Connection` is `!Send` if you don't pull in the
-/// `serialized` feature; wrapping in a `Mutex` is the cheap, correct
-/// path for our concurrency level (low — we're a control plane, not
-/// a query engine).
 pub struct WorkspaceStore {
     conn: Mutex<Connection>,
     host_id: String,
@@ -59,25 +54,17 @@ impl WorkspaceStore {
     /// `origin_host_id`. `workspaces_root` is where blank workspaces
     /// are materialised when a caller doesn't supply a path.
     pub fn open(db_path: &Path, host_id: String, workspaces_root: PathBuf) -> Result<Self, WorkspaceError> {
-        // The registry (paths, branches, notes, remotes) and the setup logs
-        // next to it are private to this user.
         if let Some(parent) = db_path.parent() {
             super::config::ensure_private_dir(parent)
                 .map_err(|e| WorkspaceError::Io(format!("create db dir: {e}")))?;
         }
-        // Checkouts keep the user's normal umask.
         std::fs::create_dir_all(&workspaces_root)
             .map_err(|e| WorkspaceError::Io(format!("create workspaces root: {e}")))?;
         create_private_db_file(db_path)?;
 
         let conn = Connection::open(db_path).map_err(|e| WorkspaceError::Db(e.to_string()))?;
-        // One-shot CLI calls (`project ensure`, `worktree create`) write to
-        // this database while `serve` holds it open. Wait out a concurrent
-        // writer instead of failing with SQLITE_BUSY. Set first: switching
-        // the journal mode below needs the lock too.
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| WorkspaceError::Db(e.to_string()))?;
-        // Reasonable defaults for a single-process daemon.
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -103,9 +90,6 @@ impl WorkspaceStore {
         &self.workspaces_root
     }
 
-    /// Insert a new workspace row. Caller has already decided the
-    /// path (either an existing dir they want to register, or one
-    /// the caller materialised on disk).
     pub fn create(
         &self,
         name: Option<String>,
@@ -120,19 +104,6 @@ impl WorkspaceStore {
         let id = Uuid::new_v4().to_string();
         let resolved_name = name.unwrap_or_else(|| basename(&path));
 
-        // Stamp a project identity at the moment of record creation,
-        // mirroring every desktop create path (`commands/workspace.rs`).
-        // The `workspace_create` MCP tool only receives `project_root`
-        // for worktrees; a plain root/main checkout an agent builds on
-        // this host arrives with `project_root = None`, which used to
-        // leave the workspace with a blank project name on every dev
-        // device. Deriving it here — the git root of the workspace's
-        // own directory, or the directory itself when it isn't (yet) a
-        // repo — guarantees a non-null `project_root` at the source, so
-        // the cross-device registry never carries an anonymous row.
-        // `find_git_root` follows a worktree's `.git` pointer back to
-        // the parent repo, so a worktree resolves to its project root
-        // (not the per-branch dir), exactly as the desktop does.
         let project_root = project_root.or_else(|| {
             let p = std::path::Path::new(&path);
             let derived = if p.exists() {
@@ -147,12 +118,6 @@ impl WorkspaceStore {
             )
         });
 
-        // Derive the first-class project identity (see
-        // `crate::project_identity`). The canonical remote (when the
-        // repo has one) makes the uid converge with copies of the same
-        // repo on other hosts/devices; otherwise it falls back to the
-        // project-root path. `kind` distinguishes the root checkout
-        // from a per-branch worktree.
         let repo_remote = project_root
             .as_deref()
             .and_then(git_remote_origin_url)
@@ -163,12 +128,6 @@ impl WorkspaceStore {
         });
         let project_name = project_root.as_deref().map(basename);
         let kind = Some(crate::project_identity::derive_kind(std::path::Path::new(&path)).to_string());
-        // Resolve the repo's default branch from the project root (gated on
-        // `.git` to skip the subprocess for not-yet-materialised / test paths,
-        // same as `git_remote_origin_url`). `resolve_default_branch` falls back
-        // to the current branch for local-only repos with a non-standard
-        // default, so a `main`-defaulting repo like the common case still
-        // records "main" even with no remote.
         let default_branch = project_root.as_deref().and_then(|pr| {
             if std::path::Path::new(pr).join(".git").exists() {
                 crate::git::resolve_default_branch(std::path::Path::new(pr))
@@ -223,13 +182,6 @@ impl WorkspaceStore {
         .map_err(|e| WorkspaceError::Db(e.to_string()))?;
         drop(conn);
 
-        // One repo root per (project, host): if this is a `main` checkout and
-        // the project already had one registered, collapse to a single
-        // canonical root (earliest wins) and return the survivor — so
-        // re-registering an existing root is idempotent instead of spawning a
-        // duplicate "repo root" card on every device. A genuinely distinct
-        // root has a different `project_uid` (it's derived from the remote /
-        // root path), so this never merges unrelated projects.
         if ws.kind.as_deref() == Some("main") {
             if let Some(puid) = ws.project_uid.clone() {
                 if let Some(survivor) = self.collapse_main_for_uid(&puid)? {
@@ -273,11 +225,6 @@ impl WorkspaceStore {
                  ORDER BY created_at DESC",
             )
             .map_err(|e| WorkspaceError::Db(e.to_string()))?;
-        // rusqlite::query_map wants a closure returning Result<T,
-        // rusqlite::Error>, not our WorkspaceError. We map rusqlite
-        // errors to a sentinel here and re-translate after; the
-        // borrow-checker prevents reaching for our own error directly
-        // inside the closure because Row<'_> borrows from rusqlite.
         let rows = stmt
             .query_map([], |row| {
                 // SQLite's column reads return rusqlite::Error
@@ -299,9 +246,6 @@ impl WorkspaceStore {
         Ok(out)
     }
 
-    /// The earliest-registered workspace at exactly `path`, if any. Lets
-    /// re-running a create for the same checkout reuse its row instead of
-    /// registering a duplicate.
     pub fn find_by_path(&self, path: &str) -> Result<Option<Workspace>, WorkspaceError> {
         Ok(self
             .list()?
@@ -321,8 +265,6 @@ impl WorkspaceStore {
         Ok(())
     }
 
-    /// Update mutable fields on a workspace. Only fields supplied are
-    /// changed; `None` means "leave as-is". `updated_at` is touched.
     pub fn update(
         &self,
         id: &str,
@@ -330,9 +272,6 @@ impl WorkspaceStore {
         branch: Option<String>,
         notes: Option<String>,
     ) -> Result<Workspace, WorkspaceError> {
-        // Easier than building a dynamic UPDATE: fetch, mutate in
-        // memory, write back. Single-process daemon, no concurrent
-        // writers worth worrying about.
         let mut ws = self.get(id)?;
         if let Some(n) = name {
             ws.name = n;
@@ -365,18 +304,10 @@ impl WorkspaceStore {
     /// `runMainWorkspaceSweep` (the "no anonymous / no
     /// worktrees-without-a-root" guarantee), adapted to our registry.
     pub fn sweep_backfill_identity(&self) -> Result<usize, WorkspaceError> {
-        // Snapshot the rows first (this drops the lock), then update.
         let rows = self.list()?;
         let mut updated = 0usize;
         let conn = self.conn.lock().unwrap();
         for ws in rows {
-            // Guard on identity only — NOT on default_branch. default_branch
-            // legitimately stays None for repos with no resolvable default
-            // (no commits / detached / non-repo path), so gating on it would
-            // re-update those rows on every sweep and break idempotency. A
-            // legacy row missing identity is backfilled here (default_branch
-            // included); a row that already has identity but no default_branch
-            // is left to pull-time resolution, which is authoritative anyway.
             if ws.project_uid.is_some() && ws.kind.is_some() {
                 continue;
             }
@@ -392,11 +323,6 @@ impl WorkspaceStore {
             let kind = Some(
                 crate::project_identity::derive_kind(std::path::Path::new(&ws.path)).to_string(),
             );
-            // Backfill the default branch for rows registered before the
-            // column existed (gated on `.git` to avoid spawning git for
-            // stale/never-materialised paths). This is what retroactively
-            // gives a legacy root row a non-null branch so a pull can protect
-            // it instead of rendering it as a deletable "<branch>" worktree.
             let default_branch = ws.default_branch.clone().or_else(|| {
                 if std::path::Path::new(&project_root).join(".git").exists() {
                     crate::git::resolve_default_branch(std::path::Path::new(&project_root))
@@ -417,15 +343,6 @@ impl WorkspaceStore {
         Ok(updated)
     }
 
-    /// Ensure at most ONE `kind='main'` row exists for `project_uid`: keep the
-    /// earliest-created one and delete the rest. Only registry rows are
-    /// removed — files on disk are never touched. Returns the surviving row
-    /// (or `None` if the project has no main row). Idempotent.
-    ///
-    /// This is the "one repo root per project, per host" guarantee: an agent
-    /// that registers a project's root more than once (or whose root was
-    /// re-registered after a move) must not produce two "repo root" cards on
-    /// every device.
     pub fn collapse_main_for_uid(
         &self,
         project_uid: &str,
@@ -464,11 +381,6 @@ impl WorkspaceStore {
         Ok(Some(self.get(keep.as_str())?))
     }
 
-    /// Boot-time hygiene: collapse every project that has more than one
-    /// `kind='main'` row down to a single canonical root (see
-    /// [`Self::collapse_main_for_uid`]). Returns the number of duplicate rows
-    /// removed. Safe to run on every daemon boot — idempotent, so it does real
-    /// work only when an agent left duplicate roots behind.
     pub fn normalize_main_workspaces(&self) -> Result<usize, WorkspaceError> {
         let uids: Vec<String> = {
             let conn = self.conn.lock().unwrap();
@@ -534,12 +446,6 @@ fn create_schema(conn: &Connection) -> Result<(), WorkspaceError> {
     )
     .map_err(|e| WorkspaceError::Db(e.to_string()))?;
 
-    // Additive column migrations for DBs created before the first-class
-    // project-identity columns existed. The daemon DB lives on user
-    // machines and `CREATE TABLE IF NOT EXISTS` is a no-op on an
-    // existing table, so columns added later need explicit, idempotent
-    // ALTERs — mirroring the desktop's `database.rs` migration loop. A
-    // re-run yields "duplicate column name", which we swallow.
     for stmt in [
         "ALTER TABLE workspaces ADD COLUMN project_uid TEXT",
         "ALTER TABLE workspaces ADD COLUMN project_name TEXT",
@@ -616,9 +522,6 @@ fn git_remote_origin_url(dir: &str) -> Option<String> {
 /// existing file is best-effort and uses its handle to avoid symlinks.
 fn create_private_db_file(db_path: &Path) -> Result<(), WorkspaceError> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    // A write-only open of a FIFO blocks until a reader connects. Opening
-    // non-blocking makes that fail at once, and the regular-file check on the
-    // handle rejects any other non-file before its mode is changed.
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -675,8 +578,6 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
-    /// One-shot CLI calls open the store without `serve`, so opening it
-    /// must make a fresh state dir and its database private.
     #[test]
     fn open_creates_a_private_state_dir_and_database() {
         let dir = private_tempdir();
@@ -694,8 +595,6 @@ mod tests {
         }
     }
 
-    /// A caller-supplied shared directory must not be chmodded as a side
-    /// effect of opening the registry.
     #[test]
     fn open_rejects_a_shared_custom_state_dir() {
         let dir = private_tempdir();
@@ -761,7 +660,6 @@ mod tests {
         assert_eq!(std::fs::read(&outside).unwrap(), b"untouched");
     }
 
-    /// A FIFO at the registry path must be rejected, not wait for a reader.
     #[test]
     fn open_rejects_a_fifo_registry_without_waiting_for_a_reader() {
         use std::os::unix::ffi::OsStrExt;
@@ -793,7 +691,6 @@ mod tests {
         let dir = private_tempdir();
         let store = open_store(&dir);
 
-        // A root checkout (real .git dir, no remote → path-based uid).
         let repo = dir.path().join("passpage");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let repo_str = repo.display().to_string();
@@ -809,7 +706,6 @@ mod tests {
             crate::project_identity::project_uid_for(None, &repo_str);
         assert_eq!(ws.project_uid.as_deref(), Some(expected_uid.as_str()));
 
-        // Round-trips through get/list (column order intact).
         assert_eq!(store.get(&ws.id).unwrap().project_uid, ws.project_uid);
         assert_eq!(store.list().unwrap()[0].kind.as_deref(), Some("main"));
     }
@@ -819,15 +715,12 @@ mod tests {
         let dir = private_tempdir();
         let store = open_store(&dir);
 
-        // Main checkout.
         let repo = dir.path().join("app");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let main = store
             .create(None, repo.display().to_string(), Some("main".into()), None)
             .unwrap();
 
-        // A worktree: .git is a FILE; project_root passed = the parent
-        // repo (as the desktop worktree-create path does).
         let wt = dir.path().join("wt-feature");
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join(".git"), "gitdir: /app/.git/worktrees/feature\n").unwrap();
@@ -853,8 +746,6 @@ mod tests {
         let dir = private_tempdir();
         let store = open_store(&dir);
 
-        // Simulate a legacy row: insert directly with NULL identity
-        // columns (as a pre-migration `create` would have).
         let repo = dir.path().join("legacy");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let repo_str = repo.display().to_string();
@@ -881,19 +772,16 @@ mod tests {
         assert_eq!(after.project_name.as_deref(), Some("legacy"));
         assert!(after.project_uid.is_some());
 
-        // Idempotent: a second sweep touches nothing.
         assert_eq!(store.sweep_backfill_identity().unwrap(), 0);
     }
 
     #[test]
     fn migration_is_idempotent_across_reopen() {
-        // Opening an existing DB again must not fail on the ALTER loop
-        // (duplicate column) — the daemon DB upgrade path.
         let dir = private_tempdir();
         {
             let _ = open_store(&dir);
         }
-        let store = open_store(&dir); // re-open: ALTERs already applied
+        let store = open_store(&dir);
         let repo = dir.path().join("r");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let ws = store
@@ -914,7 +802,6 @@ mod tests {
             .unwrap();
         assert_eq!(a.kind.as_deref(), Some("main"), "real .git dir → main root");
 
-        // Re-registering the SAME root must NOT create a second main row.
         let b = store
             .create(None, repo.display().to_string(), Some("main".into()), None)
             .unwrap();
@@ -930,7 +817,6 @@ mod tests {
             mains[0].id, b.id,
             "create returns the surviving canonical root"
         );
-        // Boot sweep is then a no-op (already collapsed).
         assert_eq!(store.normalize_main_workspaces().unwrap(), 0);
     }
 
@@ -1041,7 +927,6 @@ mod tests {
             other => panic!("expected NotFound, got {other:?}"),
         }
 
-        // The name defaults to the path's basename; a blank path is invalid.
         let ws = store.create(None, "/tmp/my-cool-repo".into(), None, None).unwrap();
         assert_eq!(ws.name, "my-cool-repo");
         let err = store.create(None, "  ".into(), None, None).unwrap_err();
@@ -1053,11 +938,6 @@ mod tests {
         let dir = private_tempdir();
         let store = open_store(&dir);
 
-        // A root/main project an agent builds (e.g. `git init`) and then
-        // registers via `workspace_create` WITHOUT passing project_root
-        // must still carry a project identity. The daemon derives it
-        // from the path's git root so the cross-device registry never
-        // gets an anonymous row (the blank-project-name bug).
         let repo = dir.path().join("passpage");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let repo_str = repo.display().to_string();
@@ -1070,15 +950,10 @@ mod tests {
             "project_root must be derived from the path's git root"
         );
 
-        // A registered path that isn't (yet) a git repo still gets a
-        // non-null project_root: the path itself. Never blank.
         let missing_str = dir.path().join("not-a-repo").display().to_string();
         let ws = store.create(None, missing_str.clone(), None, None).unwrap();
         assert_eq!(ws.project_root.as_deref(), Some(missing_str.as_str()));
 
-        // The worktree case: when the caller DOES pass project_root
-        // (pointing at the parent repo), it wins — we must not overwrite
-        // it with the worktree's own directory.
         let ws = store
             .create(
                 Some("ui-polish".into()),

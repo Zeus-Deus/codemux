@@ -39,7 +39,6 @@ pub struct AssetQuery {
     path: String,
 }
 
-/// `GET /api/assets?path=<absolute>` — auth-gated file streamer.
 pub async fn serve<R: Runtime>(
     State(app): State<AppHandle<R>>,
     headers: HeaderMap,
@@ -59,8 +58,6 @@ pub async fn serve<R: Runtime>(
 
         match opened {
             Ok(asset) => {
-                // Check after each read. A body error aborts the transfer even
-                // when compression has removed the Content-Length header.
                 let stream = tokio_util::io::ReaderStream::with_capacity(asset.file, ASSET_CHUNK_SIZE)
                     .and_then(move |chunk| {
                         std::future::ready(if session_active(&app, &session.id) {
@@ -88,15 +85,11 @@ pub async fn serve<R: Runtime>(
 /// (e.g. mint a WebSocket ticket). It has no effect on `<img src>` rendering.
 const SCRIPTABLE_DOCUMENT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
-/// Whether a served MIME type can execute script when navigated to directly.
 fn is_scriptable_mime(mime: &str) -> bool {
     let essence = mime.split(';').next().unwrap_or("").trim();
     essence == "text/html" || essence.ends_with("+xml") || essence.ends_with("/xml")
 }
 
-/// Build the 200 response for an asset. Always disables MIME sniffing so a
-/// file served as text or a download is never upgraded to HTML, and
-/// sandboxes scriptable document types.
 fn asset_response(mime: &'static str, len: u64, body: axum::body::Body) -> Response {
     let mut builder = axum::response::Response::builder()
         .status(StatusCode::OK)
@@ -111,7 +104,6 @@ fn asset_response(mime: &'static str, len: u64, body: axum::body::Body) -> Respo
     })
 }
 
-/// An openable regular file plus the metadata needed to serve it.
 struct OpenAsset {
     file: tokio::fs::File,
     mime: &'static str,
@@ -119,13 +111,9 @@ struct OpenAsset {
 }
 
 enum AssetError {
-    /// Missing path, a directory, or any non-regular file.
     NotFound,
 }
 
-/// Open a regular file for streaming. Non-files (directories, missing paths,
-/// sockets/fifos) map to [`AssetError::NotFound`] so the route never lists a
-/// directory or leaks a special-file read.
 async fn open_asset(path: &Path) -> Result<OpenAsset, AssetError> {
     let meta = tokio::fs::metadata(path)
         .await
@@ -143,11 +131,6 @@ async fn open_asset(path: &Path) -> Result<OpenAsset, AssetError> {
     })
 }
 
-/// Guess a MIME type from a path's extension. Covers the media/text/font
-/// types the app's `convertFileSrc` call sites actually reference (images,
-/// video/audio previews, PDFs, markdown/text). Unknown extensions fall back
-/// to `application/octet-stream`, which browsers download rather than
-/// mis-render. A small hand-rolled table keeps this dependency-free.
 fn guess_mime(path: &Path) -> &'static str {
     let ext = path
         .extension()
@@ -155,7 +138,6 @@ fn guess_mime(path: &Path) -> &'static str {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     match ext.as_str() {
-        // Images
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
@@ -166,19 +148,16 @@ fn guess_mime(path: &Path) -> &'static str {
         "ico" => "image/x-icon",
         "tif" | "tiff" => "image/tiff",
         "heic" => "image/heic",
-        // Video
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
         "mkv" => "video/x-matroska",
         "avi" => "video/x-msvideo",
-        // Audio
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" | "oga" => "audio/ogg",
         "m4a" => "audio/mp4",
         "flac" => "audio/flac",
-        // Documents / text
         "pdf" => "application/pdf",
         "json" => "application/json",
         "txt" | "log" => "text/plain; charset=utf-8",
@@ -188,7 +167,6 @@ fn guess_mime(path: &Path) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "xml" => "application/xml",
-        // Fonts
         "woff" => "font/woff",
         "woff2" => "font/woff2",
         "ttf" => "font/ttf",
@@ -278,7 +256,6 @@ mod tests {
 
         let fixture = tempfile::tempdir().unwrap();
         let path = fixture.path().join("asset.txt");
-        // Ensure gzip yields data before it can consume the whole input.
         let mut contents = vec![0; ASSET_CHUNK_SIZE * 8];
         StdRng::seed_from_u64(1).fill_bytes(&mut contents);
         tokio::fs::write(&path, &contents).await.unwrap();
@@ -384,7 +361,6 @@ mod tests {
         assert_eq!(guess_mime(Path::new("/a/b.svg")), "image/svg+xml");
         assert_eq!(guess_mime(Path::new("/a/b.pdf")), "application/pdf");
         assert_eq!(guess_mime(Path::new("/a/b.md")), "text/markdown; charset=utf-8");
-        // Unknown / no extension → generic download type.
         assert_eq!(guess_mime(Path::new("/a/b.unknownext")), "application/octet-stream");
         assert_eq!(guess_mime(Path::new("/a/noext")), "application/octet-stream");
     }

@@ -1,16 +1,3 @@
-//! Agent-chat provider processes that run on a device over `ssh -T`.
-//!
-//! Two jobs:
-//!
-//! - Install the bundled Claude runtime (`codemux-claude-sidecar`) on a
-//!   device on first use. It is ~100 MB, so it is uploaded lazily when a
-//!   Claude thread first starts there rather than during device setup.
-//!   After a desktop update, a device that already has an older runtime
-//!   gets the new one in the background ([`refresh_claude_sidecar`]).
-//! - Build the SSH spawn for a provider and turn startup failures into
-//!   errors that name the device ("not installed on …", "couldn't reach …")
-//!   instead of a raw "child process exited".
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,11 +8,8 @@ use crate::agent_provider::{ProviderError, ProviderKind};
 use crate::json_rpc_child::RpcChildError;
 use crate::ssh::exec::{run_remote, sh_path, sh_quote, stdio_spawn_config, StdioSpawn};
 
-/// Where the Claude runtime lives on a device, next to `codemux-remote`.
 const REMOTE_CLAUDE_SIDECAR: &str = "~/.local/bin/codemux-claude-sidecar";
 
-/// Records which local build the device's runtime came from, because the
-/// sidecar has no version command of its own.
 const REMOTE_CLAUDE_SIDECAR_STAMP: &str = "~/.local/bin/.codemux-claude-sidecar.stamp";
 
 /// Launch the Claude runtime on a device; `$1` is the `claude` CLI as a
@@ -48,12 +32,8 @@ const CLAUDE_LAUNCH_SCRIPT: &str = "unset CODEMUX_SIDECAR_ROLE; \
 /// npm-installed CLI's `#!/usr/bin/env node` finds the `node` beside it.
 const DEVICE_EXEC_SCRIPT: &str = "PATH=\"${1%/*}:$PATH\"; export PATH; exec \"$@\"";
 
-/// Budget for the stamp check and stamp write round trips.
 const CHECK_BUDGET: Duration = Duration::from_secs(30);
 
-/// Per-target install state: `true` once the device's runtime matched this
-/// build. The async mutex serializes concurrent first starts on one device
-/// so they don't upload twice.
 fn verified_targets() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<bool>>>> {
     static TARGETS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<bool>>>>> =
         OnceLock::new();
@@ -65,9 +45,6 @@ fn target_slot(ssh_target: &str) -> Arc<tokio::sync::Mutex<bool>> {
     Arc::clone(targets.entry(ssh_target.to_string()).or_default())
 }
 
-/// Devices the background refresh leaves alone for the rest of this run:
-/// they never had a runtime, or theirs came from a newer build or another
-/// OS or CPU type. A thread start still installs this build's.
 fn left_alone() -> &'static Mutex<HashSet<String>> {
     static LEFT_ALONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     LEFT_ALONE.get_or_init(Default::default)
@@ -80,9 +57,6 @@ fn is_left_alone(ssh_target: &str) -> bool {
         .contains(ssh_target)
 }
 
-/// Make sure the device has this build's Claude runtime, uploading it when
-/// it is missing or stale. Checked once per target per app run; a
-/// background refresh already uploading it is waited for, not repeated.
 pub async fn ensure_claude_sidecar(ssh_target: &str) -> Result<(), String> {
     let slot = target_slot(ssh_target);
     let mut verified = slot.lock().await;
@@ -94,37 +68,23 @@ pub async fn ensure_claude_sidecar(ssh_target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Drop the cached check so the next start re-verifies (and reinstalls)
-/// the runtime, e.g. after it turned out to be missing at spawn.
 pub fn forget_claude_sidecar(ssh_target: &str) {
     let mut targets = verified_targets().lock().unwrap_or_else(|e| e.into_inner());
     targets.remove(ssh_target);
 }
 
-/// What [`refresh_claude_sidecar`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RuntimeRefresh {
-    /// The device's runtime already matches this build.
     Current,
-    /// An older build's runtime was replaced with this build's.
     Refreshed,
-    /// Nothing to do: the device never had a runtime, has a newer build's
-    /// or one for another OS or CPU type, this build has none to send, or a
-    /// thread start is installing it right now.
     LeftAlone,
 }
 
-/// Bring a device's Claude runtime up to this build ahead of its next
-/// Claude thread, but only where an older build's runtime is installed.
-/// Devices that never ran a Claude thread don't get ~100 MB they may never
-/// use, and a newer desktop's runtime isn't downgraded. Once a device has
-/// been checked this run, later calls return without SSH.
 pub async fn refresh_claude_sidecar(ssh_target: &str) -> Result<RuntimeRefresh, String> {
     if is_left_alone(ssh_target) {
         return Ok(RuntimeRefresh::LeftAlone);
     }
     let slot = target_slot(ssh_target);
-    // A thread start holding the slot is already checking or installing it.
     let Ok(mut verified) = slot.try_lock() else {
         return Ok(RuntimeRefresh::LeftAlone);
     };
@@ -166,11 +126,6 @@ enum BackgroundRefresh {
     Skip,
 }
 
-/// Whether a background refresh should replace the device's runtime. Only
-/// one an older (or same-version, differently built) Codemux installed:
-/// no stamp means the device never ran a Claude thread, a newer build's
-/// stamp means a newer desktop shares the device, and a runtime for
-/// another OS or CPU type came from a different kind of computer.
 fn background_refresh(
     state: &RemoteSidecarState,
     stamp: &str,
@@ -190,7 +145,6 @@ fn background_refresh(
     }
 }
 
-/// The build version in a stamp from [`stamp_for`].
 fn stamp_version(stamp: &str) -> Option<semver::Version> {
     let (version, len) = stamp.rsplit_once('-')?;
     len.parse::<u64>().ok()?;
@@ -206,7 +160,6 @@ async fn install_claude_sidecar_if_needed(ssh_target: &str) -> Result<(), String
     install_runtime(ssh_target, &local, &state).await
 }
 
-/// This build's runtime and the stamp a device gets with it.
 struct LocalRuntime {
     path: PathBuf,
     len: u64,
@@ -220,7 +173,6 @@ async fn local_runtime() -> Result<LocalRuntime, String> {
         .await
         .map(|m| m.len())
         .unwrap_or(0);
-    // Dev builds stage empty placeholders; never ship one to a device.
     if len < crate::ssh::bootstrap::MIN_PLAUSIBLE_REMOTE_BINARY_BYTES {
         return Err("This build doesn't include the Claude runtime".into());
     }
@@ -277,8 +229,6 @@ fn stamp_for(version: &str, len: u64) -> String {
     format!("{version}-{len}")
 }
 
-/// One round trip: the device's `uname -sm`, its stamp, and whether the
-/// runtime is executable.
 fn check_script() -> String {
     format!(
         "printf 'UNAME:%s\\n' \"$(uname -sm)\"; \
@@ -302,8 +252,6 @@ impl RemoteSidecarState {
     }
 }
 
-/// Read the check output. Login shells may print banners first, so only the
-/// prefixed lines count.
 fn parse_check(stdout: &str) -> RemoteSidecarState {
     let mut state = RemoteSidecarState::default();
     for line in stdout.lines().map(str::trim) {
@@ -318,9 +266,6 @@ fn parse_check(stdout: &str) -> RemoteSidecarState {
     state
 }
 
-/// A provider CLI as named on a device: its absolute path there, or its bare
-/// name for the launch PATH to find. Only [`device_program`] makes one, so a
-/// path from this computer never reaches a device.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceProgram(String);
 
@@ -330,10 +275,6 @@ impl DeviceProgram {
     }
 }
 
-/// Name `program` for a device. Only its bare name is used, since a local
-/// path means nothing there. The user's shell on the device resolves it to
-/// an absolute path when it can; otherwise the launch PATH (with the usual
-/// per-user install dirs added) gets the bare name.
 pub async fn device_program(
     remote: &RemoteSpawnTarget,
     program: &Path,
@@ -348,7 +289,6 @@ pub async fn device_program(
     Ok(DeviceProgram(resolved.unwrap_or_else(|| name.to_string())))
 }
 
-/// Spawn the Claude runtime on a device in `cwd`, driving `claude`.
 pub fn claude_spawn_config(
     remote: &RemoteSpawnTarget,
     claude: &DeviceProgram,
@@ -371,7 +311,6 @@ pub fn claude_spawn_config(
     )
 }
 
-/// Spawn a provider CLI on a device in `cwd`.
 pub fn device_spawn_config(
     remote: &RemoteSpawnTarget,
     program: &DeviceProgram,
@@ -404,10 +343,6 @@ fn spawn_on_device(
     let cwd = cwd.to_str().ok_or_else(|| ProviderError::ValidationError {
         message: format!("{} isn't a valid folder on the device", cwd.display()),
     })?;
-    // `JsonRpcChild` marks only the local `ssh` client, and ssh forwards no
-    // environment, so the device's own `codemux` would take this agent for
-    // its owner. Mark the program on the device too; a provider's own value
-    // wins, as it does locally.
     let mut env = env.clone();
     env.entry(crate::control_identity::AGENT_PROCESS_ENV.to_string())
         .or_insert_with(|| "1".to_string());
@@ -422,7 +357,6 @@ fn spawn_on_device(
     .map_err(|message| ProviderError::ValidationError { message })
 }
 
-/// Check the route to the device, then start the provider over SSH.
 pub async fn spawn_on_device_checked(
     spawn: StdioSpawn,
 ) -> Result<crate::json_rpc_child::JsonRpcChild, ProviderError> {
@@ -438,7 +372,6 @@ pub async fn spawn_on_device_checked(
         .map_err(ssh_spawn_error)
 }
 
-/// Map a failure to launch the local `ssh` client.
 pub fn ssh_spawn_error(error: RpcChildError) -> ProviderError {
     match error {
         RpcChildError::SpawnFailed(ref io) if io.kind() == std::io::ErrorKind::NotFound => {
@@ -454,20 +387,13 @@ pub fn ssh_spawn_error(error: RpcChildError) -> ProviderError {
     }
 }
 
-/// Why a provider exited while starting on a device.
 #[derive(Debug, PartialEq)]
 enum DeviceStartFailure {
-    /// ssh itself failed (exit 255): unreachable, auth refused, bad host key.
     Unreachable { detail: Option<String> },
-    /// The program isn't on the device's PATH (exit 127).
     CommandNotFound { stderr: String },
-    /// The thread's folder doesn't exist on the device.
     MissingFolder { detail: Option<String> },
 }
 
-/// Exit code and stderr of a child that exited during startup. Requests in
-/// flight when the child exits fail with an `RpcError` carrying both in its
-/// message (see `JsonRpcChild`'s watchdog), so read them back from there.
 fn startup_exit(error: &RpcChildError) -> Option<(Option<i32>, String)> {
     match error {
         RpcChildError::ChildExited { code, stderr_tail } => Some((*code, stderr_tail.clone())),
@@ -494,8 +420,6 @@ fn last_line(stderr: &str) -> Option<String> {
 }
 
 fn device_start_failure(error: &RpcChildError) -> Option<DeviceStartFailure> {
-    // The first write raced an ssh client that had already given up
-    // (unresolvable host, refused connection); nothing ran on the device.
     if let RpcChildError::IoError(io) = error {
         if io.kind() == std::io::ErrorKind::BrokenPipe {
             return Some(DeviceStartFailure::Unreachable { detail: None });
@@ -510,7 +434,6 @@ fn device_start_failure(error: &RpcChildError) -> Option<DeviceStartFailure> {
         _ if stderr.contains("command not found") => {
             Some(DeviceStartFailure::CommandNotFound { stderr })
         }
-        // `cd -- <cwd> && exec …` failed before the program ran.
         Some(1 | 2) if stderr.contains("cd: ") => Some(DeviceStartFailure::MissingFolder {
             detail: last_line(&stderr),
         }),
@@ -525,8 +448,6 @@ fn unreachable_error(remote: &RemoteSpawnTarget, detail: Option<String>) -> Prov
     }
 }
 
-/// Map a provider that failed while starting on a device to an error that
-/// names the device. `None` leaves the caller's usual mapping in charge.
 pub fn device_start_error(
     error: &RpcChildError,
     provider: ProviderKind,
@@ -534,8 +455,6 @@ pub fn device_start_error(
     install_hint: String,
 ) -> Option<ProviderError> {
     let failure = device_start_failure(error)?;
-    // The CLI may have moved or been installed since its path was resolved,
-    // and an unreachable host never answered the lookup: ask again next time.
     if matches!(
         failure,
         DeviceStartFailure::Unreachable { .. } | DeviceStartFailure::CommandNotFound { .. }
@@ -555,9 +474,6 @@ pub fn device_start_error(
     })
 }
 
-/// [`device_start_error`] for Claude, which also needs Codemux's runtime on
-/// the device. A runtime that vanished since it was checked is forgotten so
-/// the next start reinstalls it.
 pub fn claude_start_error(
     error: &RpcChildError,
     remote: &RemoteSpawnTarget,
@@ -747,8 +663,6 @@ mod tests {
         assert!(script.contains("/home/deus/.codemux/worktrees/repo/feat"));
     }
 
-    /// Run `script` (the remote launch's `sh -c` body) with `args`, the way
-    /// the device's `sh` would.
     fn run_launch(script: &str, args: &[&str]) -> std::process::Output {
         std::process::Command::new("sh")
             .arg("-c")
@@ -760,9 +674,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A device home whose login profile exports a sidecar role, and the
-    /// exact command ssh would hand that device's login shell to start the
-    /// Claude runtime, with a chat env overlay that sets the role too.
     fn device_home_with_a_role() -> (tempfile::TempDir, String) {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
@@ -793,8 +704,6 @@ mod tests {
         let overlay = script.find("CODEMUX_SIDECAR_ROLE=plugin-host").expect("overlay");
         let unset = script.find("unset CODEMUX_SIDECAR_ROLE;").expect("unset");
         assert!(overlay < unset, "{script}");
-        // Run it as the device would, with a stand-in runtime that reports
-        // the role it was started with.
         let runtime = home.path().join(".local/bin/codemux-claude-sidecar");
         std::fs::write(&runtime, "#!/bin/sh\nprintf 'role=%s\\n' \"${CODEMUX_SIDECAR_ROLE-none}\"\n").unwrap();
         std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -808,10 +717,6 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "role=none\n", "{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// The real bundled binary, started through the device launch with a
-    /// role in the process environment, the login profile and the overlay,
-    /// still runs Claude. Needs `scripts/build-sidecars.sh`; skipped (with a
-    /// message) without the binary.
     #[cfg(unix)]
     #[tokio::test]
     async fn bundled_binary_launched_on_a_device_with_a_role_answers_claude_ping() {
@@ -847,7 +752,6 @@ mod tests {
             assert_eq!(out.status.code(), Some(127), "{claude}");
             assert!(String::from_utf8_lossy(&out.stderr).contains("claude: command not found"));
         }
-        // A resolved CLI that exists gets past the check to the runtime.
         let out = run_launch(CLAUDE_LAUNCH_SCRIPT, &["/bin/sh"]);
         assert!(String::from_utf8_lossy(&out.stderr).contains("codemux-claude-sidecar"));
     }
@@ -864,7 +768,6 @@ mod tests {
         )
         .unwrap();
         let script = cfg.args.last().unwrap();
-        // The program is quoted inside the single-quoted `sh -lc` script.
         assert!(
             script.contains(r"'\''codex'\'' '\''app-server'\''"),
             "{script}"
@@ -902,16 +805,12 @@ mod tests {
         assert_eq!(out.status.code(), Some(127));
     }
 
-    /// The device-side command line, as the device's login shell gets it
-    /// from ssh.
     fn device_script(cfg: &SpawnConfig) -> &str {
         assert_eq!(cfg.program, std::path::PathBuf::from("ssh"));
         assert!(cfg.env.is_empty(), "nothing rides on the local ssh client");
         cfg.args.last().unwrap()
     }
 
-    /// Run a device script here, with only a minimal environment, so the
-    /// marker can come from nowhere but the script itself.
     fn run_device_script(script: &str, home: &Path) -> std::process::Output {
         std::process::Command::new("sh")
             .arg("-c")
@@ -948,7 +847,6 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&out.stdout), "1", "{program}");
         }
 
-        // A provider that set its own marker keeps it.
         let cfg = device_spawn_config(
             &device(),
             &DeviceProgram("sh".into()),
@@ -982,7 +880,6 @@ mod tests {
             ssh_target: "program-test@ai-node".into(),
             ..device()
         };
-        // Unsafe names skip the device lookup and keep the bare name.
         let program = device_program(&remote, Path::new("/usr/local/bin/my tool"))
             .await
             .unwrap();
@@ -1001,7 +898,6 @@ mod tests {
         match start_error(255, "\nssh: connect to host ai-node port 22: Connection refused\n", ProviderKind::Codex, "") {
             Some(ProviderError::ProcessError { message, source }) => {
                 assert_eq!(message, "Couldn't reach ai-node over SSH");
-                // The last stderr line is the source.
                 assert_eq!(
                     source.as_deref(),
                     Some("ssh: connect to host ai-node port 22: Connection refused")
@@ -1013,7 +909,6 @@ mod tests {
             start_error(2, "sh: 1: cd: can't cd to /srv/gone", ProviderKind::Cursor, ""),
             Some(ProviderError::ProcessError { ref message, .. }) if message.contains("folder")
         ));
-        // Other failures are left to the caller.
         assert!(start_error(1, "panic: boom", ProviderKind::Codex, "").is_none());
         let timeout = RpcChildError::Timeout {
             method: "initialize".into(),
@@ -1050,7 +945,6 @@ mod tests {
         ));
         assert!(!is_remote_program_cached(&remote.ssh_target, "codex"));
 
-        // A folder that's missing says nothing about the CLI.
         cache_remote_program(&remote.ssh_target, "codex", Some("/old/bin/codex"));
         let _ = device_start_error(
             &exited(2, "sh: 1: cd: can't cd to /srv/gone"),
@@ -1116,8 +1010,6 @@ mod tests {
         );
     }
 
-    /// Pins the in-flight error format `startup_exit` parses against the
-    /// real `JsonRpcChild`, so a wording change there fails here.
     #[tokio::test]
     async fn real_child_exit_maps_to_not_installed() {
         let child = JsonRpcChild::spawn(SpawnConfig {

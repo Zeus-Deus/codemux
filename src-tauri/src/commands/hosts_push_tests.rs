@@ -42,8 +42,6 @@ async fn push_requires_prepared_terminal_spawns_before_copy() {
     let db = app.state::<DatabaseStore>();
     let host = db.insert_host("Test device", "test-device").unwrap();
 
-    // The registered listener needs a short socket path even when the
-    // test runner sets a deeply nested TMPDIR.
     let remote = tempfile::Builder::new()
         .prefix("cmux-push-test.")
         .permissions(fs::Permissions::from_mode(0o700))
@@ -140,9 +138,6 @@ HOME="$CODEMUX_TEST_PUSH_HOME" exec /bin/sh -c "$2"
     std::env::set_var("CODEMUX_TEST_PUSH_HOME", &home);
     std::env::set_var("CODEMUX_TEST_PUSH_REMOTE_SOCKET", &remote_socket);
 
-    // A current helper on disk does not help while the workspace's legacy
-    // daemon is still running: reinstalling never restarts it, so the move
-    // stays blocked and the message must say how it actually clears.
     let wire = tokio::spawn(serve_forwarded_hello(forward.clone(), false));
     let error =
         super::workspace_push_to_host(app.handle().clone(), db, workspace_id.clone(), host.id)
@@ -180,8 +175,6 @@ HOME="$CODEMUX_TEST_PUSH_HOME" exec /bin/sh -c "$2"
         "the live daemon socket must be preserved"
     );
 
-    // An installed helper that explicitly lacks support fails without
-    // starting a capability probe or copying anything.
     drop(remote_listener);
     fs::remove_file(remote_socket).unwrap();
     fs::write(&log, "").unwrap();
@@ -215,8 +208,6 @@ HOME="$CODEMUX_TEST_PUSH_HOME" exec /bin/sh -c "$2"
         None,
     );
 
-    // An older binary can omit capabilities from Version while supporting
-    // them in Hello. Only the isolated daemon's actual reply decides.
     write_helper_version(
         &helper,
         serde_json::json!({
@@ -243,8 +234,6 @@ HOME="$CODEMUX_TEST_PUSH_HOME" exec /bin/sh -c "$2"
             .unwrap();
         let steps = fs::read_to_string(&log).unwrap();
         if prepared_spawn {
-            // The rsync fixture turns the transfer into a controlled
-            // failure after demonstrating that preflight admitted it.
             let outcome = outcome.unwrap();
             assert!(!outcome.ok, "{outcome:?}");
             assert_eq!(steps, "helper\ndiscovery\nisolated-hello\nmkdir\nrsync\n");
@@ -254,8 +243,6 @@ HOME="$CODEMUX_TEST_PUSH_HOME" exec /bin/sh -c "$2"
                 error.contains("installed codemux-remote (0.26.0) does not support prepared terminal spawns"),
                 "{error}"
             );
-            // The probe's daemon has already exited and the next probe
-            // would start the same binary, so waiting cannot help.
             assert!(
                 error.contains(crate::ssh::tunnel::INSTALLED_HELPER_RECOVERY),
                 "{error}"

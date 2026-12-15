@@ -1,5 +1,3 @@
-//! OpenSSH policy for unattended, application-managed connections.
-
 // A reused multiplex connection would skip host-key verification for this
 // invocation. Leave OpenSSH's identity and host trust configuration in use.
 pub(crate) const VERIFIED_HOST_ARGS: [&str; 9] = [
@@ -62,9 +60,6 @@ CODEMUX_SSH_CONFIG
 exec "$0" -o "ProxyCommand=$proxycommand" "$@"
 "#;
 
-/// A subprocess that owns its process group on Unix. Dropping the owner
-/// stops the child and everything it started, so a cancelled or timed-out
-/// caller cannot leave helpers such as an SSH `Match exec` command behind.
 pub(crate) struct ProcessGroup(pub(crate) tokio::process::Child);
 
 impl ProcessGroup {
@@ -92,8 +87,6 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// Run `command` to completion as a [`ProcessGroup`], collecting its output.
-/// Dropping the future stops the whole group.
 pub(crate) async fn owned_output(
     command: &mut tokio::process::Command,
     input: Option<&[u8]>,
@@ -121,8 +114,6 @@ pub(crate) async fn owned_output(
         }
         Ok::<(), std::io::Error>(())
     };
-    // Keep the leader unreaped while descendants can still hold a pipe open.
-    // This keeps the group ID valid if the caller cancels during collection.
     tokio::try_join!(
         write_input,
         output_pipe.read_to_end(&mut stdout),
@@ -136,8 +127,6 @@ pub(crate) async fn owned_output(
     })
 }
 
-/// Matches the time OpenSSH gets to evaluate configuration before Codemux
-/// gives up on a route. `Match exec` commands run during this check.
 const ROUTE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Resolve the proxy route OpenSSH would use for `args` and reject implicit
@@ -198,23 +187,17 @@ pub(crate) async fn checked_ssh_program(
     Ok(command)
 }
 
-/// [`checked_ssh_program`] for the `ssh` on PATH.
 pub(crate) async fn checked_ssh(
     args: &[impl AsRef<std::ffi::OsStr>],
 ) -> std::io::Result<tokio::process::Command> {
     checked_ssh_program("ssh", args).await
 }
 
-/// The checked SSH client as an rsync remote shell. rsync parses this
-/// string itself and escapes quotes by doubling them inside a quoted
-/// argument. Callers append the SSH options.
 #[cfg(unix)]
 pub(crate) fn checked_rsync_shell() -> String {
     format!("sh -c '{}' ssh", CHECKED_SSH.replace('\'', "''"))
 }
 
-/// Single-quote a value for a POSIX or fish login shell. Write `'` and
-/// `\` outside quoted runs so fish preserves the same bytes as POSIX sh.
 pub fn sh_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
@@ -269,7 +252,6 @@ fn config_command(command: &std::process::Command) -> std::process::Command {
     if let Some(dir) = command.get_current_dir() {
         git.current_dir(dir);
     }
-    // Some callers select the checkout with a leading Git -C.
     let mut args = command.get_args();
     while args.next().is_some_and(|arg| arg == "-C") {
         if let Some(directory) = args.next() {
@@ -322,8 +304,6 @@ fn system_git_config(
         }
     }
 
-    // Ask Git which file it actually read. --no-includes keeps the first
-    // origin at the system file itself, including on older Git versions.
     let output = config_command(command)
         .env("LC_ALL", "C")
         .args([
@@ -377,9 +357,6 @@ fn system_git_config(
     Ok(Some(base.join(path)))
 }
 
-/// Add a system-scope default before the user's system config. Git can
-/// still resolve higher-priority config in the destination during clone.
-/// Only the data file is temporary; Git invokes the policy through its shell.
 pub(crate) fn unattended_git(
     command: &mut std::process::Command,
     clone_destination: Option<&std::path::Path>,
@@ -416,8 +393,6 @@ pub(crate) fn unattended_git(
     };
     let transport = git_ssh_command();
     write_config("core.sshCommand", transport.as_ref())?;
-    // Older Git versions can ignore GIT_CONFIG_SYSTEM. Confirm the
-    // overlay is active before making it the default.
     let check = config_command(command)
         .env("GIT_CONFIG_SYSTEM", &config)
         .env_remove("GIT_CONFIG_NOSYSTEM")
@@ -451,7 +426,6 @@ fn legacy_git_ssh(
     // Clients predating GIT_SSH_COMMAND must still fail closed. Git also
     // uses this path if a preflighted core.sshCommand is later removed.
     command.env("GIT_SSH", policy_dir.join("ssh-requires-git-2.3"));
-    // Git before 2.10 can read core.sshCommand but does not use it for SSH.
     if !supports_core_ssh_command(command)? {
         command.env("GIT_SSH_COMMAND", default_ssh);
         return Ok(());
@@ -459,7 +433,6 @@ fn legacy_git_ssh(
     let clone_git_dir = clone_destination.map(|destination| destination.join(".git"));
     let mut query = config_command(command);
     if let Some(git_dir) = &clone_git_dir {
-        // A clone ignores the source checkout's local configuration.
         query.arg("--git-dir").arg(git_dir);
     }
     let configured = query
@@ -467,8 +440,6 @@ fn legacy_git_ssh(
         .stdout(std::process::Stdio::null())
         .output()?;
     match configured.status.code() {
-        // core.sshCommand takes precedence over GIT_SSH. Let Git inspect
-        // the actual command to select its argument dialect.
         Some(0) => return Ok(()),
         Some(1) => {}
         _ => return Err(git_config_error(&configured)),
@@ -476,8 +447,6 @@ fn legacy_git_ssh(
     let invocation_dir = command
         .get_current_dir()
         .map_or_else(std::env::current_dir, std::path::absolute)?;
-    // Git prepends its exec path to transport subprocesses' PATH, where
-    // another git may be installed with different configuration support.
     let git = which::which_in(
         command.get_program(),
         command_env(command, "PATH"),
@@ -487,10 +456,6 @@ fn legacy_git_ssh(
     #[cfg(windows)]
     let git = git.to_string_lossy().replace('\\', "/");
     command.env("CODEMUX_GIT_CONFIG_PROGRAM", git);
-    // Git runs this only for SSH transports. A clone's .git directory
-    // exists by then, so its conditional config can still select an
-    // explicit SSH command. A custom dialect uses Git's ssh.variant
-    // setting to select the arguments passed to this wrapper.
     let config = if let Some(git_dir) = clone_git_dir {
         command.env("CODEMUX_GIT_CLONE_CONFIG", git_dir);
         r#""$CODEMUX_GIT_CONFIG_PROGRAM" --git-dir "$CODEMUX_GIT_CLONE_CONFIG" config --get core.sshCommand"#
@@ -519,8 +484,6 @@ esac
     Ok(())
 }
 
-/// The probe runs in its current directory, so it can ask that Git
-/// directly whether an owner-supplied command already applies there.
 pub(crate) fn unattended_git_script(command: &str) -> String {
     let transport = shell_quote(&git_ssh_command());
     let (minimum_major, minimum_minor) = CORE_SSH_COMMAND_MIN_GIT;
@@ -567,7 +530,6 @@ mod unattended_git_tests {
     use std::path::Path;
     use std::process::Command;
 
-    /// The command-string form rsync and Git run.
     fn shell_checked_ssh() -> Command {
         let mut command = Command::new("sh");
         command.args(["-c", CHECKED_SSH, "ssh"]);
@@ -664,8 +626,6 @@ printf 'transport started\n'
         fake_ssh(root, r#"[ "$1" = -G ] || exit 3"#)
     }
 
-    /// A fake OpenSSH client that passes the route check, then stalls in a
-    /// helper during the live connection.
     fn stalling_live_ssh(root: &Path) -> std::path::PathBuf {
         fake_ssh(root, r#"[ "$1" != -G ] || exit 0"#)
     }
@@ -703,7 +663,6 @@ wait
         panic!("the fake configuration check never started");
     }
 
-    /// Gone or a zombie awaiting its reaper: either way it no longer runs.
     fn stopped(pid: i32) -> bool {
         let out = Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -735,7 +694,6 @@ wait
         };
         assert_stopped(&pids).await;
 
-        // rsync and Git run the shell form under the caller's process group.
         let root = tempfile::tempdir().unwrap();
         let ssh = stalling_ssh(root.path());
         let mut shell = tokio::process::Command::new("sh");
@@ -808,8 +766,6 @@ wait
             ),
         )
         .unwrap();
-        // Both the preflight and live invocation use -G. This checks the
-        // real parser without connecting to the destination or proxy.
         let args = |host: &'static str| ["-G", "-T", "-F", fixture.to_str().unwrap(), "--", host];
         let read_config = |output: std::process::Output| {
             assert!(output.status.success(), "{output:?}");

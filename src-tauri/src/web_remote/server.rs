@@ -54,15 +54,9 @@ use super::auth;
 use super::compress::{self, FrameCompressor, WireStats};
 use super::{ListenerLife, Shared, WebRemoteState};
 
-/// Cookie name for the HttpOnly session token (asset/`<img>` GET auth).
 pub const SESSION_COOKIE: &str = "cmux_web_session";
-/// Keepalive ping cadence.
 const PING_INTERVAL_SECS: u64 = 30;
-/// Invoke command the client sends as a liveness probe (see `LIVENESS_PROBE_CMD`
-/// in `src/remote/transport.ts`). Answered in [`handle_text_frame`], never
-/// dispatched.
 const LIVENESS_PROBE_CMD: &str = "__codemux_ping";
-/// Per-socket confirmation needed before the browser can send a secret.
 const SECRET_SUBMISSION_PROBE_CMD: &str = "__codemux_can_submit_secrets";
 
 /// Most outbound bytes one connection may have queued but not yet written.
@@ -79,13 +73,6 @@ const SECRET_SUBMISSION_PROBE_CMD: &str = "__codemux_can_submit_secrets";
 /// budget is headroom for live traffic.
 const MAX_OUTBOUND_QUEUED_BYTES: usize = 512 * 1024 * 1024;
 
-/// Writer handle for a connection: every frame producer (invoke
-/// responses, channel router, event hub) pushes onto this.
-///
-/// Sends never block. They are charged against a per-connection byte budget
-/// ([`MAX_OUTBOUND_QUEUED_BYTES`]) that the writer releases as it drains. A
-/// send that would exceed it is refused, every later send is refused too, and
-/// the connection's close signal is tripped so the reader loop tears it down.
 #[derive(Clone)]
 pub struct OutboundTx {
     tx: mpsc::UnboundedSender<Message>,
@@ -118,13 +105,11 @@ impl OutboundBudget {
     }
 }
 
-/// The writer's end of an [`OutboundTx`]. Receiving a frame releases its bytes.
 pub struct OutboundRx {
     rx: mpsc::UnboundedReceiver<Message>,
     budget: Arc<OutboundBudget>,
 }
 
-/// Bytes a queued frame holds in memory.
 fn queued_size(msg: &Message) -> usize {
     match msg {
         Message::Text(s) => s.len(),
@@ -133,7 +118,6 @@ fn queued_size(msg: &Message) -> usize {
     }
 }
 
-/// Open a connection's outbound queue. Overflowing it trips `close`.
 pub(super) fn outbound_channel(
     close: watch::Sender<bool>,
     account_session_id: Option<&str>,
@@ -171,8 +155,6 @@ impl OutboundTx {
         })
     }
 
-    /// Queue a frame for the writer. Fails once the receiver is gone or the
-    /// connection has overflowed its budget.
     pub fn send(&self, msg: Message) -> Result<(), mpsc::error::SendError<Message>> {
         let budget = &self.budget;
         if budget.overflowed.load(Ordering::Relaxed) {
@@ -217,16 +199,11 @@ impl OutboundRx {
     }
 }
 
-/// An outbound queue for unit tests that don't care about the close signal.
 #[cfg(test)]
 pub(super) fn test_outbound() -> (OutboundTx, OutboundRx) {
     outbound_channel(watch::channel(false).0, None)
 }
 
-/// Ordered dispatch lane for invokes whose *arrival order* is load-bearing.
-/// Carries `(id, cmd, args)` and is drained by a single per-connection task,
-/// so the commands it carries are applied in exactly the order the client
-/// sent them. See [`ORDERED_INVOKE_CMDS`].
 type OrderedInvokeTx = mpsc::UnboundedSender<(u64, String, Value)>;
 
 /// Commands that MUST be applied in client-send order. Terminal input
@@ -239,24 +216,15 @@ fn is_ordered_invoke(cmd: &str) -> bool {
     matches!(cmd, "write_to_pty")
 }
 
-// ── Live connection registry ────────────────────────────────────────
-
-/// Which way in a live socket arrived through. Each transport can be turned
-/// off on its own (the LAN listener and the from-anywhere relay are separate
-/// cards in Settings), and doing so must sever only that transport's sockets —
-/// a phone connected over the relay keeps working while the LAN port rebinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
-    /// The axum `/ws` listener on the LAN / tailnet / loopback.
     Lan,
-    /// The iroh QUIC relay transport (app.codemux.org).
     Relay,
 }
 
 struct ConnInfo {
     session_id: String,
     transport: Transport,
-    /// Present for control transports. Browser streams own their own writer.
     out: Option<OutboundTx>,
     /// Set `true` to force this socket closed (revocation / keepalive death /
     /// outbound overflow).
@@ -269,7 +237,6 @@ struct ConnInfo {
 pub struct ConnectionRegistry {
     conns: Mutex<HashMap<u64, ConnInfo>>,
     next: AtomicU64,
-    /// WebSockets whose transport did not qualify for secret submission.
     plaintext: Mutex<std::collections::HashSet<u64>>,
 }
 
@@ -320,8 +287,6 @@ impl ConnectionRegistry {
         self.plaintext.lock().unwrap().remove(&id);
     }
 
-    /// A paired device's live socket, for tests outside this module that
-    /// act as that device. [`Self::disconnect_for_test`] hangs it up.
     #[cfg(test)]
     pub(crate) fn connect_for_test(&self, session_id: &str) -> u64 {
         let close = watch::channel(false).0;
@@ -338,7 +303,6 @@ impl ConnectionRegistry {
         self.plaintext.lock().unwrap().insert(id);
     }
 
-    /// Whether this live, approved socket can carry secrets.
     pub(super) fn allows_secret_submission(&self, id: u64) -> bool {
         let conns = self.conns.lock().unwrap();
         conns
@@ -356,7 +320,6 @@ impl ConnectionRegistry {
             .map(|c| c.session_id.clone())
     }
 
-    /// Number of live control connections.
     pub fn active_count(&self) -> usize {
         self.conns
             .lock()
@@ -366,7 +329,6 @@ impl ConnectionRegistry {
             .count()
     }
 
-    /// Whether a session currently has at least one live control connection.
     pub fn session_live(&self, session_id: &str) -> bool {
         self.conns
             .lock()
@@ -375,9 +337,6 @@ impl ConnectionRegistry {
             .any(|c| c.session_id == session_id && c.out.is_some())
     }
 
-    /// Force every socket for a session closed. Returns the count closed.
-    /// Trips the connection's close signal and queues a Close frame for
-    /// control connections, whose readers then release their subscriptions.
     pub fn close_session(&self, session_id: &str) -> usize {
         self.close_matching(|c| c.session_id == session_id)
     }
@@ -392,9 +351,6 @@ impl ConnectionRegistry {
         self.close_matching(|_| true)
     }
 
-    /// Force every socket that arrived over `transport` closed, leaving the
-    /// other transport's sockets alone. Used when one way in is turned off or
-    /// the LAN listener rebinds to a new port/scope.
     pub fn close_transport(&self, transport: Transport) -> usize {
         self.close_matching(|c| c.transport == transport)
     }
@@ -413,49 +369,28 @@ impl ConnectionRegistry {
     }
 }
 
-// ── Router / lifecycle ──────────────────────────────────────────────
-
-/// Bind a listener on one resolved address. The bind scope (which
-/// addresses to listen on — all interfaces, the tailnet only, or loopback
-/// only) is decided by [`super::bind_addrs`]; this just opens one of them.
 pub async fn bind(addr: SocketAddr) -> Result<TcpListener, String> {
     TcpListener::bind(addr)
         .await
         .map_err(|e| format!("bind {addr}: {e}"))
 }
 
-/// Build the axum router. State is the `AppHandle`, from which handlers
-/// reach both the managed [`WebRemoteState`] and the `DatabaseStore`.
-///
-/// The surface is split in two so gzip only wraps the routes that benefit from
-/// it. The compressible half is the JSON API plus the frontend bundle — the
-/// `/api/snapshot` payload and the JS/CSS bundle are the two biggest transfers
-/// a web client makes. The uncompressed half is the upgrade/tunnel routes,
-/// which either carry no body at all (the `/ws` 101) or are already framed
-/// end-to-end by the peer they proxy.
 pub fn router<R: Runtime>(app: AppHandle<R>) -> Router {
     let compressible = Router::new()
         .route("/api/health", get(health::<R>))
         .route("/api/pair", post(pair::<R>))
-        // Account-mode admission: sign into the desktop's Codemux account
-        // instead of pasting a pairing code (Stage A).
         .route("/api/pair-account", post(pair_account::<R>))
         .route("/api/ws-ticket", post(ws_ticket::<R>))
-        // A waiting browser that cancels or gives up withdraws its own request.
         .route("/api/withdraw", post(withdraw::<R>))
-        // Authenticated one-shot state bootstrap (versioned API surface).
         .route("/api/snapshot", get(super::snapshot::serve::<R>))
-        // Authenticated file streamer backing the shim's `convertFileSrc`.
         .route("/api/assets", get(super::assets::serve::<R>))
         .fallback(static_asset::<R>)
         .layer(compression_layer());
 
     Router::new()
-        // Browser-pane proxy to the loopback agent-browser daemons.
         .route("/proxy/browser/:port/ws", get(super::proxy::ws_proxy::<R>))
         .route("/proxy/browser/:port/api/*rest", any(super::proxy::http_forward::<R>))
         .route("/ws", get(ws_upgrade::<R>))
-        // Webhook-triggered automations; the URL token is the credential.
         .merge(crate::automations::webhook_http::router::<R>())
         .merge(compressible)
         .with_state(app)
@@ -478,18 +413,12 @@ fn compression_layer() -> CompressionLayer {
     CompressionLayer::new().gzip(true)
 }
 
-// ── HTTP handlers ───────────────────────────────────────────────────
-
 async fn health<R: Runtime>(
     State(app): State<AppHandle<R>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
     let version = app.package_info().version.to_string();
-    // Advertise whether account mode is on so the pre-app bootstrap knows to
-    // offer the "sign in with your Codemux account" screen alongside the
-    // paste-a-code path. Public + non-sensitive: it only says which admission
-    // methods this server accepts, never anything about the account itself.
     let account_mode_enabled = account_transport(peer, &headers) != AccountTransport::Insecure && app
         .state::<WebRemoteState>()
         .shared()
@@ -548,8 +477,6 @@ fn classify_account_transport(
     }
 
     if let Some(expected) = proxy_token {
-        // Configuring a proxy makes this listener's account routes require
-        // proof from that proxy, including requests with a loopback Host.
         let proxy_is_authenticated = expected.len() == 64
             && expected.bytes().all(|byte| byte.is_ascii_hexdigit())
             && single_header(headers, TLS_PROXY_TOKEN_HEADER).is_some_and(|provided| {
@@ -572,8 +499,6 @@ fn classify_account_transport(
             .map_or(Insecure, HttpsProxy);
     }
 
-    // HTTP loopback is an explicit exception. Forwarded requests require
-    // authenticated ingress even when their appearance is that of loopback.
     if !allow_loopback_http
         || [
             "forwarded", "via", "x-forwarded-for", "x-forwarded-host",
@@ -682,11 +607,6 @@ async fn pair<R: Runtime>(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    // The connecting device names itself when it can (the web client sends a
-    // derived name). Fall back to the token's suggested name — the label a
-    // `codemux remote pair --name <label>` CLI caller attached — when it
-    // doesn't, so a device paired from the terminal still shows a friendly
-    // name in the desktop list.
     let name = body
         .device_name
         .filter(|s| !s.trim().is_empty())
@@ -735,10 +655,6 @@ struct PairAccountBody {
     device_name: Option<String>,
 }
 
-/// Account-mode admission (Stage A). Same origin + rate-limit discipline as
-/// [`pair`], then hands the account proof to [`super::account::verify_and_mint`]
-/// and, on success, returns `{session_id, session_token, approved}` + a
-/// `Set-Cookie` exactly like the pairing path.
 async fn pair_account<R: Runtime>(
     State(app): State<AppHandle<R>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -755,8 +671,6 @@ async fn pair_account<R: Runtime>(
     }
     let shared = app.state::<WebRemoteState>().shared();
 
-    // Same per-IP limiter the pairing path uses — an account attempt is a
-    // credential attempt and must not be a brute-force oracle.
     if !shared.rate.check_and_record(transport.pairing_ip(peer.ip())) {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
@@ -787,8 +701,6 @@ async fn pair_account<R: Runtime>(
 
     super::emit_state_changed(&app);
 
-    // HttpOnly + SameSite=Strict cookie, identical to /api/pair, so authed
-    // asset/`<img>` GETs work for account sessions too.
     let out_headers = pairing_response_headers(transport, https_origin, &outcome.session_token);
     (
         StatusCode::OK,
@@ -802,10 +714,6 @@ async fn pair_account<R: Runtime>(
         .into_response()
 }
 
-/// Map an [`super::account::AccountPairError`] onto its HTTP response. Kept
-/// separate (and unit-tested) so the status/code contract the browser relies on
-/// is pinned. All codes are machine tokens the client maps to friendly copy;
-/// none enumerate whether an account/email exists.
 fn account_pair_error_response(err: super::account::AccountPairError) -> Response {
     use super::account::AccountPairError as E;
     match err {
@@ -815,8 +723,6 @@ fn account_pair_error_response(err: super::account::AccountPairError) -> Respons
         E::Mismatch => error(StatusCode::FORBIDDEN, "account_mismatch"),
         E::SessionChanged => error(StatusCode::CONFLICT, "account_session_changed"),
         E::Internal(reason) => {
-            // Surface the concrete cause in the server log (never to the client)
-            // so a failed mint is diagnosable without leaking internals.
             eprintln!("[codemux::web_remote] account pairing failed: {reason}");
             error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
@@ -836,7 +742,6 @@ async fn ws_ticket<R: Runtime>(State(app): State<AppHandle<R>>, headers: HeaderM
         Some(s) => s,
         None => return error(StatusCode::UNAUTHORIZED, "invalid_session"),
     };
-    // Pending (unapproved) devices get no tickets until approved.
     if !session.approved {
         return error(StatusCode::FORBIDDEN, "pending_approval");
     }
@@ -847,10 +752,6 @@ async fn ws_ticket<R: Runtime>(State(app): State<AppHandle<R>>, headers: HeaderM
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "ticket": ticket }))).into_response()
 }
 
-/// A browser still waiting for approval withdraws its own request (it
-/// cancelled or gave up), so the desktop stops asking about a device that is
-/// no longer there. Answers `{approved: true}` and changes nothing when the
-/// desktop approved it in the meantime, so the browser can connect instead.
 async fn withdraw<R: Runtime>(State(app): State<AppHandle<R>>, headers: HeaderMap) -> Response {
     if !auth::origin_ok(&headers) {
         return error(StatusCode::FORBIDDEN, "origin_mismatch");
@@ -893,9 +794,6 @@ async fn ws_upgrade<R: Runtime>(
         Some(t) => t.clone(),
         None => return (StatusCode::BAD_REQUEST, "missing ticket").into_response(),
     };
-    // Opt-in application-level frame compression for this connection only. No
-    // confirmation frame: a client that didn't ask sees the exact frames it
-    // always did.
     let compress_frames = compress::negotiated(params.get("compress").map(String::as_str));
 
     let shared = app.state::<WebRemoteState>().shared();
@@ -923,8 +821,6 @@ pub(crate) fn session_active<R: Runtime>(app: &AppHandle<R>, session_id: &str) -
         .is_some_and(|session| session.approved)
 }
 
-/// Serve a frontend asset. Missing route-looking paths fall back to
-/// `index.html` for client-side routing.
 async fn static_asset<R: Runtime>(State(app): State<AppHandle<R>>, uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let rel = if path.is_empty() { "index.html" } else { path };
@@ -932,7 +828,6 @@ async fn static_asset<R: Runtime>(State(app): State<AppHandle<R>>, uri: Uri) -> 
     if let Some((bytes, mime, csp)) = resolve_asset(&app, rel) {
         return asset_response(bytes, &mime, csp);
     }
-    // SPA fallback: a path with no file extension is a client route.
     if !rel.contains('.') {
         if let Some((bytes, mime, csp)) = resolve_asset(&app, "index.html") {
             return asset_response(bytes, &mime, csp);
@@ -941,8 +836,6 @@ async fn static_asset<R: Runtime>(State(app): State<AppHandle<R>>, uri: Uri) -> 
     (StatusCode::NOT_FOUND, "not found").into_response()
 }
 
-/// Resolve `rel` (no leading slash) to `(bytes, mime, csp)` from the
-/// embedded bundle, falling back to the on-disk `dist/` in dev builds.
 fn resolve_asset<R: Runtime>(app: &AppHandle<R>, rel: &str) -> Option<(Vec<u8>, String, Option<String>)> {
     if let Some(asset) = app.asset_resolver().get(rel.to_string()) {
         return Some((asset.bytes, asset.mime_type, asset.csp_header));
@@ -977,7 +870,6 @@ fn dev_dist_fallback(rel: &str) -> Option<(Vec<u8>, String)> {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist");
     let base = base.canonicalize().ok()?;
     let full = base.join(rel).canonicalize().ok()?;
-    // Refuse to escape the dist root.
     if !full.starts_with(&base) {
         return None;
     }
@@ -1007,11 +899,6 @@ fn mime_for(path: &std::path::Path) -> String {
     .to_string()
 }
 
-// ── WebSocket lifecycle ─────────────────────────────────────────────
-
-/// Drive one upgraded WebSocket to close. `compress_frames` is the result of the
-/// `?compress=deflate` negotiation: when set, every outbound frame goes through
-/// this connection's [`FrameCompressor`] in the writer task below.
 async fn handle_socket<R: Runtime>(
     app: AppHandle<R>,
     session_id: String,
@@ -1045,10 +932,6 @@ async fn handle_socket<R: Runtime>(
     }
     super::emit_state_changed(&app);
 
-    // Writer: the single owner of the sink; every producer feeds `out_tx`.
-    // Compression and the byte accounting both live here because this is the one
-    // task that touches frames in send order — the shared deflate context
-    // depends on encoding them in exactly the order they hit the wire.
     let stats = Arc::new(WireStats::default());
     let writer = {
         let app = app.clone();
@@ -1094,7 +977,6 @@ async fn handle_socket<R: Runtime>(
         })
     };
 
-    // Keepalive: ping every 30s; two unanswered pings closes the socket.
     let awaiting_pongs = Arc::new(AtomicU32::new(0));
     let pinger = {
         let out = out_tx.clone();
@@ -1102,7 +984,7 @@ async fn handle_socket<R: Runtime>(
         let close = close_tx.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
-            ticker.tick().await; // consume the immediate first tick
+            ticker.tick().await;
             loop {
                 ticker.tick().await;
                 if awaiting.load(Ordering::SeqCst) >= 2 {
@@ -1149,7 +1031,6 @@ async fn handle_socket<R: Runtime>(
         }
     }
 
-    // Teardown: channels + event subscriptions die with the socket.
     close_tx.send_replace(true);
     shared.connections.unregister(conn_id);
     shared.channels.remove_conn(conn_id);
@@ -1159,9 +1040,6 @@ async fn handle_socket<R: Runtime>(
     drop(out_tx);
     writer.abort();
 
-    // Opt-in bandwidth baseline: one aggregate line per socket, counters only —
-    // never any payload content. Read here rather than in the writer task
-    // because that task is aborted above.
     if compress::stats_enabled() {
         eprintln!(
             "[codemux::web_remote] conn {conn_id} closed (compress={compress_frames}) out: {}",
@@ -1224,10 +1102,6 @@ pub(super) fn handle_text_frame<R: Runtime>(
                 ));
                 return;
             }
-            // Ordered commands (terminal input) go through the per-connection
-            // serial lane so their client-send order is preserved; the send
-            // is synchronous here, inside the in-order reader loop, so frames
-            // enqueue in arrival order.
             if is_ordered_invoke(&cmd) {
                 let _ = ordered.send((id, cmd, args));
                 return;
@@ -1254,8 +1128,6 @@ pub(super) fn handle_text_frame<R: Runtime>(
     }
 }
 
-// ── Helpers ─────────────────────────────────────────────────────────
-
 fn extract_session_token(headers: &HeaderMap) -> Option<String> {
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
@@ -1268,7 +1140,6 @@ fn extract_session_token(headers: &HeaderMap) -> Option<String> {
             }
         }
     }
-    // Cookie fallback: authed asset / `<img>` GETs carry the HttpOnly cookie.
     let cookie_header = headers.get(header::COOKIE).and_then(|v| v.to_str().ok())?;
     let prefix = format!("{SESSION_COOKIE}=");
     for part in cookie_header.split(';') {
@@ -1285,31 +1156,14 @@ fn error(status: StatusCode, code: &str) -> Response {
     (status, Json(json!({ "error": code }))).into_response()
 }
 
-// ── Shared session gate ─────────────────────────────────────────────
-//
-// The authenticated `/api/*` and `/proxy/*` routes (assets, browser-pane
-// proxy) all need the same admission decision the WS-ticket handler makes:
-// same-origin, a valid non-revoked session (bearer or HttpOnly cookie), and
-// approval granted. [`authorize_headers`] is the pure decision (unit-tested
-// against a `DatabaseStore`); [`require_session`] maps it onto the HTTP error
-// responses used across those routes.
-
-/// Why a request failed the session gate. Maps 1:1 to an HTTP response.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum GateError {
-    /// `Origin` present and cross-site — a page on another site is riding a
-    /// stored cookie.
     Origin,
-    /// No bearer token and no session cookie.
     MissingCreds,
-    /// Token/cookie present but no live session matches it.
     InvalidSession,
-    /// Session exists but is still pending approval.
     Pending,
 }
 
-/// Resolve request headers to an approved session, or the reason it was
-/// rejected. Pure over `db` + `headers` so it is directly unit-testable.
 pub(super) fn authorize_headers(
     db: &crate::database::DatabaseStore,
     headers: &HeaderMap,
@@ -1334,8 +1188,6 @@ fn gate_error_response(err: GateError) -> Response {
     }
 }
 
-/// Admission gate for the authenticated asset + proxy routes. Returns the
-/// approved session on success, or a ready-to-return error `Response`.
 pub(super) fn require_session<R: Runtime>(
     app: &AppHandle<R>,
     headers: &HeaderMap,
@@ -1422,7 +1274,6 @@ mod tests {
         let token = "a".repeat(64);
         assert_eq!(classify_account_transport(local, &headers, Some(&token), true), Insecure);
 
-        // A client-supplied address never changes a direct pairing-code quota.
         headers.insert(TLS_PROXY_CLIENT_IP_HEADER, "192.0.2.20".parse().unwrap());
         let transport = classify_account_transport(local, &headers, None, true);
         assert_eq!(transport, Insecure);
@@ -1511,7 +1362,6 @@ mod tests {
         assert!(reg.session_live("sess-1"));
         assert!(!reg.session_live("other"));
 
-        // Revoking the session must both frame + signal the socket.
         let closed = reg.close_session("sess-1");
         assert_eq!(closed, 1);
         assert!(matches!(out_rx.try_recv(), Ok(Message::Close(_))));
@@ -1527,18 +1377,15 @@ mod tests {
         let (close_tx, close_rx) = watch::channel(false);
         let (out, mut rx) = outbound_channel_with_limit(close_tx, None, 10);
 
-        // Within budget; draining a frame releases its bytes.
         out.send(Message::Binary(vec![0; 6])).unwrap();
         assert!(matches!(rx.try_recv(), Ok(Message::Binary(_))));
         out.send(Message::Binary(vec![0; 6])).unwrap();
         out.send(Message::Text("abcd".into())).unwrap();
         assert!(!*close_rx.borrow());
 
-        // One byte over: refused, and the connection is told to close.
         assert!(out.send(Message::Text("x".into())).is_err());
         assert!(*close_rx.borrow(), "overflow trips the close signal");
 
-        // Draining doesn't revive it: the client must reconnect and resync.
         assert!(rx.try_recv().is_ok());
         assert!(rx.try_recv().is_ok());
         assert!(out.send(Message::Text("x".into())).is_err());
@@ -1574,17 +1421,12 @@ mod tests {
 
         assert_eq!(reg.close_session("A"), 1);
         assert!(matches!(rx_a.try_recv(), Ok(Message::Close(_))));
-        // B is untouched.
         assert!(rx_b.try_recv().is_err());
         assert!(!*crb.borrow());
     }
 
     #[test]
     fn close_all_severs_every_connection() {
-        // Disabling the server (or rebinding) must kick *every* connected
-        // device, regardless of session — an already-open socket keeps full
-        // control until it is closed, so graceful listener shutdown is not
-        // enough on its own.
         let reg = ConnectionRegistry::default();
         let (tx_a, mut rx_a) = test_outbound();
         let (ctx_a, cra) = watch::channel(false);
@@ -1594,7 +1436,6 @@ mod tests {
         reg.register("B", Transport::Relay, tx_b, ctx_b);
 
         assert_eq!(reg.close_all(), 2);
-        // Both sockets get a Close frame and have their close signal tripped.
         assert!(matches!(rx_a.try_recv(), Ok(Message::Close(_))));
         assert!(matches!(rx_b.try_recv(), Ok(Message::Close(_))));
         assert!(*cra.borrow(), "A's close signal tripped");
@@ -1603,8 +1444,6 @@ mod tests {
 
     #[test]
     fn close_transport_severs_only_that_transport() {
-        // Turning the LAN listener off (or rebinding it) must not kick a phone
-        // that is connected over the relay, and vice versa.
         let reg = ConnectionRegistry::default();
         let (tx_lan, mut rx_lan) = test_outbound();
         let (ctx_lan, cr_lan) = watch::channel(false);
@@ -1634,8 +1473,6 @@ mod tests {
         let (close_relay, relay_closed) = watch::channel(false);
         registry.register("relay", Transport::Relay, out_relay, close_relay);
 
-        // A browser stream alone does not grant control-connection authority
-        // or inflate the connection count for a device with multiple panes.
         assert_eq!(registry.active_count(), 1);
         assert!(!registry.session_live("phone"));
         assert!(registry.session_for_connection(phone).is_none());
@@ -1652,8 +1489,6 @@ mod tests {
         assert_eq!(registry.close_all(), 1);
         assert!(*relay_closed.borrow());
     }
-
-    // ── Session gate (backs the assets + proxy route auth) ──────────
 
     fn insert_session(db: &crate::database::DatabaseStore, approved: bool) -> String {
         let token = auth::random_token();
@@ -1676,10 +1511,6 @@ mod tests {
             let label = format!("{error:?}");
             assert_eq!(gate_error_response(error).status(), status, "{label}");
         }
-        // The browser account-login screen keys its copy off these exact
-        // status/code pairs. Disabled/signed-out/mismatch are 403; a bad
-        // credential is 401, a changed desktop session is 409, and an
-        // internal failure is 500.
         use super::super::account::AccountPairError as E;
         for (error, status) in [
             (E::Disabled, StatusCode::FORBIDDEN),
@@ -1697,7 +1528,6 @@ mod tests {
     fn authorize_rejects_missing_and_unknown_credentials() {
         let db = crate::database::init_test_database();
         insert_session(&db, true);
-        // No Authorization / Cookie header → 401 missing_credentials.
         assert_eq!(authorize_headers(&db, &HeaderMap::new()).unwrap_err(), GateError::MissingCreds);
         let mut h = HeaderMap::new();
         h.insert(header::AUTHORIZATION, "Bearer deadbeef".parse().unwrap());
@@ -1709,13 +1539,11 @@ mod tests {
         let db = crate::database::init_test_database();
         let token = insert_session(&db, true);
 
-        // Bearer path (the shim's `fetch` uses `Authorization: Bearer`).
         let mut bearer = HeaderMap::new();
         bearer.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
         let s = authorize_headers(&db, &bearer).expect("bearer authenticates");
         assert_eq!(s.id, "gate-sess");
 
-        // Cookie path (`<img src>` / same-origin GETs carry the HttpOnly cookie).
         let mut cookie = HeaderMap::new();
         cookie.insert(
             header::COOKIE,
@@ -1728,14 +1556,12 @@ mod tests {
     #[test]
     fn authorize_rejects_pending_and_cross_origin() {
         let db = crate::database::init_test_database();
-        let token = insert_session(&db, false); // pending approval
+        let token = insert_session(&db, false);
 
-        // Valid token but unapproved → pending.
         let mut h = HeaderMap::new();
         h.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
         assert_eq!(authorize_headers(&db, &h).unwrap_err(), GateError::Pending);
 
-        // Cross-site Origin is rejected before credentials are even consulted.
         let mut x = HeaderMap::new();
         x.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
         x.insert(header::ORIGIN, "http://evil.example".parse().unwrap());
@@ -1763,9 +1589,6 @@ mod tests {
 
     #[test]
     fn terminal_input_is_routed_to_the_ordered_lane() {
-        // `write_to_pty` carries keystrokes whose order is load-bearing, so it
-        // must take the per-connection serial lane, not the task-per-invoke
-        // path that lets writes race and scramble bytes reaching the PTY.
         assert!(is_ordered_invoke("write_to_pty"));
 
         // Everything else stays on the concurrent path (out-of-order responses
@@ -1779,9 +1602,6 @@ mod tests {
 
     #[test]
     fn compress_query_param_decides_the_connection_encoding() {
-        // The `/ws` query map is what `ws_upgrade` reads; only the exact
-        // `compress=deflate` token opts a connection into compressed frames, so
-        // an older client (no param) keeps byte-identical traffic.
         let param = |q: &[(&str, &str)]| -> bool {
             let params: HashMap<String, String> = q
                 .iter()
@@ -1798,9 +1618,6 @@ mod tests {
 
     #[tokio::test]
     async fn ordered_lane_preserves_client_send_order() {
-        // The lane is a single-consumer channel drained in arrival order, so a
-        // burst of keystroke frames enqueued in send-order is delivered to the
-        // dispatcher in that same order — the property the fix relies on.
         let (tx, mut rx) = mpsc::unbounded_channel::<(u64, String, Value)>();
         let seq = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         for (i, ch) in seq.chars().enumerate() {

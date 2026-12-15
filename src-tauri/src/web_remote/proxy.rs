@@ -57,18 +57,12 @@ use crate::agent_browser::{AgentBrowserManager, BrowserStreamIdentity};
 
 use super::{ListenerLife, WebRemoteState};
 
-/// Lowest agent-browser stream port. Sourced from the public constant so the
-/// proxy range tracks the allocator's floor automatically.
-const BROWSER_PORT_MIN: u16 = crate::agent_browser::DEFAULT_STREAM_PORT; // 9223
-/// Highest agent-browser stream port. Mirrors the (private)
-/// `agent_browser::MAX_STREAM_PORT`; kept in sync by this constant + the
-/// `port_range_low_bound_tracks_agent_browser` test's floor assertion.
+const BROWSER_PORT_MIN: u16 = crate::agent_browser::DEFAULT_STREAM_PORT;
 const BROWSER_PORT_MAX: u16 = 9299;
 const MAX_BROWSER_RESPONSE_BYTES: usize = 16 << 20;
 const MAX_PAIRED_COMMAND_BYTES: usize = 1024;
 const MAX_DAEMON_EVAL_BODY_BYTES: usize = 850;
 
-/// Whether `port` is inside the agent-browser stream-port range.
 fn port_in_range(port: u16) -> bool {
     (BROWSER_PORT_MIN..=BROWSER_PORT_MAX).contains(&port)
 }
@@ -111,8 +105,6 @@ fn paired_pane_command_body(body: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let command: PairedPaneCommand = serde_json::from_slice(body).ok()?;
-    // `deny_unknown_fields` rejects extra and duplicate keys; the exact key
-    // set also rejects irrelevant known fields and explicit nulls.
     let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body).ok()?;
     let script = match command.operation {
         PaneOperation::Cursor if fields.len() == 3 && fields.contains_key("x") && fields.contains_key("y") => {
@@ -176,9 +168,6 @@ fn insert_text_script(text: &str) -> String {
     script
 }
 
-// ── WebSocket proxy ─────────────────────────────────────────────────
-
-/// `GET /proxy/browser/:port/ws` — upgrade and bridge to the daemon socket.
 pub(super) async fn ws_proxy<R: Runtime>(
     State(app): State<AppHandle<R>>,
     life: Option<Extension<ListenerLife>>,
@@ -228,10 +217,6 @@ pub(super) async fn ws_proxy<R: Runtime>(
     })
 }
 
-/// Bidirectionally pipe an upgraded client socket to the loopback daemon at
-/// `port`. Both directions await each send, so a slow peer stalls the reader
-/// on the other side (TCP backpressure) instead of buffering unboundedly.
-/// `active` is rechecked before each frame is delivered in either direction.
 pub(crate) async fn bridge_ws(
     client: WebSocket,
     identity: BrowserStreamIdentity,
@@ -250,8 +235,6 @@ pub(crate) async fn bridge_ws(
     let daemon = match daemon {
         Ok((ws, _)) => ws,
         Err(_) => {
-            // Daemon not up (pane still launching / already closed). Close the
-            // client cleanly; the pane's reconnect loop retries.
             let mut client = client;
             let _ = client.send(AxumMessage::Close(None)).await;
             return;
@@ -262,7 +245,6 @@ pub(crate) async fn bridge_ws(
     let (mut daemon_tx, mut daemon_rx) = daemon.split();
 
     let active = &active;
-    // Client → daemon.
     let c2d = async move {
         while let Some(Ok(msg)) = client_rx.next().await {
             if !active() {
@@ -281,7 +263,6 @@ pub(crate) async fn bridge_ws(
         let _ = daemon_tx.close().await;
     };
 
-    // Daemon → client.
     let d2c = async move {
         while let Some(Ok(msg)) = daemon_rx.next().await {
             let closing = matches!(msg, TungMessage::Close(_));
@@ -297,16 +278,12 @@ pub(crate) async fn bridge_ws(
         let _ = client_tx.close().await;
     };
 
-    // First direction to end (peer closed / errored) tears the other down when
-    // its future is dropped, closing both halves.
     tokio::select! {
         _ = c2d => {}
         _ = d2c => {}
     }
 }
 
-/// Convert an axum client frame into the daemon-side frame type. Binary-safe:
-/// screencast bytes and JSON input frames pass through unchanged.
 fn axum_to_tungstenite(msg: AxumMessage) -> Option<TungMessage> {
     Some(match msg {
         AxumMessage::Text(t) => TungMessage::Text(t.into()),
@@ -317,7 +294,6 @@ fn axum_to_tungstenite(msg: AxumMessage) -> Option<TungMessage> {
     })
 }
 
-/// Convert a daemon frame back into an axum client frame.
 fn tungstenite_to_axum(msg: TungMessage) -> Option<AxumMessage> {
     Some(match msg {
         TungMessage::Text(t) => AxumMessage::Text(t.as_str().to_owned()),
@@ -325,15 +301,10 @@ fn tungstenite_to_axum(msg: TungMessage) -> Option<AxumMessage> {
         TungMessage::Ping(b) => AxumMessage::Ping(b.to_vec()),
         TungMessage::Pong(b) => AxumMessage::Pong(b.to_vec()),
         TungMessage::Close(_) => AxumMessage::Close(None),
-        // Raw frames are an internal tungstenite detail; nothing to forward.
         TungMessage::Frame(_) => return None,
     })
 }
 
-// ── HTTP forward ────────────────────────────────────────────────────
-
-/// Forward only the browser pane's status GET and typed command POST with a
-/// minimal request carrying the verified session's listener credential.
 pub(super) async fn http_forward<R: Runtime>(
     State(app): State<AppHandle<R>>,
     life: Option<Extension<ListenerLife>>,
@@ -352,8 +323,6 @@ pub(super) async fn http_forward<R: Runtime>(
         if !port_in_range(port) {
             return (StatusCode::BAD_REQUEST, "port out of range").into_response();
         }
-        // Reject a percent-decoded CR/LF (or other control char) in the path before
-        // it reaches the raw request line — no header/request smuggling to the daemon.
         if has_control_char(&rest) {
             return (StatusCode::BAD_REQUEST, "invalid path").into_response();
         }
@@ -418,8 +387,6 @@ pub(super) async fn http_forward<R: Runtime>(
     super::private_response(response)
 }
 
-/// Open a raw TCP connection to the daemon, write a minimal single-segment
-/// request, and translate the response back into an axum `Response`.
 pub(crate) async fn forward(
     identity: BrowserStreamIdentity,
     mut authorization: watch::Receiver<u64>,
@@ -470,8 +437,6 @@ pub(crate) async fn forward(
     };
 
     check_access()?;
-    // One write_all → the whole request lands in a single loopback segment,
-    // satisfying the daemon's single-peek read.
     tokio::select! {
         biased;
         _ = authorization.changed() => return Err(upstream_error),
@@ -508,18 +473,17 @@ async fn read_response<R: AsyncRead + Unpin>(stream: &mut R, method: &Method) ->
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
 
-    // 1. Read until the header terminator.
     let header_end = loop {
         if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
             break pos;
         }
         let n = stream.read(&mut chunk).await.map_err(|_| ())?;
         if n == 0 {
-            return Err(()); // closed before a complete header block
+            return Err(());
         }
         buf.extend_from_slice(&chunk[..n]);
         if buf.len() > (1 << 20) {
-            return Err(()); // 1 MiB header cap — nothing legitimate is bigger
+            return Err(());
         }
     };
     let body_start = header_end + 4;
@@ -527,14 +491,11 @@ async fn read_response<R: AsyncRead + Unpin>(stream: &mut R, method: &Method) ->
     let code = head.split_whitespace().nth(1).ok_or(())?
         .parse::<u16>().map_err(|_| ())?;
     let status = StatusCode::from_u16(code).map_err(|_| ())?;
-    // HEAD and 304 can carry representation length/encoding metadata without
-    // sending that representation. Bodyless responses end at their headers.
     if !response_has_body(method, status) {
         buf.truncate(body_start);
         return Ok(buf);
     }
 
-    // 2. Prefer an explicit Content-Length; fall back to close-delimited.
     let content_length = {
         let head = String::from_utf8_lossy(&buf[..header_end]);
         let mut length = None;
@@ -577,7 +538,7 @@ async fn read_response<R: AsyncRead + Unpin>(stream: &mut R, method: &Method) ->
             }
             buf.extend_from_slice(&chunk[..n]);
             if buf.len() > MAX_BROWSER_RESPONSE_BYTES {
-                return Err(()); // never return a silently truncated response
+                return Err(());
             }
         },
     }
@@ -608,7 +569,6 @@ fn parse_http_response(raw: &[u8], method: &Method) -> Option<ParsedResponse> {
     let head_str = String::from_utf8_lossy(head);
     let mut lines = head_str.split("\r\n");
     let status_line = lines.next()?;
-    // "HTTP/1.1 200 OK" → the second whitespace token is the numeric status.
     let code: u16 = status_line.split_whitespace().nth(1)?.parse().ok()?;
     let status = StatusCode::from_u16(code).ok()?;
 
@@ -641,7 +601,6 @@ fn parse_http_response(raw: &[u8], method: &Method) -> Option<ParsedResponse> {
     })
 }
 
-/// Position of the first occurrence of `needle` in `hay`.
 fn find_subsequence(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
         return None;
@@ -649,19 +608,15 @@ fn find_subsequence(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Decode an HTTP/1.1 chunked-transfer body.
 fn dechunk(mut data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let nl = find_subsequence(data, b"\r\n")?;
-        // The size line may carry a `;ext` suffix; only the hex prefix counts.
         let size_line = std::str::from_utf8(&data[..nl]).ok()?;
         let size_hex = size_line.split(';').next()?.trim();
         let size = usize::from_str_radix(size_hex, 16).ok()?;
         data = &data[nl + 2..];
         if size == 0 {
-            // The final chunk is followed by an empty line or a complete
-            // trailer section. A missing terminator means a truncated body.
             return (data.starts_with(b"\r\n")
                 || find_subsequence(data, b"\r\n\r\n").is_some())
                 .then_some(out);
@@ -779,8 +734,6 @@ mod tests {
     }
 
     async fn bind_test_daemon() -> TcpListener {
-        // Keep the successful bind for the whole test. Only connect the proxy
-        // to this listener, even if a real daemon already owns another port.
         for port in (BROWSER_PORT_MIN..=BROWSER_PORT_MAX).rev() {
             match TcpListener::bind(("127.0.0.1", port)).await {
                 Ok(listener) => return listener,
@@ -791,8 +744,6 @@ mod tests {
         panic!("no free loopback port in the browser daemon range");
     }
 
-    /// Enable LAN access and return a live listener for direct handler calls.
-    /// Keep the sender alive for as long as the listener must stay live.
     fn enable_test_remote<R: Runtime>(app: &AppHandle<R>) -> (watch::Sender<bool>, ListenerLife) {
         app.manage(WebRemoteState::default());
         {
@@ -979,8 +930,6 @@ mod tests {
             });
 
             let (mut stream, _) = daemon.accept().await.unwrap();
-            // The single-thread test executor parks approval before the
-            // verifier can resume the forwarding task after accept.
             manager.park_test_stream_confirmation("browser-http-pending").await;
             let mut byte = [0; 1];
             let received = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut byte))
@@ -1131,7 +1080,6 @@ mod tests {
 
         match socket.next().await {
             None | Some(Ok(TungMessage::Close(_))) => {}
-            // Cancelling the bridge drops its TCP sockets without a close handshake.
             Some(Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {}
             Some(Err(Error::Io(e)))
                 if matches!(
@@ -1181,7 +1129,6 @@ mod tests {
             forward_frame(&mut tablet, &mut tablet_daemon, "tablet input").await;
             forward_frame(&mut account_daemon, &mut account, "before sign-out").await;
 
-            // A separate process can sign out by updating SQLite alone.
             app.state::<crate::database::DatabaseStore>().clear_auth_token().unwrap();
             account_daemon.send(TungMessage::text("after sign-out")).await.unwrap();
             assert_peer_closed(&mut account).await;
@@ -1419,7 +1366,6 @@ mod tests {
 
     #[test]
     fn port_range_accepts_in_range_and_rejects_out() {
-        // Endpoints and interior of the agent-browser range are accepted.
         assert!(port_in_range(9223));
         assert!(port_in_range(9260));
         assert!(port_in_range(9299));
@@ -1428,18 +1374,15 @@ mod tests {
         assert!(!port_in_range(9300));
         assert!(!port_in_range(0));
         assert!(!port_in_range(80));
-        assert!(!port_in_range(4377)); // the web-remote server's own port
+        assert!(!port_in_range(4377));
     }
 
     #[test]
     fn rest_path_control_chars_are_rejected() {
-        // A percent-decoded CRLF in the wildcard path must be rejected so it
-        // can't be smuggled into the raw request line sent to the daemon.
         assert!(has_control_char("status\r\nX-Injected: evil"));
         assert!(has_control_char("a\nb"));
         assert!(has_control_char("a\rb"));
         assert!(has_control_char("nul\0byte"));
-        // Legitimate daemon paths carry no control characters.
         assert!(!has_control_char("status"));
         assert!(!has_control_char("command"));
         assert!(!has_control_char("eval/deep/path"));
@@ -1466,7 +1409,6 @@ mod tests {
                 StatusCode::OK,
                 b"hello world",
             ),
-            // Chunk extensions and trailers are skipped.
             (
                 b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;source=test\r\nhello\r\n0\r\nX-Trace: complete\r\n\r\n",
                 StatusCode::OK,
@@ -1497,7 +1439,6 @@ mod tests {
         }
     }
 
-    // Feed `raw` through a duplex pipe (writer drops → EOF) and read it back.
     async fn read_via_pipe(raw: &'static [u8]) -> Result<Vec<u8>, ()> {
         read_via_pipe_with_method(raw, &Method::GET).await
     }
@@ -1507,15 +1448,12 @@ mod tests {
         let (mut w, mut r) = tokio::io::duplex(32);
         tokio::spawn(async move {
             let _ = w.write_all(raw).await;
-            // drop `w` → EOF on `r`
         });
         read_response(&mut r, method).await
     }
 
     #[tokio::test]
     async fn read_response_uses_content_length_and_stops() {
-        // Trailing bytes after the declared body must NOT be returned (and the
-        // read must not block waiting for a close that may never come).
         let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA";
         let out = read_via_pipe(raw).await.expect("reads");
         let parsed = parse_http_response(&out, &Method::GET).expect("parses");
@@ -1533,11 +1471,9 @@ mod tests {
     #[tokio::test]
     async fn read_response_rejects_truncated_ambiguous_or_oversized_framing() {
         for raw in [
-            // No header terminator.
             b"HTTP/1.1 200 OK\r\nContent-Type: text/pla".as_slice(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",
             b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n",
-            // Declared body above the 16 MiB safety cap.
             b"HTTP/1.1 200 OK\r\nContent-Length: 16777217\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nContent-Length: invalid\r\n\r\nhello",
             b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello",
@@ -1549,8 +1485,6 @@ mod tests {
 
     #[tokio::test]
     async fn read_response_keeps_bodyless_framing_metadata_without_reading_a_body() {
-        // HEAD and 304 responses carry Content-Length / Transfer-Encoding for
-        // a body that is never sent.
         for (raw, method, status) in [
             (b"HTTP/1.1 200 OK\r\nContent-Length: 123\r\n\r\n".as_slice(), Method::HEAD, StatusCode::OK),
             (b"HTTP/1.1 304 Not Modified\r\nContent-Length: 123\r\n\r\n", Method::GET, StatusCode::NOT_MODIFIED),
@@ -1604,17 +1538,14 @@ mod tests {
 
     #[test]
     fn ws_frame_conversions_are_binary_safe() {
-        // Binary (screencast) bytes survive the axum → daemon hop unchanged.
         match axum_to_tungstenite(AxumMessage::Binary(vec![0, 1, 2, 255])).unwrap() {
             TungMessage::Binary(b) => assert_eq!(b.as_ref(), &[0, 1, 2, 255]),
             other => panic!("expected binary, got {other:?}"),
         }
-        // Text (JSON input) survives the daemon → axum hop unchanged.
         match tungstenite_to_axum(TungMessage::Text("{\"t\":\"resize\"}".into())).unwrap() {
             AxumMessage::Text(s) => assert_eq!(s, "{\"t\":\"resize\"}"),
             other => panic!("expected text, got {other:?}"),
         }
-        // Close maps to Close in both directions.
         assert!(matches!(
             axum_to_tungstenite(AxumMessage::Close(None)),
             Some(TungMessage::Close(None))

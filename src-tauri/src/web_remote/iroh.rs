@@ -88,18 +88,13 @@ use crate::web_remote::auth::{self, AuthedSession};
 /// wasm client's ALPN. Versioned so a future incompatible framing can bump it.
 pub const IROH_ALPN: &[u8] = b"codemux/web-remote/0";
 
-/// File (under a private app-data subdirectory) holding the machine-guarded iroh identity key.
 const KEY_FILE: &str = "web-remote-iroh.key";
 const KEY_DIR: &str = "iroh-identity";
 const MAX_RELAY_CONNECTIONS: usize = 64;
 const MAX_HANDSHAKE_LEN: usize = 8 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-// ── Kind-tagged, length-delimited codec ─────────────────────────────
-
-/// Control frame: a UTF-8 JSON payload (the `/ws` text-frame shapes).
 pub const KIND_TEXT: u8 = 0;
-/// Binary frame: a raw payload (the `[0x01]…` PTY framing).
 pub const KIND_BINARY: u8 = 1;
 // Kinds 2 and 3 are RESERVED for compressed text / binary frames, mirroring the
 // `0x02`/`0x03` wrappers the WebSocket transport already uses
@@ -110,25 +105,17 @@ pub const KIND_BINARY: u8 = 1;
 /// Frame header: `[u8 kind][u32 BE len]`.
 const HEADER_LEN: usize = 1 + 4;
 
-/// Largest single frame accepted, matching axum's default 64 MiB WS message
-/// cap. A declared length above this closes the connection rather than letting
-/// a peer make the desktop allocate unbounded memory.
 pub const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
 
-/// One decoded wire frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub kind: u8,
     pub payload: Vec<u8>,
 }
 
-/// A fatal framing violation — the reader closes the connection on either.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CodecError {
-    /// A frame declared a length above [`MAX_FRAME_LEN`].
     FrameTooLarge(usize),
-    /// A frame carried a kind byte that is neither [`KIND_TEXT`] nor
-    /// [`KIND_BINARY`] — a desync or a hostile peer.
     UnknownKind(u8),
 }
 
@@ -150,10 +137,6 @@ pub fn encode_frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Incremental decoder that reassembles discrete [`Frame`]s from the
-/// boundary-less QUIC byte stream. Feed it arbitrary read chunks with
-/// [`push`](Self::push); pull complete frames with
-/// [`next_frame`](Self::next_frame).
 pub struct FrameDecoder {
     buf: Vec<u8>,
     max_frame_len: usize,
@@ -174,14 +157,10 @@ impl FrameDecoder {
         Self { buf: Vec::new(), max_frame_len }
     }
 
-    /// Append freshly read bytes.
     pub fn push(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
 
-    /// Pull the next complete frame, or `Ok(None)` if the buffer holds only a
-    /// partial frame (the caller reads more and retries). A malformed header
-    /// (unknown kind / oversized length) is a fatal [`CodecError`].
     pub fn next_frame(&mut self) -> Result<Option<Frame>, CodecError> {
         if self.buf.len() < HEADER_LEN {
             return Ok(None);
@@ -203,7 +182,6 @@ impl FrameDecoder {
     }
 }
 
-/// Write one framed message to a QUIC send stream (or any async writer).
 async fn write_frame<W: AsyncWrite + Unpin>(
     send: &mut W,
     kind: u8,
@@ -214,9 +192,6 @@ async fn write_frame<W: AsyncWrite + Unpin>(
     send.flush().await
 }
 
-/// Read the next complete frame from an async reader, driving the decoder and
-/// refilling `readbuf` from the stream until a frame is available. `Ok(None)`
-/// means the stream ended cleanly (EOF, possibly mid-frame — treated as close).
 async fn read_frame<R: AsyncRead + Unpin>(
     recv: &mut R,
     decoder: &mut FrameDecoder,
@@ -238,14 +213,9 @@ async fn read_frame<R: AsyncRead + Unpin>(
     }
 }
 
-/// How an outbound [`Message`] maps onto the iroh wire. Keeps the writer loop's
-/// dispatch pure and unit-testable.
 enum MessageFrame<'a> {
-    /// Encode as a codec frame of this kind + payload.
     Wire(u8, &'a [u8]),
-    /// A close signal — stop the writer and finish the stream.
     Close,
-    /// No wire representation (WS ping/pong; QUIC has its own keepalive).
     Ignore,
 }
 
@@ -258,10 +228,6 @@ fn message_to_frame(msg: &Message) -> MessageFrame<'_> {
     }
 }
 
-/// Drain a connection's outbound [`Message`] queue onto its QUIC send stream,
-/// re-encoding each through the codec. The single owner of `send` — every
-/// producer (invoke responses, channel router, event hub, the registry's Close)
-/// feeds `out_rx`, exactly as the WS writer task works.
 async fn writer_loop(mut send: SendStream, mut out_rx: OutboundRx, db: &DatabaseStore) {
     while let Some(msg) = out_rx.recv().await {
         match message_to_frame(&msg) {
@@ -274,22 +240,13 @@ async fn writer_loop(mut send: SendStream, mut out_rx: OutboundRx, db: &Database
             MessageFrame::Ignore => {}
         }
     }
-    // Half-close the stream so the peer sees a clean end.
     let _ = send.finish();
 }
 
-// ── Handshake / session admission ───────────────────────────────────
-
-/// Why an iroh handshake was refused. Maps to the `unauthorized.reason` code
-/// the client sees.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandshakeReject {
-    /// The first frame was not a well-formed `{"t":"hello","token":…}` control
-    /// frame.
     Malformed,
-    /// The token resolved to no live (non-revoked) session.
     Unauthorized,
-    /// The session exists but is still pending desktop approval.
     Pending,
 }
 
@@ -356,42 +313,23 @@ fn reject_frame_bytes(reject: &HandshakeReject) -> Vec<u8> {
 //   S→C  kind 0  {"t":"welcome","session_id":"<id>"}         (on accept)
 //   S→C  kind 0  {"t":"unauthorized","reason":"<code>"}      (on reject)
 
-/// A parsed `hello-account` first frame.
 struct AccountHello {
     grant: String,
-    /// The per-dial nonce the browser bound at `/api/devices/:id/connect` time;
-    /// the same value is embedded in the grant, so a valid grant echoes it back
-    /// through the verify endpoint and the two must agree.
     nonce: String,
     browser_key: String,
 }
 
-/// Why an account (grant) handshake was refused. Maps to the
-/// `unauthorized.reason` code the browser sees, distinct from [`HandshakeReject`]
-/// so the codes name the account-path failure precisely.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AccountHandshakeReject {
-    /// The first frame was not a well-formed `hello-account` control frame.
     Malformed,
-    /// The verifier explicitly rejected the grant with `valid:false`.
     Unverified,
-    /// The verifier could not answer. Close the stream to let the client retry.
     VerifierUnavailable,
-    /// The grant is for a different device's `node_id` than this desktop's.
     WrongNode,
-    /// The grant's account `uid` is not the desktop's signed-in user (or the
-    /// desktop is signed out, so there is no account to match).
     WrongAccount,
-    /// The grant verified but its bound nonce disagrees with the one the browser
-    /// presented in the frame — a replay / grant-substitution signal.
     NonceMismatch,
-    /// The browser needs a client that can present its own identity.
     BrowserKeyRequired,
-    /// This browser's previously paired session was revoked.
     Revoked,
-    /// The verified session is still pending desktop approval.
     Pending { browser_label: String },
-    /// Minting the session row failed.
     Internal(String),
 }
 
@@ -420,11 +358,6 @@ fn account_reject_frame_bytes(reject: &AccountHandshakeReject) -> Option<Vec<u8>
     Some(reply.to_string().into_bytes())
 }
 
-/// Whether a first frame is a `hello-account` frame (the account/relay path).
-/// A frame that is not valid JSON, or whose `t` is anything else, is treated as
-/// the token path — [`authorize_handshake`] then decides admit-or-reject, so a
-/// malformed token frame keeps its existing `invalid_session`/`malformed`
-/// handling rather than being misrouted here.
 fn is_account_handshake(frame: &Frame) -> bool {
     if frame.kind != KIND_TEXT {
         return false;
@@ -436,8 +369,6 @@ fn is_account_handshake(frame: &Frame) -> bool {
         == Some("hello-account")
 }
 
-/// Parse a `hello-account` first frame. `None` if the frame is malformed or
-/// the grant is empty.
 fn parse_account_hello(frame: &Frame) -> Option<AccountHello> {
     if frame.kind != KIND_TEXT {
         return None;
@@ -463,10 +394,6 @@ fn parse_account_hello(frame: &Frame) -> Option<AccountHello> {
     Some(AccountHello { grant, nonce, browser_key })
 }
 
-/// The `POST /api/devices/grant/verify` response shape. The endpoint returns
-/// `200 {valid:true, userId, deviceId, nodeId, nonce}` on a good, unexpired,
-/// correctly-signed grant, and `200 {valid:false, reason}` otherwise — it never
-/// 500s on a bad grant, so any non-2xx here is a transport/availability fault.
 #[derive(Debug, Deserialize)]
 struct GrantVerifyResponse {
     valid: bool,
@@ -480,7 +407,6 @@ struct GrantVerifyResponse {
     nonce: Option<String>,
 }
 
-/// The identity a verified grant asserts, once the accept matrix passes.
 #[derive(Debug, PartialEq, Eq)]
 struct GrantIdentity {
     user_id: String,
@@ -488,11 +414,6 @@ struct GrantIdentity {
     device_id: Option<String>,
 }
 
-/// Call the control plane's grant-verify endpoint. This is a machine-to-machine
-/// check — the grant is the sole credential, so no user bearer is sent. Reuses
-/// the same `CODEMUX_API_URL` base every other API call reads. A base the API
-/// client refuses is a definitive denial; a verifier that does not answer
-/// within `deadline` is [`AccountHandshakeReject::VerifierUnavailable`].
 async fn verify_grant(
     base: &str,
     grant: &str,
@@ -515,12 +436,6 @@ async fn verify_grant(
     response.json::<GrantVerifyResponse>().await.map_err(unavailable)
 }
 
-/// Pure accept/reject matrix for a verified grant, given this desktop's own
-/// `node_id`, its signed-in account `uid`, and the nonce the browser presented.
-/// Admits ONLY when the control plane vouched (`valid`), the grant targets THIS
-/// device's node, the grant's account matches the desktop's own signed-in user,
-/// and the presented nonce agrees with the grant's bound nonce. Pure so the
-/// whole matrix is unit-testable without the network.
 fn evaluate_grant(
     resp: &GrantVerifyResponse,
     own_node_id: &str,
@@ -552,18 +467,6 @@ fn evaluate_grant(
     })
 }
 
-/// Admit an account (grant) handshake: verify the grant with the control plane,
-/// run the accept matrix against this desktop's own identity, then mint (or
-/// reuse) the browser's own account-tagged session row. Returns the `session_id` to bind the
-/// stream to, or a reject reason. Approval composes exactly as the token path:
-/// an account session defaults to pending unless `trust_account_browsers` is on,
-/// and a pending session refuses the stream (the desktop approves it in the
-/// device list, then the browser reconnects).
-///
-/// Takes `db` + `own_node_id` explicitly (rather than reaching through an
-/// `AppHandle`) so the full network + mint path is unit-testable with a mocked
-/// verify endpoint and an in-memory DB. `verify_deadline` bounds the wait for
-/// the verifier.
 async fn authorize_account_handshake(
     db: &DatabaseStore,
     shared: &Arc<Shared>,
@@ -577,7 +480,6 @@ async fn authorize_account_handshake(
         return Err(AccountHandshakeReject::BrowserKeyRequired);
     }
 
-    // Bind grant verification to the desktop session that started it.
     let auth_record = db
         .load_auth_token()
         .ok_or(AccountHandshakeReject::WrongAccount)?;
@@ -587,16 +489,12 @@ async fn authorize_account_handshake(
     let resp = verify_grant(&base, &hello.grant, verify_deadline).await?;
 
     let identity = evaluate_grant(&resp, own_node_id, Some(&own_user_id), &hello.nonce)?;
-    // Read approval state after the network await.
     let cfg = shared.config.lock().unwrap();
     if !super::relay_wanted(&cfg) {
         return Err(AccountHandshakeReject::Unverified);
     }
-    // Use a separate digest for the user-visible label so the label does not
-    // expose any part of the stored credential hash.
     let label_hash = auth::sha256_hex(&format!("relay-browser-label:{}", hello.browser_key));
     let browser_label = format!("Relay browser {}", label_hash[..8].to_ascii_uppercase());
-    // The auth record comparison, lookup, and possible insert are atomic.
     let session = db
         .web_remote_relay_session_if_unchanged(
             &identity.user_id,
@@ -623,8 +521,6 @@ fn welcome_frame_bytes(session_id: &str) -> Vec<u8> {
         .to_string()
         .into_bytes()
 }
-
-// ── Stable device identity (persisted iroh secret key) ──────────────
 
 fn key_file_path() -> PathBuf {
     let data_dir = dirs::data_dir()
@@ -708,8 +604,6 @@ fn check_key_acl_entries(
     scope: KeyAclScope,
     mut next: impl FnMut() -> Result<Option<(libc::c_int, u64)>, String>,
 ) -> Result<(), String> {
-    // From macOS <sys/acl.h>. Directory mutation includes deletion of the
-    // directory itself, not just creation or deletion of its children.
     const MUTATE: u64 =
         (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 13);
     const READ_DATA: u64 = 1 << 1;
@@ -858,9 +752,6 @@ fn check_symlink_key_acl(
     check_key_acl(&link, "iroh key relocation", KeyAclScope::Ancestor)
 }
 
-/// Resolve each path entry from a pinned parent directory. An app-data
-/// relocation is allowed when its link and target are under directories that
-/// another user cannot replace or modify.
 #[cfg(unix)]
 fn open_private_key_dir(parent: &Path) -> Result<std::fs::File, String> {
     open_key_dir(parent, KeyDirAccess::PrivateCreate)
@@ -931,17 +822,12 @@ fn ancestor_write_access_result(result: std::io::Result<()>) -> Result<bool, Str
     let Err(error) = result else {
         return Ok(true);
     };
-    // EROFS also means this process could not have created the ancestor's
-    // entry, even if the directory mode itself grants write permission.
     if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM | libc::EROFS)) {
         return Ok(false);
     }
     Err(format!("check iroh key ancestor write access: {error}"))
 }
 
-/// Flush every parent that this process could have changed, including an
-/// entry left visible by an interrupted earlier attempt. A non-writable
-/// established ancestor cannot contain an entry created by this process.
 #[cfg(unix)]
 fn sync_new_key_ancestry(root: &std::fs::File, parents: &[KeyParent]) -> Result<(), String> {
     sync_pinned_key_parent(root)?;
@@ -971,8 +857,6 @@ fn open_key_dir_with_parents(
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::Component;
 
-    // Traversal needs search permission, not read permission. The final
-    // directory is reopened below with a usable descriptor for key I/O.
     #[cfg(target_os = "linux")]
     const SEARCH_ONLY: libc::c_int = libc::O_PATH;
     #[cfg(target_os = "macos")]
@@ -1158,9 +1042,6 @@ fn open_key_dir_with_parents(
     let search_meta = search_handle
         .metadata()
         .map_err(|e| format!("inspect iroh key directory: {e}"))?;
-    // Legacy lookup needs only search permission on the app-data root. Keep
-    // the validated descriptor: reopening it for read would reject an owned
-    // 0300 directory even though its private key is accessible by name.
     if matches!(
         access,
         KeyDirAccess::AncestorCreate | KeyDirAccess::AncestorReadOnly
@@ -1200,7 +1081,6 @@ fn open_key_dir_with_parents(
     if meta.dev() != search_meta.dev() || meta.ino() != search_meta.ino() {
         return Err("iroh key directory changed while opening for I/O".to_string());
     }
-    // The descriptor, not the pathname, identifies the directory we tighten.
     if !meta.is_dir() || meta.uid() != uid {
         return Err("iroh key directory is not an owned directory".to_string());
     }
@@ -1312,8 +1192,6 @@ fn open_private_child_dir(
     Ok(Some(directory))
 }
 
-/// Open only the key entry under the validated directory. Startup may tighten
-/// an old mode; status reads only accept a file already private.
 #[cfg(unix)]
 fn open_private_key_file(directory: &std::fs::File, tighten: bool) -> Result<Option<std::fs::File>, String> {
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -1507,7 +1385,6 @@ mod windows_key_security {
     struct PrivateDacl {
         descriptor: PSECURITY_DESCRIPTOR,
         dacl: *mut ACL,
-        // TOKEN_USER's Sid points into this aligned allocation.
         user_info: Vec<usize>,
     }
 
@@ -1726,8 +1603,6 @@ mod windows_key_security {
 
     const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 
-    // A single name is resolved against a live directory handle. In particular,
-    // neither an ancestor nor the private directory is looked up by path again.
     fn open_relative(
         parent: &std::fs::File,
         name: &OsStr,
@@ -1964,8 +1839,6 @@ mod windows_key_security {
             let relative = PathBuf::from(OsString::from_wide(&name));
             let mut components = relative.components().peekable();
             let mut target = if matches!(components.peek(), Some(Component::RootDir)) {
-                // A leading backslash is relative to the opened drive/share,
-                // including when a junction's physical target is elsewhere.
                 components.next();
                 let mut base_components = base.components();
                 let (Some(Component::Prefix(prefix)), Some(Component::RootDir)) =
@@ -2090,8 +1963,6 @@ mod windows_key_security {
         if names.is_empty() {
             return Ok(anchor);
         }
-        // Keep every parent open without delete sharing until its child is
-        // validated. A path component cannot be swapped during the walk.
         let mut held = vec![anchor];
         let mut links = Vec::new();
         for (index, name) in names.iter().enumerate() {
@@ -2124,8 +1995,6 @@ mod windows_key_security {
                     return Err("iroh app directory reparse target changed during validation".to_string());
                 }
                 links.push(file);
-                // Mount points preserve the opened alias for later relative
-                // links; symbolic links replace that opened path.
                 let opened_path = if symlink { target.opened_path.clone() } else { alias };
                 held.push(PinnedDirectory { file: target.file, opened_path });
             } else {
@@ -2420,8 +2289,6 @@ fn secure_existing_key_file(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Copy an existing root-level key only after validating its inode. The app
-/// data directory is an ancestor here: its unrelated permissions stay intact.
 #[cfg(unix)]
 fn migrate_legacy_secret_key(
     path: &Path,
@@ -2442,8 +2309,6 @@ fn migrate_legacy_secret_key(
         return Ok(None);
     };
     persist_secret_key_in(directory, &key)?;
-    // Keep the 0600 legacy copy for crash recovery. A check-then-unlink would
-    // race another owner-controlled rename of the legacy directory entry.
     Ok(Some(key))
 }
 
@@ -2460,7 +2325,6 @@ fn migrate_legacy_secret_key(path: &Path, store: &windows_key_security::KeyStore
         return Ok(None);
     };
     store.persist(&key)?;
-    // The original remains for crash recovery only after its DACL is private.
     Ok(Some(key))
 }
 
@@ -2485,9 +2349,6 @@ fn migrate_legacy_secret_key(path: &Path) -> Result<Option<SecretKey>, String> {
     Ok(Some(key))
 }
 
-/// Load the persisted iroh identity, or generate + persist a fresh one. A
-/// corrupt/short blob is treated as absent and regenerated (the endpoint still
-/// comes up, with a new `node_id`).
 fn load_or_create_secret_key() -> Result<SecretKey, String> {
     let path = key_file_path();
     load_or_create_secret_key_at(&path)
@@ -2545,8 +2406,6 @@ fn load_or_create_secret_key_at_with_sync(
     };
     if let Some(sealed) = sealed {
         if let Some(key) = decode_secret_key(&sealed) {
-            // The prior attempt may have failed just after renameat. A visible
-            // key is not durable until its containing directory is synced.
             #[cfg(unix)]
             directory_sync(&directory)
                 .map_err(|e| format!("sync existing iroh key directory: {e}"))?;
@@ -2571,9 +2430,6 @@ fn load_or_create_secret_key_at_with_sync(
     if let Some(key) = migrate_legacy_secret_key(path)? {
         return Ok(key);
     }
-    // The key file and its private directory are synced by persist_secret_key_in.
-    // A fresh identity has no legacy recovery copy, so also flush the private
-    // directory's entry in the app-data root before advertising its node ID.
     #[cfg(unix)]
     if let Some(root) = legacy_root.as_ref() {
         sync_new_key_ancestry(root, &root_parents)?;
@@ -2602,9 +2458,6 @@ fn decode_secret_key(sealed: &[u8]) -> Option<SecretKey> {
     Some(SecretKey::from_bytes(&to_key_array(&bytes)?))
 }
 
-/// The device's stable `node_id` (endpoint id) computed from the persisted
-/// identity key **without** binding an endpoint. `None` when relay mode has
-/// never been enabled (no key persisted yet).
 pub fn persisted_node_id() -> Option<String> {
     persisted_node_id_at(&key_file_path())
 }
@@ -2642,8 +2495,6 @@ fn persisted_node_id_at(path: &Path) -> Option<String> {
         return Some(key.public().to_string());
     }
 
-    // A damaged new copy can be restored from a retained legacy key at
-    // startup. Status uses the same fallback without changing either file.
     #[cfg(unix)]
     let sealed = read_private_key_in(&legacy_root, false).ok()??;
     #[cfg(windows)]
@@ -2657,8 +2508,6 @@ fn persisted_node_id_at(path: &Path) -> Option<String> {
     Some(decode_secret_key(&sealed)?.public().to_string())
 }
 
-// ── Endpoint lifecycle manager ──────────────────────────────────────
-
 /// A bound iroh endpoint plus its accept task. The task rides the app's tokio
 /// runtime via `tauri::async_runtime::spawn`, so its handle is Tauri's.
 struct RunningIroh {
@@ -2667,18 +2516,11 @@ struct RunningIroh {
     shutdown: watch::Sender<bool>,
 }
 
-/// What the relay slot holds. A stop moves `Running` to `Stopping` at once,
-/// and the slot is emptied only after the accept loop has ended and the
-/// endpoint has closed, so an empty slot really means stopped.
 enum Slot {
     Running(RunningIroh),
-    /// Being torn down by a spawned task; `done` turns true once it is. Its
-    /// accept loop is already signalled and aborted, so it takes nothing new.
     Stopping { id: u64, done: watch::Receiver<bool> },
 }
 
-/// Owns the (optional) running iroh endpoint. Lives inside [`Shared`] so the
-/// iroh transport's lifecycle rides alongside the axum server's.
 #[derive(Default)]
 pub struct IrohManager {
     inner: Mutex<Option<Slot>>,
@@ -2693,30 +2535,19 @@ pub struct IrohManager {
     /// never across an await). Process shutdown ([`shutdown`]) does not take
     /// it.
     transition: tokio::sync::Mutex<()>,
-    /// Set by [`shutdown`]: transitions that get the lock afterwards do
-    /// nothing, and no endpoint is installed any more.
     shutting_down: std::sync::atomic::AtomicBool,
     stops: std::sync::atomic::AtomicU64,
-    /// `node_id` of the running endpoint (cached so the command can answer
-    /// without touching the endpoint).
     node_id: Mutex<Option<String>>,
     #[cfg(test)]
     test: TestHooks,
 }
 
-/// Seams for tests that need a relay without the network.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestHooks {
-    /// Bind direct-only endpoints with a throwaway key: no relay server, and
-    /// no key file written.
     pub(crate) local_bind: std::sync::atomic::AtomicBool,
-    /// Pause a bound endpoint immediately before the install check.
     before_install: Mutex<Option<BindPause>>,
-    /// When set, every teardown waits here, before it joins the accept loop,
-    /// for a permit.
     pub(crate) teardown_gate: Mutex<Option<Arc<Semaphore>>>,
-    /// Use [`TEST_STOP_WAIT`] and [`TEST_TRANSITION_DEADLINE`].
     pub(crate) short_deadlines: std::sync::atomic::AtomicBool,
 }
 
@@ -2741,15 +2572,10 @@ pub(crate) const TEST_STOP_WAIT: Duration = Duration::from_millis(300);
 #[cfg(test)]
 pub(crate) const TEST_TRANSITION_DEADLINE: Duration = Duration::from_millis(1000);
 
-/// Proof that the caller holds the relay transition lock.
 pub(crate) type RelayTransition<'a> = tokio::sync::MutexGuard<'a, ()>;
 
-/// How long anything waits for one endpoint's teardown to finish: a stop
-/// confirming itself, a start waiting to replace it, and process shutdown.
 pub(crate) const STOP_WAIT: Duration = Duration::from_secs(5);
 
-/// One relay transition's deadline, from asking for the transition lock to
-/// the end of its work (at most one [`STOP_WAIT`] inside).
 pub(crate) const TRANSITION_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(crate) const RELAY_STILL_STOPPING: &str = "the relay transport has not finished stopping yet";
@@ -2758,26 +2584,18 @@ pub(crate) const RELAY_BUSY: &str = "the relay transport is busy with another ch
 pub(crate) const RELAY_SHUTTING_DOWN: &str = "Codemux is shutting down";
 
 impl IrohManager {
-    /// Whether an endpoint is installed and not stopping, so its accept loop
-    /// runs: what readiness, the status's `relay_running` and registration
-    /// go by. An endpoint being torn down is never accepting.
     pub fn accepting(&self) -> bool {
         matches!(*self.inner.lock().unwrap(), Some(Slot::Running(_)))
     }
 
-    /// Whether no endpoint is installed: every teardown has joined its
-    /// accept loop and closed its endpoint. What a confirmed stop requires.
     pub fn fully_stopped(&self) -> bool {
         self.inner.lock().unwrap().is_none()
     }
 
-    /// Whether process shutdown has begun.
     pub(crate) fn shutting_down(&self) -> bool {
         self.shutting_down.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Take the relay transition lock, unless shutdown has begun. Callers
-    /// bound the wait with their [`transition_deadline`].
     pub(crate) async fn transition(&self) -> Result<RelayTransition<'_>, String> {
         let transition = self.transition.lock().await;
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2786,8 +2604,6 @@ impl IrohManager {
         Ok(transition)
     }
 
-    /// Install a started endpoint, unless shutdown has begun (checked under
-    /// the slot lock, which [`shutdown`] takes after setting its flag).
     fn try_install(&self, running: RunningIroh, node_id: String) -> Result<(), RunningIroh> {
         let mut slot = self.inner.lock().unwrap();
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2824,7 +2640,6 @@ impl IrohManager {
     }
 }
 
-/// The wait for one endpoint's teardown.
 pub(crate) fn stop_wait(shared: &Shared) -> Duration {
     #[cfg(test)]
     if shared.iroh.test.short_deadlines.load(std::sync::atomic::Ordering::Acquire) {
@@ -2835,7 +2650,6 @@ pub(crate) fn stop_wait(shared: &Shared) -> Duration {
     STOP_WAIT
 }
 
-/// One transition's end-to-end deadline.
 pub(crate) fn transition_deadline(shared: &Shared) -> Duration {
     #[cfg(test)]
     if shared.iroh.test.short_deadlines.load(std::sync::atomic::Ordering::Acquire) {
@@ -2846,9 +2660,6 @@ pub(crate) fn transition_deadline(shared: &Shared) -> Duration {
     TRANSITION_DEADLINE
 }
 
-/// Bind the desktop iroh endpoint and start accepting connections, as one
-/// relay transition within its deadline. Idempotent. Runs on the app's
-/// existing tokio runtime — no second runtime is spawned.
 pub(crate) async fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<(), String> {
     timeout(transition_deadline(shared), async {
         let transition = shared.iroh.transition().await?;
@@ -2858,25 +2669,17 @@ pub(crate) async fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) 
     .unwrap_or_else(|_| Err(RELAY_BUSY.into()))
 }
 
-/// [`start`] for a caller that holds the transition lock.
 pub(crate) async fn start_locked<R: Runtime>(
     app: &AppHandle<R>,
     shared: &Arc<Shared>,
     _transition: &RelayTransition<'_>,
 ) -> Result<(), String> {
-    // A stop begun outside a transition (the kill switch) finishes first. A
-    // replacement is not bound while the old endpoint is still closing: both
-    // would use this device's one key and node id, so the relay could route
-    // a browser to the one going away. The caller reports the error and the
-    // registration supervisor retries, so the device is not advertised.
     if wait_stopped(shared).await.is_err() {
         return Err(PREVIOUS_RELAY_STILL_STOPPING.into());
     }
     if shared.iroh.accepting() {
         return Ok(());
     }
-    // Relay mode could have been switched off while this waited for its
-    // turn. Don't bind an endpoint nobody wants.
     if !super::relay_wanted(&shared.config.lock().unwrap()) {
         return Ok(());
     }
@@ -2930,8 +2733,6 @@ pub(crate) async fn start_locked<R: Runtime>(
     }
     log::info!("[codemux::web_remote] iroh relay transport enabled: node_id={node_id}");
 
-    // Log the home relay once one is established (proof the relay accepted us).
-    // Non-blocking: enabling must not wait on the relay handshake.
     {
         let ep = endpoint.clone();
         tauri::async_runtime::spawn(async move {
@@ -2977,10 +2778,6 @@ async fn bind_endpoint(shared: &Arc<Shared>) -> Result<Endpoint, String> {
         .map_err(|e| format!("iroh endpoint bind failed: {e}"))
 }
 
-/// Begin stopping the endpoint, if one is installed: signal and abort its
-/// accept loop now, and leave the slot `Stopping` until a spawned task has
-/// joined the loop and closed the endpoint. Returns what to wait on; an
-/// already stopping endpoint hands back the same completion.
 fn begin_stop(shared: &Arc<Shared>) -> Option<watch::Receiver<bool>> {
     let mut slot = shared.iroh.inner.lock().unwrap();
     match slot.take() {
@@ -3020,8 +2817,6 @@ fn begin_stop(shared: &Arc<Shared>) -> Option<watch::Receiver<bool>> {
     }
 }
 
-/// Wait, at most [`stop_wait`], for a stop to finish. On timeout the slot
-/// stays `Stopping`: not accepting, and not fully stopped.
 async fn wait_done(shared: &Arc<Shared>, mut done: watch::Receiver<bool>) -> Result<(), String> {
     match timeout(stop_wait(shared), done.wait_for(|finished| *finished)).await {
         Ok(Ok(_)) => Ok(()),
@@ -3029,7 +2824,6 @@ async fn wait_done(shared: &Arc<Shared>, mut done: watch::Receiver<bool>) -> Res
     }
 }
 
-/// Wait for a stop already under way, if any.
 async fn wait_stopped(shared: &Arc<Shared>) -> Result<(), String> {
     let done = match &*shared.iroh.inner.lock().unwrap() {
         Some(Slot::Stopping { done, .. }) => done.clone(),
@@ -3050,9 +2844,6 @@ pub(crate) fn stop(shared: &Arc<Shared>) {
     drop(begin_stop(shared));
 }
 
-/// Stop the endpoint as part of a transition, returning once it is fully
-/// stopped (including a stop someone else began), or an error after
-/// [`stop_wait`].
 pub(crate) async fn stop_locked(shared: &Arc<Shared>, _transition: &RelayTransition<'_>) -> Result<(), String> {
     match begin_stop(shared) {
         None => Ok(()),
@@ -3060,9 +2851,6 @@ pub(crate) async fn stop_locked(shared: &Arc<Shared>, _transition: &RelayTransit
     }
 }
 
-/// Process shutdown, without queueing behind the transition lock: refuse
-/// every later transition and install, begin stopping the current endpoint
-/// now, and wait once, at most [`stop_wait`], for its teardown.
 pub(crate) async fn shutdown(shared: &Arc<Shared>) -> Result<(), String> {
     shared.iroh.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
     match begin_stop(shared) {
@@ -3071,8 +2859,6 @@ pub(crate) async fn shutdown(shared: &Arc<Shared>) -> Result<(), String> {
     }
 }
 
-/// Install a direct-only endpoint as the running relay transport, for tests
-/// that need a relay up without the network.
 #[cfg(test)]
 pub(crate) async fn install_test_endpoint<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
     let endpoint = Endpoint::builder(presets::Minimal)
@@ -3085,8 +2871,6 @@ pub(crate) async fn install_test_endpoint<R: Runtime>(app: &AppHandle<R>, shared
     let node_id = endpoint.id().to_string();
     shared.iroh.install(RunningIroh { endpoint, accept, shutdown }, node_id);
 }
-
-// ── Accept + connection bridge ──────────────────────────────────────
 
 /// Accept incoming iroh connections until the endpoint closes.
 async fn accept_loop<R: Runtime>(
@@ -3111,7 +2895,6 @@ async fn accept_loop<R: Runtime>(
     }
 }
 
-/// Serve one admitted connection, holding its relay permit until it ends.
 async fn serve_incoming<R: Runtime>(
     app: AppHandle<R>,
     shared: Arc<Shared>,
@@ -3124,7 +2907,6 @@ async fn serve_incoming<R: Runtime>(
     }
 }
 
-/// One QUIC connection carries the browser's one control stream.
 async fn handle_connection<R: Runtime>(
     app: AppHandle<R>,
     shared: Arc<Shared>,
@@ -3163,18 +2945,11 @@ async fn reject_account_handshake(
     life: &mut ListenerLife,
     reject: &AccountHandshakeReject,
 ) {
-    // A verifier outage ends the connection without a denial frame. Browsers
-    // can use their usual transport retry and mint a fresh grant and nonce.
     if let Some(payload) = account_reject_frame_bytes(reject) {
         reject_handshake(conn, send, life, &payload).await;
     }
 }
 
-/// Bridge one iroh bi-stream into the shared web-remote connection handling:
-/// handshake → register → writer + ordered lane → reader loop → teardown. This
-/// is the iroh sibling of [`super::server`]'s `handle_socket`; the frame
-/// dispatch, channel routing, event fan-out, and registry teardown are all the
-/// same shared code.
 async fn handle_bi_stream<R: Runtime>(
     app: AppHandle<R>,
     shared: Arc<Shared>,
@@ -3186,18 +2961,11 @@ async fn handle_bi_stream<R: Runtime>(
     let mut decoder = FrameDecoder::with_limit(MAX_HANDSHAKE_LEN);
     let mut readbuf = vec![0u8; 16 * 1024];
 
-    // 1. Handshake: the first frame either presents an existing session token
-    //    (LAN/Tailscale path) or an account connection grant (from-anywhere
-    //    path). The `t` field routes it; an admitted stream binds to its
-    //    session ID. Definitive denials send an `unauthorized` frame.
     let handshake = match timeout(HANDSHAKE_TIMEOUT, read_frame(&mut recv, &mut decoder, &mut readbuf)).await {
         Ok(Ok(Some(f))) => f,
-        _ => return, // stream ended / codec error before a handshake arrived
+        _ => return,
     };
     let session_id = if is_account_handshake(&handshake) {
-        // Account (grant) path: verify the grant out-of-band, then mint/reuse
-        // an account session. `own_node_id` must be this endpoint's — a grant
-        // for another device's node is rejected in the accept matrix.
         let own_node_id = shared.iroh.node_id().unwrap_or_default();
         let hello = match parse_account_hello(&handshake) {
             Some(h) => h,
@@ -3233,8 +3001,6 @@ async fn handle_bi_stream<R: Runtime>(
             }
         }
     } else {
-        // Token path: resolve the presented session token to an approved,
-        // non-revoked session (same admission logic as the HTTP session gate).
         let session = {
             let db = app.state::<DatabaseStore>();
             authorize_handshake(&db, &handshake)
@@ -3291,8 +3057,6 @@ async fn handle_bi_stream<R: Runtime>(
         })
     };
 
-    // 4. Ordered dispatch lane (terminal input keeps client-send order), exactly
-    //    as the WS reader does — `handle_text_frame` decides what routes here.
     let (ordered_tx, mut ordered_rx) = mpsc::unbounded_channel::<(u64, String, Value)>();
     let ordered_task = {
         let app = app.clone();
@@ -3332,9 +3096,6 @@ async fn handle_bi_stream<R: Runtime>(
                             &app, &shared, conn_id, &out_tx, &ordered_tx, &txt,
                         );
                     }
-                    // Inbound binary frames: the client never sends these today
-                    // (PTY input rides a `write_to_pty` invoke), so ignore them
-                    // just as the WS reader ignores inbound `Binary` messages.
                     Ok(Some(_)) => {}
                     Ok(None) | Err(_) => break,
                 }
@@ -3342,8 +3103,6 @@ async fn handle_bi_stream<R: Runtime>(
         }
     }
 
-    // 6. Teardown — channels + event subscriptions die with the stream, same as
-    //    the WS lifecycle.
     close_tx.send_replace(true);
     shared.connections.unregister(conn_id);
     shared.channels.remove_conn(conn_id);
@@ -3359,8 +3118,6 @@ mod tests {
     use super::*;
     use crate::database::init_test_database;
     use crate::web_remote::auth::{random_token, sha256_hex};
-
-    // ── Codec: encode / decode / framing / partial reads / kind dispatch ──
 
     #[test]
     fn encode_frame_layout_is_kind_len_payload() {
@@ -3380,7 +3137,6 @@ mod tests {
         let payload = vec![0; MAX_HANDSHAKE_LEN + 1];
         let frame = encode_frame(KIND_TEXT, &payload);
         let mut decoder = FrameDecoder::with_limit(MAX_HANDSHAKE_LEN);
-        // The advertised length is rejected as soon as the header arrives.
         decoder.push(&frame[..HEADER_LEN]);
         assert_eq!(decoder.next_frame(), Err(CodecError::FrameTooLarge(payload.len())));
     }
@@ -3439,7 +3195,7 @@ mod tests {
     #[test]
     fn decoder_rejects_unknown_kind() {
         let mut dec = FrameDecoder::new();
-        dec.push(&[0x09, 0, 0, 0, 1, 0xFF]); // kind 9 is neither text nor binary
+        dec.push(&[0x09, 0, 0, 0, 1, 0xFF]);
         assert_eq!(dec.next_frame(), Err(CodecError::UnknownKind(0x09)));
     }
 
@@ -3482,11 +3238,6 @@ mod tests {
 
     #[tokio::test]
     async fn write_then_read_roundtrips_both_kinds_byte_exact() {
-        // The codec over a real async pipe (tokio duplex): a control frame and a
-        // byte-exact PTY frame survive write + read unchanged. The writer runs
-        // concurrently and the duplex buffer is deliberately tiny (32 bytes) with
-        // an 8-byte read window, so both frames are forced to stream in fragments
-        // — exercising `FrameDecoder` reassembly across chunk boundaries.
         let (mut a, mut b) = tokio::io::duplex(32);
         let control = br#"{"t":"invoke","id":7,"cmd":"ping"}"#.to_vec();
         let pty = pty_frame(9, 42, b"hello-terminal\x1b[0m");
@@ -3512,8 +3263,6 @@ mod tests {
         assert_eq!(f2.payload, pty, "PTY frame is byte-exact through the codec");
     }
 
-    // ── Stable device identity ────────────────────────────────────────
-
     #[test]
     fn secret_key_bytes_roundtrip_preserves_node_id() {
         // The device's node_id must be STABLE across restarts: persisting the
@@ -3532,7 +3281,6 @@ mod tests {
             "reloaded identity yields the same node_id"
         );
 
-        // A wrong-length blob is rejected (treated as absent → regenerate).
         assert!(to_key_array(&[0u8; 31]).is_none());
         assert!(to_key_array(&[0u8; 33]).is_none());
     }
@@ -3630,9 +3378,6 @@ mod tests {
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
 
-        // The app-data root itself may be writable and searchable without
-        // being readable. Status and migration must still find the old key by
-        // name, and migration must preserve its identity and root mode.
         let private_path = dir.join(KEY_DIR).join(KEY_FILE);
         let node_id = key.public().to_string();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
@@ -3715,8 +3460,6 @@ mod tests {
         std::fs::File::open(&ancestor).unwrap().sync_all().unwrap();
         std::fs::File::open(temp.path()).unwrap().sync_all().unwrap();
         let path = readable.join("codemux").join(KEY_DIR).join(KEY_FILE);
-        // The owner has search but no write access. The group write bit is
-        // irrelevant to this process, just as for an unrelated root-owned group.
         std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o1131)).unwrap();
         let result = load_or_create_secret_key_at(&path);
         std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -3802,8 +3545,6 @@ mod tests {
         assert!(error.contains("for sync"), "{error}");
         assert!(!path.exists(), "no fresh identity is published without ancestor sync");
 
-        // A retry must not treat the unsynced but still-present app-data
-        // directory as durable merely because this invocation did not create it.
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o300)).unwrap();
         let retry = load_or_create_secret_key_at(&path);
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -3848,8 +3589,6 @@ mod tests {
             0o700
         );
 
-        // The path changes after validation, but the open descriptor still
-        // writes only to the original user-owned directory.
         let directory = open_private_key_dir(&relocated).unwrap();
         std::fs::remove_file(&relocated).unwrap();
         std::os::unix::fs::symlink(&second, &relocated).unwrap();
@@ -4001,8 +3740,6 @@ mod tests {
         assert!(legacy.exists(), "the old key remains available for crash recovery");
         assert!(path.exists());
 
-        // Even if the replacement is lost or damaged, startup must recover
-        // the same node ID from the private legacy copy.
         std::fs::write(&path, b"incomplete replacement").unwrap();
         assert_eq!(persisted_node_id_at(&path).as_deref(), Some(node_id.as_str()));
         assert_eq!(load_or_create_secret_key_at(&path).unwrap().public(), original.public());
@@ -4209,8 +3946,6 @@ mod tests {
         let inner = outer.join("inner");
         let app_dir = inner.join("codemux");
         std::fs::create_dir_all(&app_dir).unwrap();
-        // The immediate parent and app root are safe. A different user can
-        // replace the earlier entry through DELETE_CHILD on its parent.
         windows_key_security::inherited_grant_fixture(&outer, "0x00000040").unwrap();
         windows_key_security::inherited_grant_fixture(&inner, "GR").unwrap();
         windows_key_security::inherited_grant_fixture(&app_dir, "GR").unwrap();
@@ -4340,8 +4075,6 @@ mod tests {
         assert_eq!(load_or_create_secret_key_at(&path).unwrap().public(), key.public());
     }
 
-    // ── Handshake / session gate ──────────────────────────────────────
-
     fn hello(token: &str) -> Frame {
         Frame {
             kind: KIND_TEXT,
@@ -4375,7 +4108,7 @@ mod tests {
         );
 
         let db = init_test_database();
-        let token = insert_session(&db, false); // not yet approved
+        let token = insert_session(&db, false);
         assert_eq!(
             authorize_handshake(&db, &hello(&token)).unwrap_err(),
             HandshakeReject::Pending
@@ -4385,29 +4118,23 @@ mod tests {
     #[test]
     fn handshake_rejects_malformed_and_wrong_kind() {
         let db = init_test_database();
-        // Not JSON.
         assert_eq!(
             authorize_handshake(&db, &Frame { kind: KIND_TEXT, payload: b"nonsense".to_vec() })
                 .unwrap_err(),
             HandshakeReject::Malformed
         );
-        // Wrong `t`.
         let wrong_t = Frame {
             kind: KIND_TEXT,
             payload: json!({ "t": "invoke" }).to_string().into_bytes(),
         };
         assert_eq!(authorize_handshake(&db, &wrong_t).unwrap_err(), HandshakeReject::Malformed);
-        // Empty token.
         assert_eq!(
             authorize_handshake(&db, &hello("")).unwrap_err(),
             HandshakeReject::Malformed
         );
-        // A binary first frame can never be a handshake.
         let bin = Frame { kind: KIND_BINARY, payload: vec![0x01, 0x02] };
         assert_eq!(authorize_handshake(&db, &bin).unwrap_err(), HandshakeReject::Malformed);
     }
-
-    // ── Account (grant) handshake ─────────────────────────────────────
 
     const OWN_NODE: &str = "own-node-id-abc";
     const OWN_UID: &str = "user-owner-1";
@@ -4434,9 +4161,6 @@ mod tests {
         }
     }
 
-    /// A grant-verify response that would ADMIT: valid, targets our node, our
-    /// account, and echoes the given nonce. Tests mutate one field to exercise
-    /// each reject branch.
     fn good_verify(nonce: &str) -> GrantVerifyResponse {
         GrantVerifyResponse {
             valid: true,
@@ -4450,13 +4174,11 @@ mod tests {
     #[test]
     fn is_account_handshake_routes_only_hello_account() {
         assert!(is_account_handshake(&account_hello_frame("g", "n")));
-        // The token hello and anything else route to the token path.
         assert!(!is_account_handshake(&hello("tok")));
         assert!(!is_account_handshake(&Frame {
             kind: KIND_TEXT,
             payload: b"not json".to_vec(),
         }));
-        // A binary first frame is never an account handshake.
         assert!(!is_account_handshake(&Frame { kind: KIND_BINARY, payload: vec![1, 2] }));
     }
 
@@ -4466,7 +4188,6 @@ mod tests {
         assert_eq!(parsed.grant, "the-grant");
         assert_eq!(parsed.nonce, "the-nonce");
         assert_eq!(parsed.browser_key, "synthetic-key");
-        // Missing/empty grant is malformed.
         assert!(parse_account_hello(&account_hello_frame("", "n")).is_none());
         assert!(parse_account_hello(&Frame {
             kind: KIND_TEXT,
@@ -4485,8 +4206,6 @@ mod tests {
 
     #[test]
     fn evaluate_grant_rejects_invalid_grant() {
-        // valid:false is how a bad signature OR an expired grant surfaces from
-        // the verify endpoint — both collapse to `Unverified` here.
         let mut resp = good_verify("n");
         resp.valid = false;
         assert_eq!(
@@ -4507,15 +4226,12 @@ mod tests {
 
     #[test]
     fn evaluate_grant_rejects_wrong_account_and_signed_out() {
-        // A grant for a different account.
         let mut resp = good_verify("n");
         resp.user_id = Some("intruder-account".to_string());
         assert_eq!(
             evaluate_grant(&resp, OWN_NODE, Some(OWN_UID), "n").unwrap_err(),
             AccountHandshakeReject::WrongAccount
         );
-        // Desktop signed out (no own uid) → nothing to match → reject, even for
-        // an otherwise-valid grant.
         assert_eq!(
             evaluate_grant(&good_verify("n"), OWN_NODE, None, "n").unwrap_err(),
             AccountHandshakeReject::WrongAccount
@@ -4524,8 +4240,6 @@ mod tests {
 
     #[test]
     fn evaluate_grant_rejects_nonce_mismatch() {
-        // The grant is bound to nonce "bound", but the browser presented "other"
-        // — a replay / grant-substitution signal.
         assert_eq!(
             evaluate_grant(&good_verify("bound"), OWN_NODE, Some(OWN_UID), "other").unwrap_err(),
             AccountHandshakeReject::NonceMismatch
@@ -4557,12 +4271,6 @@ mod tests {
             Some("internal_error")
         );
     }
-
-    // ── Full account admission: grant verify (mocked) → session mint ──
-    //
-    // These mock `POST /api/devices/grant/verify` via mockito + `CODEMUX_API_URL`
-    // and NEVER hit the real API. `CODEMUX_API_URL` mutation is serialized under
-    // the shared `mockserver` group with the auth/account tests.
 
     fn seed_owner(db: &DatabaseStore) {
         use crate::auth::{save_auth, AuthUser};
@@ -4597,7 +4305,6 @@ mod tests {
         .to_string()
     }
 
-    /// Mock the verify endpoint to echo a full admit response for `grant`.
     async fn mock_verify_admit(server: &mut mockito::Server, nonce: &str) -> mockito::Mock {
         server
             .mock("POST", "/api/devices/grant/verify")
@@ -4666,7 +4373,7 @@ mod tests {
     async fn account_handshake_admits_good_grant_and_mints_account_session() {
         let db = init_test_database();
         seed_owner(&db);
-        let shared = shared_with_trust(true); // trust opt-out → approved immediately
+        let shared = shared_with_trust(true);
 
         let mut server = mockito::Server::new_async().await;
         let mock = mock_verify_admit(&mut server, "nonce-xyz").await;
@@ -4678,13 +4385,11 @@ mod tests {
             .expect("a good grant for our node + account is admitted");
         mock.assert_async().await;
 
-        // A real account-tagged session row was minted for the verified user.
         let row = db.web_remote_get_session(&session_id).expect("session row exists");
         assert_eq!(row.source, "account");
         assert_eq!(row.account_user_id.as_deref(), Some(OWN_UID));
         assert!(row.approved, "trust_account_browsers admits immediately");
 
-        // A second dial from the same browser reuses the row.
         let mock2 = mock_verify_admit(&mut server, "nonce-xyz").await;
         let again = run_account_admit(&url, &db, &shared, &hello).await.unwrap();
         mock2.assert_async().await;
@@ -4707,7 +4412,7 @@ mod tests {
         app.manage(db);
         app.manage(super::super::WebRemoteState::default());
         let db = app.state::<DatabaseStore>();
-        let shared = shared_with_trust(false); // approval on (default) → pends
+        let shared = shared_with_trust(false);
 
         let mut server = mockito::Server::new_async().await;
         let _mock = mock_verify_admit(&mut server, "n").await;
@@ -4723,7 +4428,6 @@ mod tests {
         let AccountHandshakeReject::Pending { browser_label } = err else {
             panic!("new browser must be pending")
         };
-        // The pending row still exists so the desktop can approve it.
         let row = db.web_remote_list_sessions().into_iter().find(|row| !row.approved)
             .expect("a pending row");
         assert_eq!(row.source, "account");
@@ -4755,7 +4459,6 @@ mod tests {
         assert_eq!(blocked[0].id, pending.id);
         assert_eq!(blocked[0].name.as_deref(), Some(second_label.as_str()));
 
-        // A different signed-in account cannot see or restore this browser.
         let other_owner = crate::auth::AuthUser {
             id: "other-owner".into(),
             email: "other@example.test".into(),
@@ -4769,8 +4472,6 @@ mod tests {
             .is_err());
         seed_owner(&db);
 
-        // The owner change revoked this account's sessions, including the
-        // approved browser, which now waits in the blocked list.
         assert!(db.web_remote_get_session("approved-lan").unwrap().revoked);
         assert_eq!(
             run_account_admit(&url, &db, &shared, &hello).await,
@@ -4783,10 +4484,7 @@ mod tests {
             2
         );
 
-        // A host that changed its default trust policy still needs to approve
-        // this specific browser after moving its blocked request to pending.
         shared.config.lock().unwrap().trust_account_browsers = true;
-        // Restoring keeps the browser binding under a fresh session id.
         let restored_session = |status: super::super::WebRemoteStatus, label: &str| {
             status.sessions.into_iter()
                 .find(|session| session.name.as_deref() == Some(label))
@@ -4844,8 +4542,6 @@ mod tests {
         let url = server.url();
         let hello = account_hello("g", "n");
         let old_id = run_account_admit(&url, &db, &shared, &hello).await.unwrap();
-        // Work left running by the browser's pre-logout call, e.g. workspace
-        // setup, keeps this caller after the call returned.
         let background = crate::agent_control::ControlCaller::remote(old_id.clone());
         crate::agent_control::service::authorize_background(handle, &background).unwrap();
 
@@ -4918,7 +4614,6 @@ mod tests {
         let shared = shared_with_trust(true);
 
         let mut server = mockito::Server::new_async().await;
-        // A bad/expired grant: the endpoint returns 200 {valid:false}.
         let _mock = server
             .mock("POST", "/api/devices/grant/verify")
             .with_status(200)
@@ -4947,7 +4642,6 @@ mod tests {
         let db = init_test_database();
         seed_owner(&db);
         let shared = shared_with_trust(true);
-        // Accept TCP connections at the kernel without answering any request.
         let verifier = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", verifier.local_addr().unwrap());
         let hello = account_hello("grant", "nonce");
@@ -4988,7 +4682,6 @@ mod tests {
         let shared = shared_with_trust(true);
 
         let mut server = mockito::Server::new_async().await;
-        // Valid grant, but bound to a DIFFERENT device's node_id.
         let _mock = server
             .mock("POST", "/api/devices/grant/verify")
             .with_status(200)
@@ -5023,7 +4716,6 @@ mod tests {
         let shared = shared_with_trust(true);
 
         let mut server = mockito::Server::new_async().await;
-        // Valid grant for OUR node, but a DIFFERENT account.
         let _mock = server
             .mock("POST", "/api/devices/grant/verify")
             .with_status(200)
@@ -5078,8 +4770,6 @@ mod tests {
         v
     }
 
-    /// The server-side bridge for the test: real handshake gate + registry +
-    /// writer_loop, with an echo frame handler in place of invoke dispatch.
     async fn serve_echo_stream(
         shared: Arc<Shared>,
         db: Arc<DatabaseStore>,
@@ -5120,8 +4810,6 @@ mod tests {
                 }
                 frame = read_frame(&mut recv, &mut decoder, &mut readbuf) => {
                     match frame {
-                        // Echo every decoded frame back as the matching Message,
-                        // exercising both codec directions + the writer_loop.
                         Ok(Some(f)) if f.kind == KIND_TEXT => {
                             let s = String::from_utf8_lossy(&f.payload).to_string();
                             if out_tx.send(Message::Text(s)).is_err() { break; }
@@ -5141,7 +4829,6 @@ mod tests {
         writer.abort();
     }
 
-    /// A loopback direct address for the endpoint's bound UDP port.
     fn loopback_addr(ep: &Endpoint) -> std::net::SocketAddr {
         let bound = ep.bound_sockets();
         let s = bound.first().copied().expect("endpoint has a bound socket");
@@ -5165,7 +4852,6 @@ mod tests {
         app.manage(super::super::WebRemoteState::default());
         let shared = shared_with_trust(true);
 
-        // A verifier that accepts the request and never answers.
         let verifier = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let prev = std::env::var("CODEMUX_API_URL").ok();
         std::env::set_var("CODEMUX_API_URL", format!("http://{}", verifier.local_addr().unwrap()));
@@ -5199,7 +4885,6 @@ mod tests {
             "browser_key": random_token(),
         });
         write_frame(&mut send, KIND_TEXT, hello.to_string().as_bytes()).await.unwrap();
-        // Verification is pending once the desktop has reached the verifier.
         let (_pending_request, _) = timeout(Duration::from_secs(5), verifier.accept())
             .await
             .expect("desktop calls the verifier")
@@ -5262,8 +4947,6 @@ mod tests {
                 let mut buf = [0; 256];
 
                 if reject == AccountHandshakeReject::Unverified {
-                    // The transport has acknowledged the denial before the
-                    // client application polls its receive stream.
                     assert_eq!(receipt.await.unwrap(), None);
                     assert!(!closing.get(), "keep the connection open after the ACK");
                     let reply = read_frame(&mut recv, &mut decoder, &mut buf).await.unwrap().unwrap();
@@ -5288,7 +4971,6 @@ mod tests {
 
     #[tokio::test]
     async fn iroh_direct_roundtrip_handshake_codec_and_revocation() {
-        // Shared state + DB the server bridge authenticates + registers against.
         let shared = Arc::new(Shared::default());
         let db = Arc::new(init_test_database());
         let token = {
@@ -5298,7 +4980,6 @@ mod tests {
             t
         };
 
-        // Server ("desktop") endpoint — direct only (Minimal preset: no relay).
         let server_ep = Endpoint::builder(presets::Minimal)
             .alpns(vec![IROH_ALPN.to_vec()])
             .bind()
@@ -5307,7 +4988,6 @@ mod tests {
         let server_id = server_ep.id();
         let server_addr = loopback_addr(&server_ep);
 
-        // Accept exactly one connection → one bi-stream → run the bridge.
         let accept = {
             let shared = shared.clone();
             let db = db.clone();
@@ -5316,14 +4996,11 @@ mod tests {
                 let conn = incoming.await.expect("connect completes");
                 let (send, recv) = conn.accept_bi().await.expect("client opens a bi-stream");
                 serve_echo_stream(shared, db, send, recv).await;
-                // Linger until the client has read everything and closed, so no
-                // teardown (endpoint/connection drop) races the client's reads.
                 conn.closed().await;
                 drop(server_ep);
             })
         };
 
-        // Client ("browser") endpoint — dial the server DIRECTLY over loopback.
         let client_ep = Endpoint::builder(presets::Minimal)
             .bind()
             .await
@@ -5338,7 +5015,6 @@ mod tests {
         let mut dec = FrameDecoder::new();
         let mut buf = vec![0u8; 4096];
 
-        // 1. Handshake with the valid session token → a welcome frame.
         write_frame(&mut send, KIND_TEXT, &hello(&token).payload)
             .await
             .unwrap();
@@ -5350,8 +5026,6 @@ mod tests {
         assert_eq!(welcome_json["t"], "welcome");
         assert_eq!(welcome_json["session_id"], "iroh-live");
 
-        // 2. Round-trip a control frame + a byte-exact PTY frame through the
-        //    codec + the real bridge (server echoes them back).
         let control = br#"{"t":"invoke","id":1,"cmd":"ping","args":{}}"#.to_vec();
         let pty = pty_frame(7, 99, b"live-bytes\x1b[0m\x00\x01\x02");
         write_frame(&mut send, KIND_TEXT, &control).await.unwrap();
@@ -5364,34 +5038,26 @@ mod tests {
         assert_eq!(echo2.kind, KIND_BINARY);
         assert_eq!(echo2.payload, pty, "PTY frame round-trips byte-exact");
 
-        // The live iroh session is visible in the SHARED registry.
         assert!(shared.connections.session_live("iroh-live"));
 
         // 3. Revocation through the shared registry severs the iroh stream: the
         //    registry frames a Close onto the connection's outbound queue, the
         //    writer finishes the stream, and the client reads EOF.
         assert_eq!(shared.connections.close_session("iroh-live"), 1);
-        // The client's next read yields no more frames — a clean EOF if the
-        // writer drained the Close first, or a transport error if the stream was
-        // torn down; either way the session can no longer deliver frames.
         let after = read_frame(&mut recv, &mut dec, &mut buf).await;
         assert!(
             matches!(after, Ok(None) | Err(_)),
             "revocation must sever the iroh stream, got {after:?}"
         );
 
-        // Close from the client so the server's `conn.closed()` linger resolves.
         conn.close(0u32.into(), b"client-done");
         accept.await.unwrap();
     }
 
     #[tokio::test]
     async fn iroh_direct_rejects_connection_without_a_valid_session() {
-        // A native client that presents no valid session is refused: it receives
-        // an `unauthorized` control frame and never a `welcome`, and no entry is
-        // left in the shared registry.
         let shared = Arc::new(Shared::default());
-        let db = Arc::new(init_test_database()); // empty — no sessions exist
+        let db = Arc::new(init_test_database());
 
         let server_ep = Endpoint::builder(presets::Minimal)
             .alpns(vec![IROH_ALPN.to_vec()])
@@ -5409,8 +5075,6 @@ mod tests {
                 let conn = incoming.await.expect("connect completes");
                 let (send, recv) = conn.accept_bi().await.expect("client opens a bi-stream");
                 serve_echo_stream(shared, db, send, recv).await;
-                // Keep the connection alive until the client has read the
-                // rejection and closed, so the frame is delivered before teardown.
                 conn.closed().await;
                 drop(server_ep);
             })
@@ -5427,7 +5091,6 @@ mod tests {
         let mut dec = FrameDecoder::new();
         let mut buf = vec![0u8; 4096];
 
-        // Present a bogus token.
         write_frame(&mut send, KIND_TEXT, &hello("bogus-token").payload)
             .await
             .unwrap();
@@ -5439,7 +5102,6 @@ mod tests {
         assert_eq!(reply_json["t"], "unauthorized");
         assert_eq!(reply_json["reason"], "invalid_session");
 
-        // Stream is closed after the rejection; no session registered.
         let after = read_frame(&mut recv, &mut dec, &mut buf).await;
         assert!(
             matches!(after, Ok(None) | Err(_)),

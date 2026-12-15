@@ -5,16 +5,9 @@ export interface DeviceRecord {
   platform: Platform;
   token: string;
   appId: string;
-  /** Always set for iOS, always null for Android. */
   apnsEnvironment: ApnsEnvironment | null;
-  /** Hex sha256 of the send key, which the phone hands to its desktops and
-   *  which only authorizes sending. The key itself is never stored. */
   sendKeyHash: string;
-  /** Hex sha256 of the manage key, which only the phone holds: it alone may
-   *  change the token or delete the device. */
   manageKeyHash: string;
-  /** Categories the phone muted. Enforced here so an opt-out holds even
-   *  while the desktops that send them are out of the phone's reach. */
   mutedCategories: Category[];
   createdAt: Date;
   updatedAt: Date;
@@ -23,12 +16,9 @@ export interface DeviceRecord {
 export interface PushRelayStore {
   create(record: DeviceRecord): Promise<void>;
   get(deviceId: string): Promise<DeviceRecord | undefined>;
-  /** Leaves apnsEnvironment unchanged when omitted. */
   updateToken(deviceId: string, token: string, apnsEnvironment?: ApnsEnvironment): Promise<void>;
   setMutedCategories(deviceId: string, muted: Category[]): Promise<void>;
   delete(deviceId: string): Promise<void>;
-  /** Delete only while the device still delivers to `token`; true when it
-   *  did. SQL: `DELETE … WHERE device_id = $1 AND token = $2`. */
   deleteIfToken(deviceId: string, token: string): Promise<boolean>;
 }
 
@@ -73,7 +63,6 @@ export interface RateLimiter {
   hit(key: string, limit: number, windowMs: number): Promise<RateLimitResult>;
 }
 
-/** Fixed-window counters. Single-process only; swap for Redis/Postgres when scaled out. */
 export function createMemoryRateLimiter(options: { now?: () => number } = {}): RateLimiter {
   const now = options.now ?? Date.now;
   const windows = new Map<string, { resetAt: number; count: number }>();

@@ -1,21 +1,3 @@
-//! Axum HTTP server for the headless daemon.
-//!
-//! Routes:
-//!
-//! - `GET  /health`         — unauthenticated liveness probe.
-//! - `GET  /tools/list`     — the tool catalog over HTTP (auth required),
-//!                            for callers other than `codemux-remote mcp`,
-//!                            which lists the compiled catalog itself.
-//! - `POST /tools/call`     — invoke one tool by name. Body:
-//!                            `{ "name": "...", "arguments": {...} }`.
-//!                            Response: `{ "ok": true, "data": ... }`
-//!                            or `{ "ok": false, "error": {...} }`.
-//!
-//! All non-`/health` endpoints require `Authorization: Bearer <secret>`
-//! matching the secret in the manifest. The middleware
-//! (`auth::require_bearer`) attaches an `Identity::Local` extension
-//! that the handler then forwards to the tool dispatcher.
-
 use std::sync::Arc;
 
 use axum::{
@@ -35,8 +17,6 @@ use super::pty::PtyManager;
 use super::tools;
 use super::workspace::WorkspaceStore;
 
-/// State shared across all request handlers. `Arc` so we can clone
-/// cheaply into the axum app.
 pub struct DaemonState {
     pub secret: String,
     pub started_at: String,
@@ -47,8 +27,6 @@ pub struct DaemonState {
 pub type SharedState = Arc<DaemonState>;
 
 pub fn router(state: SharedState) -> Router {
-    // Two separate routers so /health stays unauthenticated; the
-    // authed routes get the bearer middleware applied uniformly.
     let public = Router::new().route("/health", get(health));
 
     let authed = Router::new()
@@ -62,11 +40,6 @@ pub fn router(state: SharedState) -> Router {
     public.merge(authed).with_state(state)
 }
 
-/// Bind and serve until the process is killed. Returns the bound
-/// address so the caller (the `serve` subcommand) can write it to
-/// the manifest after binding succeeded but before we accept any
-/// requests. This avoids the race where the manifest is published
-/// before the listener is ready.
 pub async fn serve(state: SharedState, bind_port: Option<u16>) -> Result<(), String> {
     let listener = bind_listener(bind_port).await?;
     let local_addr = listener
@@ -79,8 +52,6 @@ pub async fn serve(state: SharedState, bind_port: Option<u16>) -> Result<(), Str
         .map_err(|e| format!("serve: {e}"))
 }
 
-/// Bind a TCP listener on 127.0.0.1. If `port` is `None`, asks the
-/// OS for an ephemeral free port (port 0).
 pub async fn bind_listener(port: Option<u16>) -> Result<TcpListener, String> {
     let port = port.unwrap_or(0);
     let addr = format!("127.0.0.1:{port}");
@@ -113,8 +84,6 @@ async fn tools_call(
     Extension(identity): Extension<Identity>,
     Json(body): Json<CallBody>,
 ) -> Response {
-    // Run the dispatcher on a blocking thread so a long-running tool
-    // (e.g. a slow PTY spawn) doesn't pin the runtime.
     let name = body.name.clone();
     let args = body.arguments.clone();
     let started_at = state.started_at.clone();
@@ -298,7 +267,7 @@ mod tests {
         let res = reqwest::Client::new()
             .post(format!("{url}/tools/call"))
             .header("Authorization", "Bearer tok")
-            .json(&json!({ "name": "workspace_create", "arguments": { "name": "x" } })) // missing path
+            .json(&json!({ "name": "workspace_create", "arguments": { "name": "x" } }))
             .send()
             .await
             .unwrap();

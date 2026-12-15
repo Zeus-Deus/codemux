@@ -18,34 +18,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Start of the error when the bounded search gives up. Callers add what the
-/// user can do about it, which differs for a catalog pin and a typed commit.
 pub(crate) const PROVENANCE_UNCONFIRMED: &str = "Could not confirm commit";
 
-/// Files copied from the plugin folder (non-recursive), and their total size.
 pub const MAX_FILES: usize = 64;
 pub const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(90);
-// Checked during and after Git commands that can fetch objects. This is a
-// sampled guard, not a filesystem quota: an in-flight pack can exceed it.
 const MAX_GIT_REPO_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PROVENANCE_BYTES: u64 = MAX_GIT_REPO_BYTES;
 const GIT_DISK_LIMIT: &str = "Git download exceeded its disk limit";
 const GIT_DEADLINE: &str = "Git took too long; check your connection and try again";
-/// How many commits back from each branch and tag tip a pinned commit is
-/// searched for: fetch this much history (commits only), look, then go
-/// deeper, and give up after the last.
 const PROVENANCE_DEPTHS: &[u32] = &[100, 1000, 5000];
-
-// ── URLs ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoUrl {
-    /// `https://github.com/<owner>/<repo>`, normalised.
     pub repo: String,
     pub owner: String,
     pub name: String,
-    /// Whatever followed `/tree/` in the URL (ref and maybe a folder).
     pub tree: Option<String>,
 }
 
@@ -57,9 +45,6 @@ fn segment_ok(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-/// Accepts `https://github.com/<owner>/<repo>` (optionally `.git`, a trailing
-/// slash, or `/tree/<ref>[/<folder>]`). Nothing else: no other host, no
-/// credentials, no ports, no query.
 pub fn parse_repo(input: &str) -> Result<RepoUrl, String> {
     let bad = || "Enter a GitHub repository URL like https://github.com/owner/repo".to_string();
     let url = url::Url::parse(input.trim()).map_err(|_| bad())?;
@@ -98,7 +83,6 @@ pub fn parse_repo(input: &str) -> Result<RepoUrl, String> {
     })
 }
 
-/// A folder inside the repository: relative, forward slashes, no `.`/`..`.
 pub fn check_subdir(subdir: &str) -> Result<(), String> {
     let ok = !subdir.is_empty()
         && subdir.len() <= 400
@@ -118,15 +102,10 @@ fn is_sha(value: &str) -> bool {
     super::catalog::is_sha(value)
 }
 
-// ── git ───────────────────────────────────────────────────────────────
-
-/// A private bare repository driven with a locked-down git: no system or
-/// global config, no prompts, no credential helpers, https only.
 pub struct Git {
     exe: PathBuf,
     dir: tempfile::TempDir,
     disk_limit: u64,
-    /// Tests fetch from a local bare repository over `file://`.
     allow_file: bool,
 }
 
@@ -163,7 +142,6 @@ fn directory_budget_exceeded(root: &Path, limit: u64) -> Result<bool, String> {
             };
             let meta = match entry.metadata() {
                 Ok(meta) => meta,
-                // Git atomically renames temporary pack files during a fetch.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(format!("Cannot inspect plugin verification files: {error}")),
             };
@@ -215,8 +193,6 @@ impl Git {
                 cmd.env(key, value);
             }
         }
-        // Marked like every git Codemux runs (`crate::git::git_command`); the
-        // env was cleared above.
         cmd.env(crate::control_identity::AGENT_PROCESS_ENV, crate::git::GIT_PROCESS_KIND)
             .env("GIT_DIR", self.dir.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -239,20 +215,14 @@ impl Git {
         cmd
     }
 
-    /// Run git with a deadline, output cap, and sampled temporary disk guard.
     fn run(&self, args: &[&str], stdin: Option<&[u8]>, max_out: u64) -> Result<Vec<u8>, String> {
-        // `cat-file` and `ls-tree` may lazily fetch promisor objects. Guard
-        // the initial commit fetch and these reads, not just provenance.
         self.run_by_limited(args, stdin, max_out, Instant::now() + GIT_TIMEOUT, Some(self.disk_limit))
     }
 
-    /// [`Self::run`] with a deadline shared by several commands.
     fn run_by(&self, args: &[&str], stdin: Option<&[u8]>, max_out: u64, deadline: Instant) -> Result<Vec<u8>, String> {
         self.run_by_limited(args, stdin, max_out, deadline, None)
     }
 
-    /// The disk limit covers the entire private repository, including packs
-    /// retained from earlier fetches in the same provenance check.
     fn run_by_limited(
         &self,
         args: &[&str],
@@ -398,7 +368,6 @@ impl Git {
         Ok(())
     }
 
-    /// Ref names on the remote, for resolving `/tree/<ref>/<folder>`.
     fn remote_refs(&self, url: &str) -> Result<Vec<String>, String> {
         let out = self.run(&["ls-remote", "--heads", "--tags", url], None, 8 * 1024 * 1024)?;
         Ok(String::from_utf8_lossy(&out)
@@ -409,7 +378,6 @@ impl Git {
             .collect())
     }
 
-    /// Fetch one commit (by sha, branch, tag or `HEAD`) and return its sha.
     fn fetch(&self, want: &str) -> Result<String, String> {
         let refspec = format!("+{want}:refs/codemux/want");
         self.run(
@@ -431,17 +399,10 @@ impl Git {
         Ok(sha)
     }
 
-    /// Refuse a commit that no branch or tag of `url` contains. GitHub serves
-    /// every commit in a fork network (and every pull request head) through
-    /// each repository's URL, so without this a fork's commit would install
-    /// as if it came from the named repository.
     fn check_on_branch_or_tag(&self, url: &str, sha: &str) -> Result<(), String> {
         self.check_on_branch_or_tag_within(url, sha, PROVENANCE_DEPTHS)
     }
 
-    /// [`Self::check_on_branch_or_tag`], searching `depths` commits back from
-    /// each tip in turn. All commands share one deadline and the private
-    /// repository has one disk budget across all fetches.
     pub(crate) fn check_on_branch_or_tag_within(&self, url: &str, sha: &str, depths: &[u32]) -> Result<(), String> {
         self.check_on_branch_or_tag_with_budget(url, sha, depths, MAX_PROVENANCE_BYTES)
     }
@@ -467,8 +428,6 @@ impl Git {
             "The plugin is larger than the install limit" => exhausted("the repository advertises too many refs"),
             _ => error,
         };
-        // `HEAD` gives the default branch name. Fetching that ref first lets
-        // a common pin succeed without downloading unrelated branch history.
         let out = self.run_by(
             &["ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"],
             None,
@@ -483,7 +442,6 @@ impl Git {
             if !(name.starts_with("refs/heads/") || name.starts_with("refs/tags/")) {
                 continue;
             }
-            // A peeled annotated tag appears as a second line with `^{}`.
             if oid == sha {
                 return Ok(());
             }
@@ -503,9 +461,6 @@ impl Git {
             return Err(unreachable());
         }
 
-        // The pin is fetched separately because GitHub also serves fork and
-        // pull-request objects by SHA through the repository URL. Only a
-        // fetched named ref that contains it can prove its provenance.
         let check = Self::with_by(self.exe.clone(), self.allow_file, deadline).map_err(&limit_error)?;
         check.set_origin_by(url, deadline).map_err(&limit_error)?;
         let fetch = |verifier: &Git, depth: &str, refspec: &str, until: Instant, budget: u64| {
@@ -533,10 +488,6 @@ impl Git {
             Ok(!String::from_utf8_lossy(&out).trim().is_empty())
         };
 
-        // Search the default branch, then release tags, at the first depth
-        // before deepening anything. A pin near a tag should not be starved
-        // by a costly deeper default history. The second default round still
-        // precedes unrelated branches, which can be much larger.
         let default_ref = default_head.as_ref().filter(|head| refs.contains(head));
         if let Some(first_depth) = depths.first() {
             if let Some(default_ref) = default_ref {
@@ -544,10 +495,6 @@ impl Git {
                     return Ok(());
                 }
             }
-            // Try shallow release tags before deepening the default branch.
-            // A separate verifier lets a large unrelated tag exhaust only its
-            // share of the disk and time budget, then releases its files before
-            // the default branch's second pass.
             let tag_budget = disk_budget / 2;
             if tag_budget > 0
                 && !directory_budget_exceeded(check.dir.path(), disk_budget - tag_budget)?
@@ -594,10 +541,6 @@ impl Git {
                 }
             }
             searched = *depth;
-            // Tags were checked in a separate verifier at the first depth.
-            // Its shallow state cannot prove anything about `check`, so a
-            // complete branch search alone must not declare a tag-only pin
-            // unreachable before tags join this verifier in round two.
             if (round > 0 || !has_tags) && !check.shallow_besides(sha)? {
                 return Err(unreachable());
             }
@@ -608,8 +551,6 @@ impl Git {
         ))
     }
 
-    /// Whether any commit other than `sha` has history the shallow fetches
-    /// left out (`$GIT_DIR/shallow` lists those boundary commits).
     fn shallow_besides(&self, sha: &str) -> Result<bool, String> {
         match std::fs::read_to_string(self.dir.path().join("shallow")) {
             Ok(list) => Ok(list.lines().map(str::trim).any(|l| !l.is_empty() && l != sha)),
@@ -618,7 +559,6 @@ impl Git {
         }
     }
 
-    /// `(mode, oid, name)` for the entries of one tree (non-recursive).
     fn list_tree(&self, tree: &str) -> Result<Vec<(String, String, String)>, String> {
         let out = self.run(&["ls-tree", "-z", tree], None, 4 * 1024 * 1024)?;
         Ok(out
@@ -636,8 +576,6 @@ impl Git {
             .collect())
     }
 
-    /// An absent path is a candidate miss. Git errors, including limits hit
-    /// while fetching a promised tree, must reach the caller unchanged.
     fn list_folder(&self, sha: &str, folder: Option<&str>) -> Result<Vec<(String, String, String)>, String> {
         let mut tree = sha.to_string();
         if let Some(folder) = folder {
@@ -678,8 +616,6 @@ impl Git {
     }
 }
 
-// ── fetching a plugin ─────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScannedMeta {
     pub id: Option<String>,
@@ -688,9 +624,6 @@ pub struct ScannedMeta {
     pub version: Option<String>,
 }
 
-/// Best-effort, static read of the default export's `id`, `name`,
-/// `description` and `version` string literals. Nothing is evaluated. The
-/// loader still checks `plugin.id` equals the folder name.
 pub fn scan_meta(source: &str) -> ScannedMeta {
     let start = ["export default", "definePlugin("]
         .iter()
@@ -713,10 +646,7 @@ pub fn scan_meta(source: &str) -> ScannedMeta {
 
 pub struct Fetched {
     pub sha: String,
-    /// The branch or tag the commit was resolved from (for updates); `None`
-    /// for a pinned sha or the default branch.
     pub git_ref: Option<String>,
-    /// Folder inside the repository that holds `plugin.js`; `None` = root.
     pub subdir: Option<String>,
     pub files: Vec<(String, Vec<u8>)>,
     pub meta: ScannedMeta,
@@ -737,9 +667,6 @@ fn file_name_ok(name: &str) -> bool {
         )
 }
 
-/// Resolve `url` (+ optional ref/folder) to one commit and read the plugin
-/// folder's regular files. Symlinks, submodules, sub-folders and any
-/// `.codemux-plugin.json` in the repository are skipped.
 pub fn fetch_plugin(
     git: &Git,
     fetch_url: &str,
@@ -753,8 +680,6 @@ pub fn fetch_plugin(
         super::require_bounded_network_git_install()?;
     }
     git.set_origin(fetch_url)?;
-    // `/tree/<ref>/<folder>`: the ref may itself contain slashes, so pick the
-    // longest remote ref that prefixes it (a leading sha also works).
     let (want, subdir): (String, Option<String>) = match (tree, want) {
         (Some(tree), None) => {
             let first = tree.split('/').next().unwrap_or("");
@@ -782,7 +707,6 @@ pub fn fetch_plugin(
     git.check_on_branch_or_tag(fetch_url, &sha)?;
     let git_ref = (!is_sha(&want) && want != "HEAD").then(|| want.clone());
 
-    // Which folder holds plugin.js: the given one, else root, else codemux/.
     let candidates: Vec<Option<String>> = match &subdir {
         Some(s) => vec![Some(s.clone())],
         None => vec![None, Some("codemux".into())],
@@ -800,8 +724,6 @@ pub fn fetch_plugin(
         None => format!("No {ENTRY_FILE} at the repository root or in codemux/"),
     })?;
 
-    // Regular files only (100644 / 100755), never links (120000), trees or
-    // submodules (160000), and never a marker the repository brought along.
     let files: Vec<(String, String)> = entries
         .into_iter()
         .filter(|(mode, _, name)| (mode == "100644" || mode == "100755") && name != MARKER_FILE)
@@ -828,8 +750,6 @@ pub fn fetch_plugin(
     Ok(Fetched { sha, git_ref, subdir: folder, files, meta })
 }
 
-// ── writing ───────────────────────────────────────────────────────────
-
 fn unique_suffix() -> String {
     format!(
         "{}{}",
@@ -841,7 +761,6 @@ fn unique_suffix() -> String {
     )
 }
 
-/// What already sits at `<root>/<id>`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Existing {
     None,
@@ -864,15 +783,9 @@ pub fn existing(root: &Path, id: &str) -> Result<Existing, String> {
     }
 }
 
-/// An install replaces `installed` only as its update: the same catalog entry,
-/// or a Git install of the same repository. The id comes from the fetched
-/// plugin, so another repository declaring it must not take over the folder,
-/// and with it the user's on/off decision.
 pub fn check_replacement(id: &str, installed: &InstallMarker, marker: &InstallMarker) -> Result<(), String> {
     let same = match (installed.source.as_str(), marker.source.as_str()) {
-        // The catalog vouches for its entry even if the entry's repository moves.
         ("catalog", "catalog") => installed.catalog_id.is_some() && installed.catalog_id == marker.catalog_id,
-        // GitHub owner and repository names are case-insensitive.
         ("git", "git") => installed.repo.eq_ignore_ascii_case(&marker.repo),
         _ => false,
     };
@@ -891,9 +804,6 @@ pub fn check_replacement(id: &str, installed: &InstallMarker, marker: &InstallMa
     ))
 }
 
-/// Write `files` + marker into a staging folder and swap it over
-/// `<root>/<id>`. Refuses to replace a Local folder, a linked folder (the
-/// user's own code) or an install from another source.
 pub fn write_install(
     root: &Path,
     id: &str,
@@ -949,14 +859,11 @@ pub fn write_install(
     Ok(())
 }
 
-/// Tidy what an interrupted install left: drop staging folders, and put a
-/// backup back when its plugin folder is missing (else drop the backup).
 pub fn recover(root: &Path) {
     let Ok(read) = std::fs::read_dir(root) else { return };
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let path = entry.path();
-        // Never follow a link while tidying.
         let is_dir = std::fs::symlink_metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
         if !is_dir {
             continue;
@@ -978,8 +885,6 @@ pub fn recover(root: &Path) {
     }
 }
 
-/// The folder id for a git install: the plugin's own id when the source
-/// names one, else the repository name made into a valid id.
 pub fn folder_id(meta: &ScannedMeta, repo_name: &str) -> Result<String, String> {
     if let Some(id) = &meta.id {
         return Ok(id.clone());
@@ -1044,7 +949,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn plugin_file_names_reject_windows_prefixes() {
-        // A drive-relative name replaces the staging path even without a slash.
         assert_eq!(
             Path::new(r"C:\plugins\.staging-hello").join("d:evil.js"),
             Path::new("d:evil.js")
