@@ -36,6 +36,7 @@ pub struct EffectReceipt {
     pub core_tool: Option<String>,
     #[serde(default)]
     pub core_args: Option<Value>,
+    /// Additional grants used to produce the effect must also hold on recovery.
     #[serde(default)]
     pub required_capabilities: Vec<String>,
 }

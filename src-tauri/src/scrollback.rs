@@ -109,6 +109,8 @@ pub fn meta_path_for(workspace_id: &str, pane_id: &str) -> PathBuf {
     meta_path(workspace_id, pane_id)
 }
 
+/// Tighten only the directory held by this handle, never a symlink target.
+/// Existing directories that cannot be chmodded remain usable.
 fn tighten_open_dir(dir: &Dir, path: &Path) {
     #[cfg(unix)]
     {
@@ -198,6 +200,8 @@ fn open_workspace_dir(base: &Dir, workspace_id: &str, create: bool) -> std::io::
     Ok(dir)
 }
 
+/// Replace a file through the opened workspace directory. The temporary
+/// file is created 0600, and rename replaces a symlink itself if one exists.
 fn write_private(dir: &Dir, name: &str, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let temp = format!(".{name}.{}.tmp", uuid::Uuid::new_v4());

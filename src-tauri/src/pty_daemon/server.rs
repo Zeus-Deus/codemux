@@ -327,6 +327,8 @@ pub async fn run(socket_path: PathBuf) -> Result<(), String> {
                 if since.elapsed() < IDLE_REAP {
                     continue;
                 }
+                // Re-check under the lock right before exit — never reap a
+                // daemon that just gained a session between the poll and now.
                 if !reaper_state.lock().await.is_idle() {
                     idle_since = None;
                     continue;

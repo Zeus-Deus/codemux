@@ -190,6 +190,10 @@ pub(crate) fn peer_ancestry(pid: u32) -> PeerAncestry {
     { let _ = pid; PeerAncestry::Unattested }
 }
 
+/// Git, gh and glab can run repository-controlled hooks or helpers. Their
+/// launch helpers add the agent marker, but `Command::output()` hides their
+/// pid from registration. The marker on a live ancestor can rule out owner
+/// access; it is self-asserted and cannot grant agent write access.
 fn source_control_process(name: &str) -> bool {
     matches!(name.trim().to_ascii_lowercase().as_str(), "git" | "git.exe" | "gh" | "gh.exe" | "glab" | "glab.exe")
 }

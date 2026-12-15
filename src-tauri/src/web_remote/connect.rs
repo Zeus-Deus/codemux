@@ -819,6 +819,10 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
     if crate::control::control_server_reachable() {
         return run_connect_live(opts).await;
     }
+    // Do not prompt for credentials when a backend owns this layout but has
+    // not yet opened its control socket. Credential verification can take long
+    // enough for a backend to start, so save nothing until ownership is checked
+    // again. Never hold the blocking layout lock across the API await.
     let db = {
         let _layout_lock = require_stopped_connect_owner()?;
         crate::database::init_database()?
@@ -1257,6 +1261,8 @@ async fn disconnect_live(
     }
     relay_off_confirmed(&resp.data.unwrap_or(Value::Null))?;
     let service_supported = unsupported_reason(host).is_none();
+    // The unit was idle when routed here. Never stop one that started since:
+    // that needs its own authorized `connect off`.
     let service_removed = match (service_supported, host) {
         (true, Some(host)) if unit_running(host)? => {
             return Err(format!("From-anywhere access is off, but {UNIT_NAME} started meanwhile and was left as it is. {MANAGED_RERUN}"));

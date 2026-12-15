@@ -41,6 +41,8 @@ pub fn write(path: &Path, manifest: &Manifest) -> Result<(), String> {
     let payload = serde_json::to_vec_pretty(manifest)
         .map_err(|e| format!("serialise manifest: {e}"))?;
 
+    // The unique 0600 file and final rename are both relative to the same
+    // verified directory handle. A stale legacy temp symlink is never opened.
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
     use cap_std::fs::{OpenOptions, OpenOptionsExt};
     use std::io::Write;

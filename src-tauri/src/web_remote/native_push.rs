@@ -83,6 +83,9 @@ pub struct Notice {
     pub data: BTreeMap<String, String>,
 }
 
+/// Only an https relay, or plain http on loopback for local development.
+/// The phone supplies the handle but never the URL: the desktop posts only to
+/// the relay its owner configured, so a paired client can't aim it elsewhere.
 pub fn normalize_relay_url(raw: &str) -> Option<String> {
     let url = reqwest::Url::parse(raw.trim()).ok()?;
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));

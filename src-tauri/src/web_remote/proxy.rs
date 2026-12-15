@@ -404,6 +404,9 @@ pub(crate) async fn forward(
         _ => format!("/api/{rest}"),
     };
 
+    // The daemon requires a same-origin Origin for command POSTs. This
+    // trusted, authenticated proxy supplies its own loopback origin instead
+    // of forwarding the remote client's origin or credentials.
     let mut head = format!(
         "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nX-Codemux-Browser-Token: {}\r\n",
         method.as_str(),

@@ -802,6 +802,8 @@ async fn ws_upgrade<R: Runtime>(
         None => return (StatusCode::UNAUTHORIZED, "invalid or expired ticket").into_response(),
     };
 
+    // Re-validate at upgrade time: the session may have been revoked (or
+    // its approval withdrawn) in the 30s the ticket was valid.
     if !session_active(&app, &session_id) {
         return (StatusCode::FORBIDDEN, "session not active").into_response();
     }

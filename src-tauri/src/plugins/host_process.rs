@@ -194,6 +194,8 @@ impl Process {
     fn kill(&mut self) -> Result<(), String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(group) = self.group {
+            // Check ownership before signalling. WNOWAIT leaves the leader
+            // unreaped, so neither its PID nor process-group id can be reused.
             let observed = observe_leader(group);
             if observed
                 .as_ref()

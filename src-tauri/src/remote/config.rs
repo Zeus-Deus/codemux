@@ -105,8 +105,16 @@ fn verify_private_dir_with_default(
     use std::io::{Error, ErrorKind};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+    // SQLite opens the registry and its WAL by pathname. A private leaf is
+    // insufficient if another user can replace an ancestor between this
+    // check and SQLite's open. Walk every symlink hop, including targets
+    // hidden by later symlinks, before using that pathname.
     ensure_stable_ancestors(dir)?;
 
+    // Check and, for a nonwritable known default only, chmod the opened
+    // directory.
+    // Resolve the final component relative to its parent without following
+    // a symlink, including when the supplied path has a trailing separator.
     let normalized: PathBuf = dir.components().collect();
     let name = normalized.file_name().ok_or_else(|| {
         Error::new(
@@ -137,6 +145,9 @@ fn verify_private_dir_with_default(
                 dir.display()
             )));
         }
+        // A formerly readable default root is safe to tighten when its
+        // parent is stable. A writable one could contain planted entries,
+        // so it needs user inspection before any automatic migration.
         if meta.permissions().mode() & 0o022 != 0 {
             return Err(Error::new(ErrorKind::PermissionDenied, format!(
                 "default state directory {} was writable by other users; do not reuse it. Stop the remote service through its service manager, isolate the old directory, and start with a fresh private state directory. Migrate only trusted workspace records; see https://github.com/Zeus-Deus/codemux/blob/main/docs/security/remote-state-recovery.md",
@@ -196,6 +207,8 @@ fn ensure_stable_ancestors(dir: &std::path::Path) -> std::io::Result<()> {
                 next = Some(resolved);
                 break;
             }
+            // A sticky directory protects an entry owned by this user (or
+            // root), as /tmp does for a user-owned temporary directory.
             if !components.as_path().as_os_str().is_empty()
                 && meta.is_dir()
                 && meta.mode() & 0o022 != 0

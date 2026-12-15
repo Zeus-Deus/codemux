@@ -86,6 +86,8 @@ pub struct ChannelRouter {
 impl ChannelRouter {
     fn alloc(&self, client_cb: u32, conn_id: u64, out: OutboundTx, raw_bytes: bool) -> Option<u32> {
         let mut routes = self.routes.lock().unwrap();
+        // Teardown trips the close signal before removing routes. Check it
+        // under the route lock so a racing invoke cannot add a route afterward.
         if out.is_closed() {
             return None;
         }
@@ -292,6 +294,8 @@ pub async fn dispatch_invoke<R: Runtime>(
         let _ = out.send(err_text(id, reason));
         return;
     }
+    // Identity is diagnostic, never authority; the server-issued connection id
+    // disambiguates even clients that supply the same label. Never log args.
     let client = args_map
         .remove("__remoteClientId")
         .and_then(|v| v.as_str().map(str::to_owned))
@@ -344,6 +348,8 @@ pub async fn dispatch_invoke<R: Runtime>(
     let worker_app = app.clone();
     let worker_out = out.clone();
     let _ = tokio::task::spawn_blocking(move || {
+        // A detached worker may have waited for a blocking slot after the
+        // dispatcher admitted it. Recheck before starting native work.
         if !worker_out.can_invoke(&worker_app) {
             return;
         }
@@ -426,6 +432,9 @@ pub(super) fn redact_remote_mcp_row(row: &mut Value) {
     }
 }
 
+/// The host's redacted config still carries pass-through `raw` fields from
+/// provider files. Send only fields the paired UI needs, and hide the entire
+/// command rather than trying to recognize every secret-bearing argument.
 fn redact_remote_mcp_config(row: &mut Value) {
     if let Some(config) = row.as_object_mut() {
         config.retain(|key, _| {

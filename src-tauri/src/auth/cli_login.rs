@@ -81,6 +81,7 @@ impl LoginError {
     }
 }
 
+// External: Distinct login rejections from Better Auth can disclose whether an account exists.
 pub(crate) fn classify_api_error(error: AuthApiError) -> LoginError {
     match error {
         AuthApiError::Transport(detail) => LoginError::Network(detail),

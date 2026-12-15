@@ -123,6 +123,9 @@ fn current_user_dacl() -> io::Result<Vec<u16>> {
         slice::from_raw_parts(sid_text, length)
     };
 
+    // Set the owner explicitly because an elevated token's default owner can
+    // be an administrator group. The protected DACL grants only the current
+    // user access, including creation of subsequent server instances.
     let mut dacl: Vec<u16> = "O:".encode_utf16().collect();
     dacl.extend_from_slice(sid);
     dacl.extend("D:P(A;;GA;;;".encode_utf16());

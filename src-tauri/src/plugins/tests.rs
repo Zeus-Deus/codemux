@@ -102,6 +102,22 @@ fn entry_symlink_escaping_the_folder_is_refused() {
 
 #[cfg(unix)]
 #[test]
+fn linked_plugin_entry_cannot_escape_its_checkout() {
+    let root = tempfile::tempdir().unwrap();
+    let checkout = tempfile::tempdir().unwrap();
+    let outside = root.path().join("secret.js");
+    fs::write(&outside, "secret").unwrap();
+    std::os::unix::fs::symlink(checkout.path(), root.path().join("linked")).unwrap();
+    std::os::unix::fs::symlink(outside, checkout.path().join(ENTRY_FILE)).unwrap();
+
+    assert_eq!(
+        paths::contained_entry(root.path(), "linked"),
+        Err(paths::PluginPathError::Outside("linked".into()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn linked_plugin_folder_is_readable_and_removal_unlinks_only() {
     let tmp = tempfile::tempdir().unwrap();
     let checkout = tempfile::tempdir().unwrap();

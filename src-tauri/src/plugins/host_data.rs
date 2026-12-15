@@ -270,6 +270,8 @@ fn execute_at(app_data: &Path, plugin: &str, operation: FsOperation) -> Result<V
             temp.write_all(contents.as_bytes())
                 .map_err(|e| e.to_string())?;
             temp.as_file().sync_all().map_err(|e| e.to_string())?;
+            // Persist renames the temporary file over the destination atomically.
+            // It never opens the destination, so a link cannot redirect the write.
             data_path(&dir, &name)?;
             persist_data_file(temp, &path)?;
             Ok(json!(external_path(&path)))

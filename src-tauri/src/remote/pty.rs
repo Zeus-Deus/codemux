@@ -7,6 +7,8 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use uuid::Uuid;
 
+/// Keep the child owned through partial spawn failures and terminal teardown.
+/// `portable_pty::Child` itself does not terminate or reap on drop.
 struct PtyChild(Box<dyn portable_pty::Child + Send + Sync>);
 
 impl PtyChild {
@@ -237,6 +239,7 @@ impl PtyManager {
     }
 
     pub fn close(&self, terminal_id: &str) -> Result<(), PtyError> {
+        // Release the manager lock before process termination can block.
         let mut slot = self.slots.lock().unwrap()
             .remove(terminal_id)
             .ok_or_else(|| PtyError::NotFound(terminal_id.to_string()))?;
@@ -451,6 +454,7 @@ mod tests {
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 unsafe {
+                    // SAFETY: Once close reaps the child, the OS can reuse its PID for another process.
                     if libc::waitpid(self.0 as i32, std::ptr::null_mut(), libc::WNOHANG) == 0 {
                         libc::kill(self.0 as i32, libc::SIGKILL);
                         libc::waitpid(self.0 as i32, std::ptr::null_mut(), 0);

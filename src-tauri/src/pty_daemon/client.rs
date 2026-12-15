@@ -342,6 +342,9 @@ impl PtyDaemonClient {
         let operation = async {
             {
                 let mut writer = self.writer.lock().await;
+                // A cancelled peer write may have poisoned the stream while
+                // this request was waiting on the lock; re-check before
+                // appending a frame after its partial bytes.
                 if self.is_closed() {
                     return Err(PtyDaemonError::Closed);
                 }

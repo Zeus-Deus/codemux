@@ -42,6 +42,9 @@ pub fn contained_entry(root: &Path, id: &str) -> Result<PathBuf, PluginPathError
     let canonical_entry = entry
         .canonicalize()
         .map_err(|_| PluginPathError::Missing(id.to_string()))?;
+    // A plain folder must keep its entry inside the root. A linked folder
+    // (developer checkout) is the user's own explicit link: its target may
+    // live elsewhere, but the entry name may not escape that target.
     let is_link = std::fs::symlink_metadata(&dir)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false);
@@ -60,6 +63,7 @@ pub fn contained_entry(root: &Path, id: &str) -> Result<PathBuf, PluginPathError
     Ok(canonical_entry)
 }
 
+/// Remove `<root>/<id>`. A symlinked folder is unlinked, never its target.
 pub fn remove_plugin_dir(root: &Path, id: &str) -> Result<(), String> {
     let dir = plugin_dir(root, id).map_err(|e| e.to_string())?;
     let canonical_root = root
@@ -77,6 +81,7 @@ pub fn remove_plugin_dir(root: &Path, id: &str) -> Result<(), String> {
     if meta.file_type().is_symlink() {
         #[cfg(windows)]
         {
+            // A directory junction/symlink on Windows is removed with remove_dir.
             return std::fs::remove_dir(&dir)
                 .or_else(|_| std::fs::remove_file(&dir))
                 .map_err(|e| format!("Cannot remove plugin link: {e}"));

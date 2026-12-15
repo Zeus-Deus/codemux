@@ -450,11 +450,14 @@ fn evaluate_grant(
     if resp.node_id.as_deref().unwrap_or_default() != own_node_id {
         return Err(AccountHandshakeReject::WrongNode);
     }
+    // The grant's account must be the desktop's own signed-in account. Signed
+    // out (own_user_id None) → nothing to match → reject.
     let uid = resp.user_id.as_deref().unwrap_or_default();
     match own_user_id {
         Some(own) if !own.is_empty() && own == uid => {}
         _ => return Err(AccountHandshakeReject::WrongAccount),
     }
+    // A verified grant must be bound to the dial's nonempty nonce.
     if presented_nonce.is_empty() || resp.nonce.as_deref() != Some(presented_nonce) {
         return Err(AccountHandshakeReject::NonceMismatch);
     }
@@ -754,6 +757,9 @@ fn open_private_key_dir(parent: &Path) -> Result<std::fs::File, String> {
     open_key_dir(parent, KeyDirAccess::PrivateCreate)
 }
 
+/// An open directory entry is not durable until its containing directory is
+/// synced. Reopen the validated handle for directory I/O; O_PATH/O_SEARCH
+/// traversal handles themselves cannot be fsynced.
 #[cfg(unix)]
 fn sync_pinned_key_parent(parent: &std::fs::File) -> Result<(), String> {
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -1089,6 +1095,9 @@ fn open_key_dir_with_parents(
             .set_permissions(std::fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("secure iroh key directory: {e}"))?;
     }
+    // Some filesystems acknowledge chmod without changing the effective
+    // mode. Never read or publish key material until the pinned directory
+    // reports the private mode we require.
     let secured = directory
         .metadata()
         .map_err(|e| format!("recheck iroh key directory permissions: {e}"))?;
@@ -1113,6 +1122,9 @@ fn open_key_dir_with_parents(
     Ok((directory, parents))
 }
 
+/// Open the fixed private child relative to the validated app-data root.
+/// App-data root relocations remain supported, but this child cannot redirect
+/// identity reads or writes to a different root.
 #[cfg(unix)]
 fn open_private_child_dir(
     root: &std::fs::File,
@@ -1255,6 +1267,7 @@ fn persist_secret_key_in_with_sync(
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+    // Refuse hardlinked or symlinked legacy entries before replacing them.
     drop(open_private_key_file(directory, true)?);
     let sealed = crate::auth::encrypt_data(&key.to_bytes())?;
     let key_name = std::ffi::CString::new(KEY_FILE).expect("static key filename has no NUL");
@@ -2680,6 +2693,11 @@ pub(crate) async fn start_locked<R: Runtime>(
         }
     }
 
+    // Relay (or remote access) may have been switched off while the bind was
+    // in flight. Check and install under one config-lock hold: every disable
+    // writes the config before `stop` takes the endpoint, so either that stop
+    // sees this install or this check sees the disable. The accept loop starts
+    // only once installed, so an unwanted endpoint never accepts anything.
     let node_id = endpoint.id().to_string();
     let installed = {
         let cfg = shared.config.lock().unwrap();

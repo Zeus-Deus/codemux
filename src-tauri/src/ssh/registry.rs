@@ -214,6 +214,8 @@ impl CleanupDaemonTunnel {
     pub(crate) async fn start(workspace_id: &str, ssh_target: &str) -> Result<Self, PtyDaemonError> {
         let key = format!("terminal-cleanup:{}", uuid::Uuid::new_v4());
         let mut supervisors = registry().await.lock().await;
+        // Register without an await after spawning so cancellation cannot
+        // leave a live tunnel outside the app's shutdown registry.
         let supervisor = TunnelSupervisor::spawn(
             ssh_target.to_string(),
             workspace_id,

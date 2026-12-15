@@ -66,6 +66,9 @@ impl SyncSession<'_> {
 }
 
 pub async fn try_sync_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+    // Queue before reading the token: a run that waited out a sign-out
+    // or account switch must sync whoever is signed in now, not upload
+    // the new account's devices with the old account's token.
     let _queued = SYNC_LOCK.lock().await;
     let db = app.state::<DatabaseStore>();
     let auth = app.state::<AuthState>();

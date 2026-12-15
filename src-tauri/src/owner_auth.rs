@@ -187,6 +187,10 @@ pub(crate) fn remove_verifier_in(dir: &Path) -> Result<bool, String> {
     }
 }
 
+/// What a request's owner access rests on, captured when the request is
+/// authorized. A lock change re-checks it under the same guard that applies
+/// the change, so authorization from a lock state that has since changed
+/// cannot overwrite or remove a newer verifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerGrant {
     None,

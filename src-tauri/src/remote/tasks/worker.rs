@@ -112,6 +112,8 @@ pub(super) async fn execute_claimed(
             Some(error),
         ),
     };
+    // Never expose Cancelled (or Completed) while an owned provider is still
+    // alive. Ok from stop_session acknowledges teardown of its own subprocess.
     let stop = if startup_attempted {
         tokio::time::timeout(Duration::from_secs(15), provider.stop_session(thread)).await
     } else {

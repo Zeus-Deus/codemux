@@ -93,6 +93,8 @@ export function createPushRelay(options: PushRelayOptions): PushRelay {
     }
   }
 
+  /** `send` is the key desktops hold; `manage` is the phone's own. A
+   *  desktop must never be able to redirect the device to another token. */
   async function authorize(request: Request, deviceId: string, key: "send" | "manage"): Promise<DeviceRecord> {
     const match = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") ?? "");
     if (!match) throw unauthorized();

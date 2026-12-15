@@ -113,6 +113,7 @@ pub struct PluginHostCall {
     pub context: Option<Value>,
     pub method: String,
     pub input: Value,
+    /// Check again at the effect boundary; spawned work must not outlive this signal.
     pub cancellation: RuntimeCancellation,
 }
 pub type PluginHostCallback = Arc<
@@ -280,6 +281,7 @@ impl PluginSupervisor {
             _=slot.revoked.cancelled()=>return Err(PluginRuntimeError::new("stale_generation","Plugin generation was revoked")),
             guard=slot.process.lock()=>guard,
         };
+        // Dropping the caller future must also kill a spinning worker, not merely release its lock.
         let mut process = WorkerLease {
             guard,
             completed: false,
@@ -583,6 +585,8 @@ impl WorkerProcess {
         type HostResponse = Pin<Box<dyn Future<Output = (String, Result<Value>)> + Send>>;
         let mut pending: FuturesUnordered<HostResponse> = FuturesUnordered::new();
         loop {
+            // Keep reading results while host calls run. A forgotten promise must lose authority
+            // when its handler returns, rather than keeping a host service alive until deadline.
             let message = tokio::select! {biased;
                 message=self.next()=>message?,
                 Some((call_id,result))=pending.next(),if !pending.is_empty()=>{

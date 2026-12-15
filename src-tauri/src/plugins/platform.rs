@@ -116,6 +116,7 @@ impl PlatformService {
             record.generation = generation.into();
             record.manifest = manifest;
             record.digest = digest.into();
+            // Never silently grant new capabilities during a package update.
             let requested = record.manifest.requested_capabilities();
             record
                 .grants
@@ -227,6 +228,7 @@ impl PlatformService {
             Ok(record)
         }
     }
+    /// Publish authority and its generation together, only after the entire change validates.
     pub(crate) fn update_authority(
         &self,
         id: &str,
@@ -321,6 +323,8 @@ impl PlatformService {
             return Err("invalid_input: Host arguments must be a bounded JSON object".into());
         }
         platform_authority::assert_active(&self.store.read(&caller.installation_id)?, caller)?;
+        // A stale first caller after restart must not seed the watch registry
+        // with revoked authority and prevent the current generation from running.
         let mut generation = self.subscribe_generation(caller)?;
         if *generation.borrow() != caller.generation {
             return Err("stale_generation: Plugin authority was revoked".into());
@@ -420,6 +424,7 @@ impl PlatformService {
             .or(setting.default.clone())
             .unwrap_or(Value::Null))
     }
+    /// A transport must establish settings-management authority before calling this admin method.
     pub fn update_settings(
         &self,
         id: &str,

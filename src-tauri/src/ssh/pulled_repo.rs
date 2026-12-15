@@ -1,3 +1,5 @@
+// External: Git can run hooks and helpers from a pulled repository. Sanitize the staged tree before publishing it.
+
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
@@ -80,6 +82,9 @@ impl Namespace {
         }
     }
 
+    /// Resolve an absolute published path the way the kernel will once the
+    /// tree is published, symlinks and `..` included, and return where the
+    /// result is stored now. `None` when some component does not exist.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         const MAX_LINKS: usize = 40;
         let mut todo: Vec<OsString> = Vec::new();
@@ -202,6 +207,10 @@ impl Scan<'_> {
         }
     }
 
+    /// Follow a non-directory `.git` entry in `parent`: the directory a
+    /// symlink resolves to, or the path a gitfile names. Git resolves a
+    /// relative gitfile path against the directory holding `.git`, even
+    /// through a symlink.
     fn follow_dot_git(&mut self, parent: &Path) {
         let parent = self.names.published_name(parent);
         let entry = parent.join(".git");
@@ -542,6 +551,10 @@ fn process_exists(pid: u32) -> bool {
     signalled == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
+/// Remove `path` and everything below it, without following symlinks. The
+/// transfer keeps the host's directory modes, so directories are opened up
+/// first; files are only unlinked, never modified, since a staged file can
+/// share its inode with a file in the destination.
 fn remove_tree(path: &Path) -> std::io::Result<()> {
     let mut pending = vec![path.to_path_buf()];
     while let Some(dir) = pending.pop() {

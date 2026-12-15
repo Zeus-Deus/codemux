@@ -422,6 +422,10 @@ fn api_transport(base: &str) -> Result<ApiTransport, String> {
     }
 }
 
+/// Build a client for account credentials and bearer tokens. Loopback HTTP
+/// must connect directly: an inherited proxy could otherwise see the secret.
+/// Pin `localhost` to loopback addresses so name resolution cannot change that.
+/// Redirects are disabled because a later hop has not passed the URL policy.
 pub(crate) fn api_client(base: &str) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     match api_transport(base)? {

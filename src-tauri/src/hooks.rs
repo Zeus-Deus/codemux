@@ -175,6 +175,8 @@ fn parse_hook_request(request: &str, token: &str) -> Result<HookEvent, &'static 
 }
 
 fn apply_hook_event<R: Runtime>(app: &AppHandle<R>, event: HookEvent) {
+    // The captured ID later becomes a shell argument. Accept only a plain
+    // token even from an authenticated notifier.
     if crate::session_adapters::is_safe_capture(&event.agent_session_id) {
         let state: tauri::State<'_, AppStateStore> = app.state();
         if state.set_terminal_adapter_capture(
@@ -585,6 +587,8 @@ fn write_active_hook_endpoint_in(hooks_dir: &Path, address: &str, token: &str) -
     Some(path)
 }
 
+/// A snapshot pins a symlink's target once and detects intervening edits before
+/// replacing it. The final comparison is best-effort, not a filesystem CAS.
 struct HookFile {
     path: PathBuf,
     original: Option<Vec<u8>>,
@@ -1453,6 +1457,8 @@ fn install_opencode_plugin_in(
     match major {
         Some(1) => write_hook_artifact(&legacy_path, &legacy, false),
         Some(2) => {
+            // Retire only our exact legacy bytes, after confirming the replacement
+            // is on disk. Never follow a symlink or remove a customized plugin.
             let old_endpoint = Path::new(active_port_path).with_file_name("active-port");
             let old_endpoint_literal = serde_json::to_string(&old_endpoint.to_string_lossy()).ok()?;
             let pre_auth_legacy = OPENCODE_PLUGIN_TEMPLATE

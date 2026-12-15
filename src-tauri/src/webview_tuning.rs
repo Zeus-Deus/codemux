@@ -154,6 +154,7 @@ pub fn preferred_gdk_backend(
     }
 }
 
+// SAFETY: Call during single-threaded startup, before GTK or Tauri can read the process environment.
 #[cfg(target_os = "linux")]
 pub fn configure_gdk_backend_env() {
     if let Some(value) = std::env::var_os(GDK_BACKEND_OVERRIDE_ENV) {

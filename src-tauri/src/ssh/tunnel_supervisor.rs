@@ -227,6 +227,8 @@ async fn run_supervisor(
                 eprintln!("[tunnel-supervisor] ssh exited; will reconnect");
             }
             Err(reason) => {
+                // A live SSH won't close stderr. Kill and reap it before
+                // collecting diagnostics so a startup timeout can retry.
                 if let Err(error) = child.kill().await {
                     eprintln!("[tunnel-supervisor] failed to stop ssh: {error}");
                 }

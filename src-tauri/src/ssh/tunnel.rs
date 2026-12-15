@@ -155,6 +155,7 @@ fn build_forward_argv(
         "ServerAliveCountMax=3".into(),
         "-o".into(),
         "ExitOnForwardFailure=yes".into(),
+        // Rebind a stale socket only inside our private local directory.
         "-o".into(),
         "StreamLocalBindUnlink=yes".into(),
         "-o".into(),

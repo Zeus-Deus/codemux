@@ -123,6 +123,9 @@ impl From<PtyDaemonError> for ConnectFailure {
 enum AdoptOutcome {
     Adopted(Arc<PtyDaemonClient>),
     NoUsableDaemon,
+    /// The pid is alive and its socket accepted our dial, but the handshake
+    /// never completed. The daemon still owns every shell; a replacement
+    /// would steal its socket + manifest and strand those shells forever.
     Unresponsive(PtyDaemonError),
 }
 

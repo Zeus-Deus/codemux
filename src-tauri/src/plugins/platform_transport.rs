@@ -307,6 +307,8 @@ impl PluginPlatform {
         self.packages.verify(digest)?;
         let old = self.service.store.read(id)?;
         let restore = meta.pending_configuration.clone();
+        // Reject stale/invalid choices atomically before stopping code or changing review state.
+        // The durable hold also makes every partial promotion failure unavailable on restart.
         self.begin_transition(id, params)?;
         if old.digest != digest {
             meta.previous = Some(PreviousConfiguration::capture(meta.current.clone(), &old));
@@ -542,6 +544,8 @@ impl PluginPlatform {
                 {
                     return Err("invalid_input: Thread and project context disagree".into());
                 }
+                // Explicit target context is caller-supplied presentation data, not
+                // a grant or source identity. Enrich it only with readable metadata.
                 if readable {
                     object.insert("projectId".into(), json!(project));
                     self.add_lineage(app, &context_owner, &thread, object);
@@ -1130,6 +1134,8 @@ fn read_result_images(directory: &Path, images: &Value) -> Result<Value, String>
     Ok(json!(output))
 }
 
+/// Resolve each component relative to an already-open private directory. A worker
+/// swapping an intermediate directory for a symlink cannot redirect the read.
 #[cfg(unix)]
 fn open_private_image(root: &Path, relative: &str) -> Result<std::fs::File, String> {
     use std::{
@@ -1214,6 +1220,7 @@ fn changed<R: Runtime>(app: &AppHandle<R>, id: &str) {
     );
 }
 
+/// Native callers pass established identity. The JSON request never carries authority.
 pub fn request<'a, R: Runtime>(
     app: &'a AppHandle<R>,
     caller: ControlCaller,
