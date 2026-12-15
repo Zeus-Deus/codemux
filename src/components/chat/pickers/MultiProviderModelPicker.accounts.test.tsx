@@ -168,9 +168,13 @@ it("on a started chat, choosing another account moves it, but not while a turn r
   fireEvent.click(other);
   expect(switchThread).not.toHaveBeenCalled();
   fireEvent.keyDown(document, { key: "Tab" });
-  act(() => other.focus());
-  expect(other).toHaveFocus();
-  expect(other).toHaveAccessibleDescription(/Accounts can be switched once this turn finishes/);
+  try {
+    act(() => other.focus());
+    expect(other).toHaveFocus();
+    expect(other).toHaveAccessibleDescription(/Accounts can be switched once this turn finishes/);
+  } finally {
+    fireEvent.pointerDown(document);
+  }
 });
 
 it("the rail's settings button opens Settings → Providers", async () => {

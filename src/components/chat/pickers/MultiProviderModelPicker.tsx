@@ -410,11 +410,9 @@ export function MultiProviderModelPicker({
       (p) => rowsByProvider[p.kind] ?? [],
     );
     const base = trimmed
-      ?
-        allRows.filter((row) => matchesQuery(row, trimmed))
+      ? allRows.filter((row) => matchesQuery(row, trimmed))
       : railKey === "favorites"
-        ?
-          allRows.filter((row) =>
+        ? allRows.filter((row) =>
             favoritesSet.has(pickerFavoriteKey(row.provider, row.model.id)),
           )
         : (rowsByProvider[railKey] ?? []);
@@ -660,6 +658,7 @@ export function MultiProviderModelPicker({
             <ChevronDown size={16} aria-hidden />
           </button>
         )}
+        {/* External: Bare fr tracks have an automatic minimum that lets long model names widen the grid. */}
         <div className="grid h-80 min-h-40 shrink grid-cols-[minmax(0,2fr)_minmax(0,5fr)] grid-rows-[minmax(0,1fr)] gap-x-1.5 overflow-hidden">
           <ProviderRail
             providers={railProviders}

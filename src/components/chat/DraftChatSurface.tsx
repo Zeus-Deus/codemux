@@ -433,8 +433,7 @@ function DraftChatSurfaceInner({
                 target: { kind: "project", projectPath: ws.project_root },
                 hostId: ws.host_id,
               }
-            :
-              { ...currentDraft, checkoutMode: "current" };
+            : { ...currentDraft, checkoutMode: "current" };
       }
     }
 
