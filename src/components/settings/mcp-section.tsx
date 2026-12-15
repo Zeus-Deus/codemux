@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { listen } from "@tauri-apps/api/event";
@@ -95,7 +96,7 @@ function OutboundMcpSection({ projectRoot }: Props) {
     try {
       const result = await listMcpServers(projectRoot);
       setServers(result);
-      await syncToBackend();
+      if (!isRemoteClient()) await syncToBackend();
       await primeMcpRuntime(projectRoot);
     } catch (err) {
       setError(String(err));
@@ -139,7 +140,9 @@ function OutboundMcpSection({ projectRoot }: Props) {
     <div>
       <SectionHeader
         title="MCP servers"
-        description="Model Context Protocol servers expose tools to your agent. Configured servers start when needed; plugin servers start when their plugin registers them. Toggle a row off to stop it. Servers defined in a project's own files start only after you approve them. OpenCode 1.x chats receive no Codemux MCP tools; use OpenCode 2.x for approved project servers."
+        description={isRemoteClient()
+          ? "See which tools are available to your agents. Manage servers and approve project configurations on the desktop."
+          : "Model Context Protocol servers expose tools to your agent. Configured servers start when needed; plugin servers start when their plugin registers them. Toggle a row off to stop it. Servers defined in a project's own files start only after you approve them. OpenCode 1.x chats receive no Codemux MCP tools; use OpenCode 2.x for approved project servers."}
         action={
           <Button
             variant="outline"
@@ -301,7 +304,8 @@ function ServerRow({
   const approval =
     runtime?.status.kind === "needsApproval" && !disabled ? runtime.status : null;
   // Paired devices get no fingerprint: approving happens on the host.
-  const approveFingerprint = approval?.fingerprint ?? null;
+  const remote = isRemoteClient();
+  const approveFingerprint = remote ? null : approval?.fingerprint ?? null;
 
   const reportFailure = (verb: "start" | "stop" | "restart" | "approve") => (err: unknown) => {
     console.warn(`[mcp] ${verb} ${server.id} failed:`, err);
@@ -327,6 +331,7 @@ function ServerRow({
   return (
     <div
       className="group flex min-h-11 items-center gap-3 rounded-control px-2 py-1 transition-colors duration-100 hover:bg-sel"
+      data-mcp-server
       data-testid={`mcp-row-${server.id}`}
     >
       <Server
@@ -427,7 +432,7 @@ function ServerRow({
         View tools
       </Button>
       {/* Restart affordance for errored rows. Stays out of the way otherwise. */}
-      {runtime?.status.kind === "errored" && !isCodemuxSelf && (
+      {!remote && runtime?.status.kind === "errored" && !isCodemuxSelf && (
         <Button
           variant="ghost"
           size="sm"
@@ -439,8 +444,7 @@ function ServerRow({
           Restart
         </Button>
       )}
-      {/* Codemux always-on row: no toggle. Every other row: switch. */}
-      {!isCodemuxSelf && (
+      {!remote && !isCodemuxSelf && (
         <Switch
           checked={!disabled}
           onCheckedChange={handleToggle}

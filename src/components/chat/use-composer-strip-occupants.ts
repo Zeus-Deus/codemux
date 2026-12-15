@@ -532,10 +532,19 @@ export function queuedOccupant(
   return { kind: "queued", summary: rows[0], rows };
 }
 
+/**
+ * Approval occupant: the run is parked on a decision only the user can
+ * make. It leads the strip so a waiting run never passes for an idle one,
+ * even while the transcript is scrolled away from the card. A plain tool
+ * approval can be answered from a desktop row. On a narrow screen the
+ * command may be truncated, so the caller only supplies a jump to review.
+ * AskUserQuestion prompts are excluded: they already sit above the
+ * composer.
+ */
 export function approvalOccupant(
   messages: ChatViewItem[],
   handlers: {
-    onRespond: (requestId: string, decision: ApprovalDecision) => void;
+    onRespond?: (requestId: string, decision: ApprovalDecision) => void;
     onJump: (itemId: string) => void;
   },
 ): StripOccupant | null {
@@ -562,8 +571,9 @@ export function approvalOccupant(
       title: "Jump to the request in the thread",
       onClick: () => handlers.onJump(targetId),
     };
+    const respond = handlers.onRespond;
     const answerable =
-      tool !== undefined &&
+      respond !== undefined && tool !== undefined &&
       request.request_kind !== "plan" &&
       !isExactOptionPermission(request.payload);
     const detail = workflow
@@ -587,7 +597,7 @@ export function approvalOccupant(
             tone: "quiet",
             testId: "composer-strip-approval-deny",
             onClick: () =>
-              handlers.onRespond(request.request_id, {
+              respond(request.request_id, {
                 decision: "deny",
                 message: "User denied",
               }),
@@ -600,7 +610,7 @@ export function approvalOccupant(
             tone: "solid",
             testId: "composer-strip-approval-allow",
             onClick: () =>
-              handlers.onRespond(request.request_id, { decision: "allow" }),
+              respond(request.request_id, { decision: "allow" }),
           }
         : review,
     };

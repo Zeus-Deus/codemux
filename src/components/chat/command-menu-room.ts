@@ -2,6 +2,8 @@ import { useLayoutEffect, useState, type RefObject } from "react";
 
 const MENU_MARGINS_PX = 16;
 
+/** Desktop keeps a few rows visible even in a short pane. A touch
+ * viewport has to keep the very first result reachable. */
 const MIN_ROOM_PX = 120;
 
 const TITLE_BAR_SELECTOR = '[data-testid="floating-titlebar"]';
@@ -19,7 +21,8 @@ export function roomAbove(menu: HTMLElement): number | undefined {
   }
   const titleBar = document.querySelector(TITLE_BAR_SELECTOR);
   if (titleBar) clipTop = Math.max(clipTop, titleBar.getBoundingClientRect().bottom);
-  return Math.max(MIN_ROOM_PX, Math.floor(rect.top - clipTop - MENU_MARGINS_PX));
+  const floor = document.documentElement.hasAttribute("data-mobile") ? 44 : MIN_ROOM_PX;
+  return Math.max(floor, Math.floor(rect.top - clipTop - MENU_MARGINS_PX));
 }
 
 export function useRoomAbove(
@@ -32,18 +35,30 @@ export function useRoomAbove(
     if (!open || !menu) return;
     const update = () => setRoom(roomAbove(menu));
     update();
+    // The mobile shell follows visualViewport in an animation frame.
+    // A read inside the resize event still sees the previous anchor.
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => { frame = null; update(); });
+    };
     const viewport = window.visualViewport;
-    window.addEventListener("resize", update);
-    viewport?.addEventListener("resize", update);
-    viewport?.addEventListener("scroll", update);
+    window.addEventListener("resize", schedule);
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
     const anchor = menu.offsetParent ?? menu.parentElement;
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    if (anchor) observer?.observe(anchor);
+    if (anchor) {
+      observer?.observe(anchor);
+      const surface = anchor.closest("[data-chat-landing], [data-agent-chat-pane]");
+      if (surface) observer?.observe(surface);
+    }
     return () => {
-      window.removeEventListener("resize", update);
-      viewport?.removeEventListener("resize", update);
-      viewport?.removeEventListener("scroll", update);
+      if (frame !== null) cancelAnimationFrame(frame);
+      window.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
       observer?.disconnect();
     };
   }, [ref, open]);

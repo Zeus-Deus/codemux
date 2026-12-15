@@ -11,4 +11,4 @@ export const MESSAGE_ACTION_CLASS = [
   "pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
 ].join(" ");
 
-export const MESSAGE_ACTION_ROW_CLASS = "flex items-center gap-2.5";
+export const MESSAGE_ACTION_ROW_CLASS = "chat-message-actions flex items-center gap-2.5";

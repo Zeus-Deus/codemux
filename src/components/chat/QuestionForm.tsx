@@ -1,6 +1,9 @@
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { MobileSheetContent } from "@/components/mobile/mobile-sheet";
+import { Sheet, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Kbd } from "@/components/ui/kbd";
 import { StatusSymbol } from "@/components/ui/status-indicator";
-import { ChevronLeft, Pencil } from "lucide-react";
+import { ChevronLeft, ChevronUp, Pencil } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -50,6 +53,8 @@ interface Props {
   idPrefix?: string;
   active?: boolean;
   globalShortcuts?: boolean;
+  /** Questions in the composer use a separate answer sheet on phones. */
+  docked?: boolean;
   initialAnswers?: string[];
   onAnswersChange?: (answers: QuestionAnswer[]) => void;
   onSkip?: () => void;
@@ -69,6 +74,7 @@ export function QuestionForm({
   onSubmit,
   active: enabled = true,
   globalShortcuts = true,
+  docked = false,
   initialAnswers = [],
   onAnswersChange,
   onSkip,
@@ -84,6 +90,10 @@ export function QuestionForm({
     [questions],
   );
 
+  const mobile = useMobileLayout();
+  const inSheet = mobile && docked;
+  const [open, setOpen] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const [qi, setQi] = useState(0);
   const [picks, setPicks] = useState<Record<number, Set<string>>>(() => {
     const init: Record<number, Set<string>> = {};
@@ -215,7 +225,7 @@ export function QuestionForm({
   togglePickRef.current = togglePick;
 
   useEffect(() => {
-    if (!enabled || !globalShortcuts || questions.length === 0) return;
+    if (!enabled || !globalShortcuts || questions.length === 0 || (inSheet && !open)) return;
 
     const handler = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -254,7 +264,11 @@ export function QuestionForm({
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [enabled, globalShortcuts, questions, qi]);
+  }, [enabled, globalShortcuts, questions, qi, inSheet, open]);
+
+  useEffect(() => {
+    if (inSheet && open && formRef.current) formRef.current.scrollTop = 0;
+  }, [inSheet, open, qi]);
 
   if (!enabled) return null;
 
@@ -274,145 +288,193 @@ export function QuestionForm({
   const nextDisabled = !currentAnswered;
 
   const handleSkipKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!onSkip || e.key !== "Escape" || e.defaultPrevented) return;
+    if (inSheet || !onSkip || e.key !== "Escape" || e.defaultPrevented) return;
     if (Object.values(otherText).some((text) => text.trim())) return;
     e.preventDefault();
     onSkip();
   };
 
+  const form = (
+    <section
+      aria-label="Question from the agent"
+      className="rounded-lg bg-background py-3"
+      onKeyDown={handleSkipKey}
+    >
+      <Questionnaire
+        ref={formRef}
+        items={rootItems}
+        item={itemNameFor(qi)}
+        onItemChange={handleItemChange}
+        onSubmit={handleFormSubmit}
+        shortcuts={mobile ? undefined : "numbers"}
+        className="gap-3"
+      >
+        {/* Header row: the optional header on the left, compact
+            pagination on the right. Rendered once, from the active
+            question — every Item is mounted at all times, so a
+            per-item eyebrow would duplicate it. */}
+        <div className="-mb-2 flex items-baseline gap-2">
+          <Eyebrow className="min-w-0 truncate">
+            {active.header || "Input requested"}
+          </Eyebrow>
+          <QuestionnaireProgress className="ml-auto min-w-0 text-right text-caption font-normal text-subtle-foreground">
+            {qi + 1} of {questions.length}
+          </QuestionnaireProgress>
+        </div>
+
+        {questions.map((q, i) => (
+          <QuestionnaireItem
+            key={i}
+            name={itemNameFor(i)}
+            multiple={q.multiSelect}
+            required
+            className="gap-2"
+          >
+            <QuestionnaireTitle className="flex gap-2.25 font-sans text-lead font-semibold text-foreground [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">
+              <StatusSymbol status="needs-you" labelled={false} className="mt-1 size-3.75" />
+              <span className="min-w-0">{q.question}</span>
+            </QuestionnaireTitle>
+            {q.multiSelect && (
+              <QuestionnaireDescription className="text-label text-subtle-foreground">
+                Select one or more.
+              </QuestionnaireDescription>
+            )}
+
+            <QuestionnaireChoices className="gap-1.5 pt-1">
+              {q.options.map((opt, oi) => (
+                <OptionChoice
+                  key={`${i}-${oi}`}
+                  questionIndex={i}
+                  optionIndex={oi}
+                  label={opt.label}
+                  description={opt.description}
+                  preview={opt.preview}
+                  mobile={mobile}
+                  checked={picks[i]?.has(opt.label) ?? false}
+                  onToggle={() => togglePick(i, opt.label, q.multiSelect)}
+                />
+              ))}
+            </QuestionnaireChoices>
+
+            {/* Providers may restrict answers to advertised choices.
+                When free text is allowed, typing here implicitly answers
+                the question without an explicit selection. */}
+            {q.allowOther && (
+              <OtherRow
+                questionIndex={i}
+                idPrefix={idPrefix}
+                placeholder={
+                  q.options.length ? "Something else…" : "Your answer…"
+                }
+                value={otherText[i] ?? ""}
+                onChange={(val) =>
+                  setOtherText((prev) => ({ ...prev, [i]: val }))
+                }
+                onEnter={advanceOrSubmit}
+                mobile={mobile}
+              />
+            )}
+
+            <QuestionnaireError className="text-label" />
+          </QuestionnaireItem>
+        ))}
+
+        <QuestionnaireActions className="min-h-0 gap-2 pt-1 sm:min-h-0">
+          {/* Column 1 of the actions grid holds the back chevron plus
+              the keyboard hints; the numbered chips on each row already
+              advertise 1-9, so the hint only covers the arrow / Enter
+              layer that has no on-screen affordance. */}
+          <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
+            <QuestionnairePrevious
+              aria-label="Previous question"
+              size="icon-sm"
+              variant="ghost"
+              className="min-h-0 text-muted-foreground sm:min-h-0"
+            >
+              <ChevronLeft className="size-3.5" />
+            </QuestionnairePrevious>
+            <div
+              data-testid="aq-hints"
+              className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-caption text-subtle-foreground"
+            >
+              <span>
+                <Kbd>←</Kbd> <Kbd>→</Kbd> navigate
+              </span>
+              <span>
+                <Kbd>Enter</Kbd> {isLast ? "send" : "next"}
+              </span>
+              {onSkip && (
+                <span>
+                  <Kbd>Esc</Kbd> skip
+                </span>
+              )}
+            </div>
+          </div>
+          {onSkip && (
+            <button
+              type="button"
+              data-testid="aq-skip"
+              onClick={onSkip}
+              className="col-start-2 row-start-1 h-7 rounded-control px-2 text-body-sm font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
+            >
+              {mobile ? "Answer in chat" : "Skip · answer in chat"}
+            </button>
+          )}
+          <QuestionnaireNext
+            size="sm"
+            disabled={nextDisabled}
+            className="min-h-0 sm:min-h-0"
+          >
+            Next
+          </QuestionnaireNext>
+          <QuestionnaireSubmit
+            size="sm"
+            disabled={submitted || nextDisabled}
+            className="min-h-0 sm:min-h-0"
+          >
+            Send
+          </QuestionnaireSubmit>
+        </QuestionnaireActions>
+      </Questionnaire>
+    </section>
+  );
+
+  // The answers and page live above the sheet, so dismissing it to read
+  // the conversation doesn't reset the form or send a Skip response.
+  if (inSheet) {
+    return (
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetTrigger asChild>
+          <button type="button" className="mobile-question-trigger">
+            <StatusSymbol status="needs-you" labelled={false} />
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold">{active.header || "Question from the agent"}</span>
+              <span className="line-clamp-2 text-muted-foreground">{active.question}</span>
+            </span>
+            <ChevronUp size={18} aria-hidden />
+          </button>
+        </SheetTrigger>
+        <MobileSheetContent
+          className="mobile-question-sheet"
+          aria-describedby={undefined}
+          onDismiss={() => setOpen(false)}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            titleRef.current?.focus({ preventScroll: true });
+          }}
+        >
+          <SheetHeader>
+            <SheetTitle ref={titleRef} tabIndex={-1}>Answer question</SheetTitle>
+          </SheetHeader>
+          {form}
+        </MobileSheetContent>
+      </Sheet>
+    );
+  }
+
   return (
     <div className={cn(CHAT_COLUMN_OUTER, "pb-2")}>
-      <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
-        <section
-          aria-label="Question from the agent"
-          className="rounded-lg bg-background py-3"
-          onKeyDown={handleSkipKey}
-        >
-          <Questionnaire
-            ref={formRef}
-            items={rootItems}
-            item={itemNameFor(qi)}
-            onItemChange={handleItemChange}
-            onSubmit={handleFormSubmit}
-            shortcuts="numbers"
-            className="gap-3"
-          >
-            <div className="-mb-2 flex items-baseline gap-2">
-              <Eyebrow className="min-w-0 truncate">
-                {active.header || "Input requested"}
-              </Eyebrow>
-              <QuestionnaireProgress className="ml-auto min-w-0 text-right text-caption font-normal text-subtle-foreground">
-                {qi + 1} of {questions.length}
-              </QuestionnaireProgress>
-            </div>
-
-            {questions.map((q, i) => (
-              <QuestionnaireItem
-                key={i}
-                name={itemNameFor(i)}
-                multiple={q.multiSelect}
-                required
-                className="gap-2"
-              >
-                <QuestionnaireTitle className="flex gap-2.25 font-sans text-lead font-semibold text-foreground [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">
-                  <StatusSymbol status="needs-you" labelled={false} className="mt-1 size-3.75" />
-                  <span className="min-w-0">{q.question}</span>
-                </QuestionnaireTitle>
-                {q.multiSelect && (
-                  <QuestionnaireDescription className="text-label text-subtle-foreground">
-                    Select one or more.
-                  </QuestionnaireDescription>
-                )}
-
-                <QuestionnaireChoices className="gap-1.5 pt-1">
-                  {q.options.map((opt, oi) => (
-                    <OptionChoice
-                      key={`${i}-${oi}`}
-                      questionIndex={i}
-                      optionIndex={oi}
-                      label={opt.label}
-                      description={opt.description}
-                      preview={opt.preview}
-                      checked={picks[i]?.has(opt.label) ?? false}
-                      onToggle={() => togglePick(i, opt.label, q.multiSelect)}
-                    />
-                  ))}
-                </QuestionnaireChoices>
-
-                {q.allowOther && (
-                  <OtherRow
-                    questionIndex={i}
-                    idPrefix={idPrefix}
-                    placeholder={
-                      q.options.length ? "Something else…" : "Your answer…"
-                    }
-                    value={otherText[i] ?? ""}
-                    onChange={(val) =>
-                      setOtherText((prev) => ({ ...prev, [i]: val }))
-                    }
-                    onEnter={advanceOrSubmit}
-                  />
-                )}
-
-                <QuestionnaireError className="text-label" />
-              </QuestionnaireItem>
-            ))}
-
-            <QuestionnaireActions className="min-h-0 gap-2 pt-1 sm:min-h-0">
-              <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
-                <QuestionnairePrevious
-                  aria-label="Previous question"
-                  size="icon-sm"
-                  variant="ghost"
-                  className="min-h-0 text-muted-foreground sm:min-h-0"
-                >
-                  <ChevronLeft className="size-3.5" />
-                </QuestionnairePrevious>
-                <div
-                  data-testid="aq-hints"
-                  className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-caption text-subtle-foreground"
-                >
-                  <span>
-                    <Kbd>←</Kbd> <Kbd>→</Kbd> navigate
-                  </span>
-                  <span>
-                    <Kbd>Enter</Kbd> {isLast ? "send" : "next"}
-                  </span>
-                  {onSkip && (
-                    <span>
-                      <Kbd>Esc</Kbd> skip
-                    </span>
-                  )}
-                </div>
-              </div>
-              {onSkip && (
-                <button
-                  type="button"
-                  data-testid="aq-skip"
-                  onClick={onSkip}
-                  className="col-start-2 row-start-1 h-7 rounded-control px-2 text-body-sm font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
-                >
-                  Skip · answer in chat
-                </button>
-              )}
-              <QuestionnaireNext
-                size="sm"
-                disabled={nextDisabled}
-                className="min-h-0 sm:min-h-0"
-              >
-                Next
-              </QuestionnaireNext>
-              <QuestionnaireSubmit
-                size="sm"
-                disabled={submitted || nextDisabled}
-                className="min-h-0 sm:min-h-0"
-              >
-                Send
-              </QuestionnaireSubmit>
-            </QuestionnaireActions>
-          </Questionnaire>
-        </section>
-      </div>
+      <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>{form}</div>
     </div>
   );
 }
@@ -429,6 +491,7 @@ const CHOICE_CLASS = cn(
 );
 
 interface OptionChoiceProps {
+  mobile: boolean;
   questionIndex: number;
   optionIndex: number;
   label: string;
@@ -439,6 +502,7 @@ interface OptionChoiceProps {
 }
 
 function OptionChoice({
+  mobile,
   questionIndex,
   optionIndex,
   label,
@@ -466,6 +530,18 @@ function OptionChoice({
 
   if (!preview) return choice;
 
+  if (mobile) {
+    return (
+      <div>
+        {choice}
+        <details className="text-body-sm text-muted-foreground">
+          <summary className="flex min-h-11 items-center px-3 font-medium">Preview {label}</summary>
+          <pre className="whitespace-pre-wrap px-3 pb-2 font-mono">{preview}</pre>
+        </details>
+      </div>
+    );
+  }
+
   return (
     <HoverCard openDelay={300}>
       <HoverCardTrigger asChild>{choice}</HoverCardTrigger>
@@ -487,6 +563,7 @@ function OptionChoice({
 }
 
 interface OtherRowProps {
+  mobile: boolean;
   idPrefix: string;
   placeholder: string;
   questionIndex: number;
@@ -496,6 +573,7 @@ interface OtherRowProps {
 }
 
 function OtherRow({
+  mobile,
   questionIndex,
   value,
   onChange,
@@ -504,10 +582,11 @@ function OtherRow({
   placeholder,
 }: OtherRowProps) {
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== "Enter") return;
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
     e.preventDefault();
     if (e.shiftKey) return;
-    onEnter();
+    if (mobile) e.currentTarget.blur();
+    else onEnter();
   };
   return (
     <div className="relative flex w-full items-center">
@@ -517,6 +596,7 @@ function OtherRow({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
+        enterKeyHint={mobile ? "done" : undefined}
         placeholder={placeholder}
         className="h-8.5 min-h-0 rounded-md border-line-strong bg-popover ps-8 text-body sm:min-h-0 md:text-body dark:bg-popover"
       />

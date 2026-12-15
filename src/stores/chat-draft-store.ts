@@ -30,6 +30,9 @@ import {
 } from "@/stores/provider-capabilities-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { randomUUID } from "@/lib/uuid";
+import { isHostedOrigin } from "@/remote/hosted";
+import { hostedDraftKey } from "@/remote/client-view";
+import { scopeHostedComposerDrafts } from "@/lib/agent-chat/composer-draft-backup";
 
 export type DraftId = string & { readonly __brand: "DraftId" };
 
@@ -307,6 +310,12 @@ function createDebouncedLocalStorage(): StateStorage {
 
   if (typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", flush);
+    // Mobile browsers can freeze a page without unloading it, including
+    // between the last keypress and the debounced write.
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flush();
+    });
   }
 
   return {
@@ -730,6 +739,8 @@ export const useChatDraftStore = create<ChatDraftStore>()(
     {
       name: STORAGE_KEY,
       version: STORAGE_VERSION,
+      // The hosted picker selects the desktop before the app is mounted.
+      skipHydration: typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window) && isHostedOrigin(),
       storage: createJSONStorage(() => debouncedStorage),
       migrate: (persistedState, version) => {
         if (version < 2) {
@@ -756,6 +767,22 @@ export const useChatDraftStore = create<ChatDraftStore>()(
     },
   ),
 );
+
+/** Hosted desktops share one web origin. Select the store after pairing,
+ * before rendering any composer. LAN and native stores are already separate.
+ * The first desktop after an upgrade keeps the old browser's draft store
+ * in place, so an earlier prompt is neither lost nor copied to every host. */
+export function restoreHostedDrafts(host: string) {
+  scopeHostedComposerDrafts(host);
+  const { persist, getInitialState } = useChatDraftStore;
+  persist.setOptions({
+    name: hostedDraftKey("localStorage", STORAGE_KEY, host),
+    // A missing key must start empty, even if the module previously read
+    // the older unscoped key while the device picker was open.
+    merge: (saved) => ({ ...getInitialState(), ...(saved && typeof saved === "object" ? saved : {}) }),
+  });
+  return persist.rehydrate();
+}
 
 export function reseedBootstrapDrafts(): void {
   const capabilities = useProviderCapabilities.getState();

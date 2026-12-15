@@ -70,6 +70,7 @@ export function SkillRow({
   const canToggle = !skill.validationError;
   return (
     <div
+      data-skill-row
       data-testid={`skill-row-${skill.id}`}
       data-enabled={enabled}
       className={cn(

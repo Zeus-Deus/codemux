@@ -35,11 +35,17 @@ export function beginImageStaging(
   const promise = (async () => {
     try {
       const staged = await stageChatImage(bytes, mime);
-      useAgentChatStore
-        .getState()
-        .updateStagedAttachment(threadId, attachmentId, {
-          stagedImage: { path: staged.path, mediaType: staged.media_type },
-        });
+      const store = useAgentChatStore.getState();
+      const chip = store.threads[threadId]?.stagedAttachments.find((a) => a.id === attachmentId);
+      if (!chip) {
+        // The user removed the chip while the phone was still uploading.
+        discardStagedImage(staged.path);
+        return;
+      }
+      store.updateStagedAttachment(threadId, attachmentId, {
+        stagedImage: { path: staged.path, mediaType: staged.media_type },
+        metadata: { ...chip.metadata, isLoading: false, error: undefined },
+      });
     } catch (err) {
       const existing = useAgentChatStore
         .getState()
@@ -58,6 +64,17 @@ export function beginImageStaging(
     }
   })();
   stagingPromises.set(attachmentId, promise);
+}
+
+/** Reuse the local photo after a failed transfer. A retry never sends the draft. */
+export function retryImageStaging(threadId: string, attachmentId: string) {
+  const store = useAgentChatStore.getState();
+  const chip = store.threads[threadId]?.stagedAttachments.find((a) => a.id === attachmentId);
+  if (!chip?.resolvedImage || !chip.metadata.error || chip.stagedImage || stagingPromises.has(attachmentId)) return;
+  store.updateStagedAttachment(threadId, attachmentId, {
+    metadata: { ...chip.metadata, isLoading: true, error: undefined },
+  });
+  beginImageStaging(threadId, attachmentId, chip.resolvedImage.bytes, chip.resolvedImage.mime);
 }
 
 export async function awaitImageStaging(

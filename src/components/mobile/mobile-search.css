@@ -1,0 +1,244 @@
+/* Each search stays anchored as the keyboard moves. Only its results scroll,
+   so the query and Cancel stay in reach even with very little space. */
+html[data-mobile] [data-slot="dialog-content"]:is(.mobile-search-dialog, [data-mobile-add-project], [data-mobile-path-picker]) {
+  --clear-top: max(8px, var(--mobile-safe-top));
+  --clear-bottom: max(8px, var(--mobile-safe-bottom));
+  --dialog-room: calc(var(--mobile-height, 100dvh) - var(--clear-top) - var(--clear-bottom));
+  top: calc(var(--mobile-top, 0px) + var(--clear-top));
+  inset-inline: var(--mobile-safe-left) var(--mobile-safe-right);
+  translate: none;
+  margin-inline: auto;
+  max-width: min(640px, 100vw - var(--mobile-safe-left) - var(--mobile-safe-right) - 16px);
+  max-height: var(--dialog-room);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --text-body-sm: 0.9375rem;
+  --text-label: 0.8125rem;
+  --text-caption: 0.75rem;
+}
+html[data-mobile] [data-slot="dialog-content"].mobile-search-dialog {
+  height: min(38rem, var(--dialog-room));
+}
+html[data-mobile] .mobile-search-dialog :is(input, button, [role="option"]) {
+  min-height: 44px;
+}
+html[data-mobile] .mobile-search-dialog .mobile-cancel {
+  flex-shrink: 0;
+  min-width: max-content;
+  width: auto;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 500;
+  border-radius: 0;
+  right: auto;
+  top: auto;
+}
+html[data-mobile] .mobile-search-dialog :is([data-search-hints], kbd) {
+  display: none;
+}
+html[data-mobile] .mobile-search-dialog [data-search-results] {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overscroll-behavior: contain;
+  padding-top: 6px;
+}
+html[data-mobile] .mobile-search-dialog [data-match-index] {
+  align-items: center;
+  font-size: 14px;
+}
+html[data-mobile] .mobile-search-dialog [data-item-index] > span {
+  min-width: 0;
+}
+html[data-mobile] .mobile-search-dialog button[aria-pressed] {
+  min-width: 44px;
+}
+html[data-mobile] .mobile-search-dialog [cmdk-root] {
+  flex: 1;
+  min-height: 0;
+}
+html[data-mobile] .mobile-search-dialog [cmdk-root] > :has(> [cmdk-list]) {
+  min-height: 0;
+  flex: 1;
+}
+html[data-mobile] .mobile-search-dialog [cmdk-list] {
+  height: 100%;
+  max-height: none;
+  overscroll-behavior: contain;
+}
+.mobile-search-scopes {
+  display: flex;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+  padding: 4px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.mobile-search-scopes button {
+  flex: 1 0 auto;
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.mobile-search-scopes button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+/* Keep the project heading and tabs in place while scrolling a long form. */
+html[data-mobile] [data-slot="dialog-content"][data-mobile-add-project] {
+  max-width: min(540px, 100vw - var(--mobile-safe-left) - var(--mobile-safe-right) - 16px);
+}
+html[data-mobile] [data-mobile-add-project] [data-slot="tabs"] {
+  min-height: 0;
+  gap: 0;
+}
+html[data-mobile] [data-add-project-heading] {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 0;
+  padding: 4px 8px 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+html[data-mobile] [data-add-project-heading] [data-slot="dialog-title"] {
+  font-size: 17px;
+}
+html[data-mobile] [data-add-project-heading] [data-slot="dialog-close"] {
+  width: 44px;
+  height: 44px;
+}
+html[data-mobile] [data-add-project-heading] [role="tablist"] {
+  height: 44px;
+  width: 100%;
+  margin-right: 8px;
+  background: var(--background);
+  border-radius: var(--radius);
+}
+html[data-mobile] [data-add-project-heading] [role="tab"] {
+  flex: 1;
+  height: 44px;
+  font-size: 15px;
+}
+html[data-mobile] [data-mobile-add-project] [role="tabpanel"] {
+  margin: 0;
+  padding: 16px;
+  flex: 0 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+html[data-mobile] [data-mobile-add-project] :is(button:not([role="radio"]), input) {
+  min-height: 44px;
+}
+html[data-mobile] [data-mobile-add-project] [role="radiogroup"] {
+  gap: 8px;
+}
+html[data-mobile] [data-mobile-add-project] [role="radiogroup"] > div {
+  padding-block: 8px;
+}
+html[data-mobile] [data-mobile-add-project] kbd {
+  display: none;
+}
+html[data-keyboard="true"] [data-add-project-heading] [role="tablist"] {
+  display: none;
+}
+html[data-mobile] .mobile-search-dialog :is(.palette-project-result, .palette-pr-result) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  height: auto;
+  padding-block: 8px;
+}
+html[data-mobile] .mobile-search-dialog :is(.palette-project-result, .palette-pr-result) > :nth-child(2) {
+  flex: 1 0 calc(100% - 52px);
+}
+html[data-mobile] .mobile-search-dialog .palette-project-result > .palette-path {
+  display: block;
+  flex: 0 1 auto;
+  max-width: 56%;
+}
+html[data-mobile] .mobile-search-dialog .palette-pr-result > :nth-child(2) {
+  flex-basis: calc(100% - 58px);
+}
+
+/* The host's directory picker replaces the system file dialog on a phone.
+   Keep the location and the final action still while long lists scroll. */
+html[data-mobile] [data-slot="dialog-content"][data-mobile-path-picker] {
+  height: min(620px, var(--dialog-room));
+  max-width: min(560px, 100vw - var(--mobile-safe-left) - var(--mobile-safe-right) - 16px);
+  gap: 0;
+  background: var(--background);
+}
+[data-mobile] [data-mobile-path-picker] [data-slot="dialog-header"] {
+  flex-shrink: 0;
+  padding: 14px 54px 12px 14px;
+  min-height: 54px;
+  text-align: left;
+}
+[data-mobile] [data-mobile-path-picker] [data-slot="dialog-title"] {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+[data-mobile] [data-mobile-path-picker] [data-slot="dialog-description"],
+[data-mobile] [data-path-cancel] {
+  display: none;
+}
+[data-mobile] [data-path-browser] {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+[data-mobile] [data-path-browser] > div {
+  margin: 0;
+}
+[data-mobile] [data-path-browser] :is(button:not([role="checkbox"]), label, input) {
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 14px;
+}
+[data-mobile] [data-path-crumbs] > div {
+  scrollbar-width: none;
+  padding-block: 0;
+}
+[data-mobile] [data-path-list] {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+[data-mobile] [data-path-list] [data-slot="scroll-area"] {
+  height: 100%;
+}
+[data-mobile] [data-path-list] [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+  width: 100%;
+}
+[data-mobile] [data-path-list] button {
+  font-size: 15px;
+}
+[data-mobile] [data-path-list] button > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-mobile] [data-path-actions] {
+  padding-top: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+[data-mobile] [data-path-actions] > div {
+  margin-left: auto;
+}
+html[data-keyboard="true"] [data-mobile-path-picker] :is([data-path-crumbs], [data-path-actions]),
+html[data-short-viewport] [data-mobile-path-picker] [data-slot="dialog-header"] {
+  display: none;
+}
+html[data-short-viewport] [data-path-input] {
+  margin-right: 40px;
+}
+html[data-short-viewport] [data-path-browser] {
+  padding: 6px;
+  gap: 4px;
+}

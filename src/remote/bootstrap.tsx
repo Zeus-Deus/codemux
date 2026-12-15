@@ -18,6 +18,7 @@
  * app components) so it can render standalone. It matches the app's dark
  * aesthetic via the shared CSS custom properties.
  */
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import React from "react";
 import { installShim } from "./shim";
 import type { ConnectionStatus } from "./transport";
@@ -170,6 +171,7 @@ function AccountForm(props: {
   onPaired(result: PairResult): void;
   onUseCode: (() => void) | null;
 }): React.ReactElement {
+  const mobile = useMobileLayout();
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -201,7 +203,7 @@ function AccountForm(props: {
       </div>
       <div
         style={{
-          fontSize: 13,
+          fontSize: "var(--connect-text, 13px)",
           lineHeight: 1.5,
           color: bootstrapColors.mutedForeground,
           marginBottom: 18,
@@ -213,7 +215,10 @@ function AccountForm(props: {
       <input
         type="email"
         value={email}
-        autoFocus
+        autoFocus={!mobile}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         autoComplete="username"
         disabled={busy}
         onChange={(e) => setEmail(e.target.value)}
@@ -255,6 +260,7 @@ function CodeForm(props: {
   onPaired(result: PairResult): void;
   onUseAccount: (() => void) | null;
 }): React.ReactElement {
+  const mobile = useMobileLayout();
   const [value, setValue] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(props.notice);
@@ -286,7 +292,7 @@ function CodeForm(props: {
       </div>
       <div
         style={{
-          fontSize: 13,
+          fontSize: "var(--connect-text, 13px)",
           lineHeight: 1.5,
           color: bootstrapColors.mutedForeground,
           marginBottom: 18,
@@ -298,9 +304,14 @@ function CodeForm(props: {
       <input
         type="text"
         value={value}
-        autoFocus
+        autoFocus={!mobile}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         disabled={busy}
         onChange={(e) => setValue(e.target.value)}
+        autoComplete="off"
+        enterKeyHint="go"
         placeholder="Pairing link or code"
         aria-label="Pairing link or code"
         style={{

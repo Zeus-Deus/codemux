@@ -24,6 +24,7 @@ import {
   type ThemeRole,
 } from "@/lib/themes";
 import { useSyncedSettingsStore } from "@/stores/synced-settings-store";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useAppTheme, setThemeSource } from "@/hooks/use-app-theme";
 import { useUIStore, type ThemeStudioRequest } from "@/stores/ui-store";
 import { ThemePreviewShell } from "./theme-preview-shell";
@@ -75,18 +76,13 @@ export function ThemeStudio() {
   const close = useUIStore((state) => state.closeThemeStudio);
   return (
     <Dialog open={request !== null} onOpenChange={(open) => { if (!open) close(); }}>
-      <DialogContent
-        showCloseButton={false}
-        className="flex h-[min(720px,calc(100vh-4rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-xl bg-popover p-0 sm:max-w-250"
-      >
-        {request && (
-          <StudioBody
-            key={"editThemeId" in request ? `edit:${request.editThemeId}` : request.mode}
-            request={request}
-            onClose={close}
-          />
-        )}
-      </DialogContent>
+      {request && (
+        <StudioBody
+          key={"editThemeId" in request ? `edit:${request.editThemeId}` : request.mode}
+          request={request}
+          onClose={close}
+        />
+      )}
     </Dialog>
   );
 }
@@ -98,6 +94,8 @@ function StudioBody({
   request: ThemeStudioRequest;
   onClose: () => void;
 }) {
+  const mobile = useMobileLayout();
+  const [preview, setPreview] = useState(false);
   const customPayloads = useSyncedSettingsStore(
     (state) => state.settings?.appearance?.custom_themes ?? EMPTY_THEME_PAYLOADS,
   );
@@ -272,9 +270,19 @@ function StudioBody({
         : "Drop a file or paste the block. Codemux maps it to Codemux roles.";
 
   return (
-    <>
-      {/* Header */}
-      <div className="flex flex-none items-center gap-3.5 px-5 pt-4.5 pb-3.5">
+    <DialogContent
+      showCloseButton={false}
+      data-theme-studio
+      data-preview={mobile && preview}
+      onEscapeKeyDown={(event) => {
+        if (!mobile || (!preview && !rolesOpen)) return;
+        event.preventDefault();
+        if (preview) setPreview(false);
+        else setRolesOpen(false);
+      }}
+      className="flex h-[min(720px,calc(100vh-4rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-xl bg-popover p-0 sm:max-w-250"
+    >
+      <div data-studio-header className="flex flex-none items-center gap-3.5 px-5 pt-4.5 pb-3.5">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <DialogTitle className="text-body font-semibold">
             Customize theme
@@ -306,6 +314,11 @@ function StudioBody({
             ))}
           </div>
         )}
+        {mobile && (
+          <Button type="button" variant="ghost" onClick={() => setPreview(!preview)}>
+            {preview ? "Edit" : "Preview"}
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -320,7 +333,7 @@ function StudioBody({
 
       {/* Body */}
       <div className="flex min-h-0 flex-1">
-        <div className="flex w-82.5 flex-none flex-col gap-4 overflow-y-auto border-r border-line px-5 py-4">
+        <div key={rolesOpen ? "roles" : tab} data-studio-editor className="flex w-82.5 flex-none flex-col gap-4 overflow-y-auto border-r border-line px-5 py-4">
           {rolesOpen ? (
             <RoleEditorColumn
               draft={roleDraft}
@@ -365,7 +378,7 @@ function StudioBody({
         </div>
 
         {/* Live preview — the reason the modal is 1000px wide */}
-        <div className="flex min-w-0 flex-1 flex-col gap-2.5 bg-background px-5 py-4">
+        <div data-studio-preview className="flex min-w-0 flex-1 flex-col gap-2.5 bg-background px-5 py-4">
           <div className="flex flex-none items-center gap-2.5">
             <Eyebrow>
               Live preview
@@ -384,7 +397,7 @@ function StudioBody({
       </div>
 
       {/* Footer */}
-      <div className="flex flex-none items-center gap-2.5 px-5 pt-3 pb-4">
+      <div data-studio-actions className="flex flex-none items-center gap-2.5 px-5 pt-3 pb-4">
         <span className="flex-1 text-label text-subtle-foreground">
           Applies to shell, terminal, code and editor.
         </span>
@@ -422,7 +435,7 @@ function StudioBody({
           <Check className="size-3.5" /> Save and apply
         </Button>
       </div>
-    </>
+    </DialogContent>
   );
 }
 
@@ -587,6 +600,9 @@ function ImportColumn({
                 : "Paste the colour-theme JSON, or drop the file below."
             }
             aria-label="Theme source"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             className="min-h-33 resize-none rounded-none border-0 bg-transparent font-mono text-label leading-[1.7] shadow-none focus-visible:ring-0"
           />
           <div className="flex items-center gap-2 px-2.5 py-2">
@@ -771,6 +787,9 @@ function SeedRow({
       <input
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         aria-label={`${label} value`}
         className="w-19 bg-transparent text-right font-mono text-body-sm text-foreground outline-none"
       />
@@ -800,6 +819,9 @@ function ColorRoleInput({
       <Input
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         aria-label={`${label} value`}
         className="h-7 w-28 border-0 px-0 font-mono text-caption shadow-none focus-visible:ring-0"
       />

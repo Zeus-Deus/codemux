@@ -38,7 +38,7 @@ export function FirstProjectActions({
   };
 
   return (
-    <div className={cn(CHAT_COLUMN, "flex flex-col gap-6")}>
+    <div data-first-project-actions className={cn(CHAT_COLUMN, "flex flex-col gap-6")}>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12.5rem),1fr))] gap-x-2 gap-y-1">
         <ProjectTile
           icon={<FolderOpen />}

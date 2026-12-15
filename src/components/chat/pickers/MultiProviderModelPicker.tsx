@@ -1,4 +1,7 @@
 import { useHermes, hermesProfileKey } from "@/stores/hermes-store";
+import { Sheet, SheetTrigger } from "@/components/ui/sheet";
+import { MobilePickerContent } from "@/components/mobile/mobile-sheet";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { ChatGptConnection } from "@/components/auth/chatgpt-connection";
 import { CustomAcpModels } from "./CustomAcpModels";
 import { selectedAcpCatalog, useCustomAcp } from "@/stores/custom-acp-store";
@@ -239,6 +242,7 @@ export function MultiProviderModelPicker({
   const acpFixed = !!acpBinding;
   const activeAcpAgentId = provider === "acp" ? acpBinding?.agent_id ?? acpSelection ?? null : null;
   const [open, setOpen] = useState(false);
+  const [showProviders, setShowProviders] = useState(false);
   const [railKey, setRailKey] = useState<RailKey>(provider);
   const [railAcpAgentId, setRailAcpAgentId] = useState<string | null>(activeAcpAgentId);
   const [query, setQuery] = useState("");
@@ -326,6 +330,7 @@ export function MultiProviderModelPicker({
   // open.
   useEffect(() => {
     if (open) {
+      setShowProviders(false);
       setRailKey(requestedRail.current ?? provider);
       requestedRail.current = null;
       setRailAcpAgentId(activeAcpAgentId);
@@ -496,7 +501,8 @@ export function MultiProviderModelPicker({
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
   const listEdges = useScrollEdges(listNode);
-  const showReveal = !iconOnly && !leafLabel && triggerReveal !== "";
+  const mobile = useMobileLayout();
+  const showReveal = !mobile && !iconOnly && !leafLabel && triggerReveal !== "";
   const revealRef = useRef<HTMLSpanElement | null>(null);
   const [revealWidth, setRevealWidth] = useState(0);
   useLayoutEffect(() => {
@@ -530,10 +536,16 @@ export function MultiProviderModelPicker({
       ? `${triggerLabel}; ${reasoningSummary}`
       : undefined;
 
+  const pickedAccount = accountView(railKey)?.current;
+  const providerName = railKey === "favorites" ? "Favorites"
+    : railKey === "acp" ? acpRailEntries.find((entry) => entry.id === railAcpAgentId)?.name ?? "Custom agent"
+    : providerDisplayLabel(railKey);
+  const Root = mobile ? Sheet : Popover;
+  const Trigger = mobile ? SheetTrigger : PopoverTrigger;
   return (
-    <Popover open={open} onOpenChange={(v) => !disabled && setOpen(v)}>
+    <Root open={open} onOpenChange={(v) => { if (!v || !disabled) setOpen(v); }}>
       <Tooltip open={!revealing && tooltipOpen && !open} onOpenChange={setTooltipOpen}>
-        <PopoverTrigger asChild>
+        <Trigger asChild>
           <TooltipTrigger asChild>
             <button
               type="button"
@@ -616,7 +628,7 @@ export function MultiProviderModelPicker({
               )}
             </button>
           </TooltipTrigger>
-        </PopoverTrigger>
+        </Trigger>
         <TooltipContent
           side="top"
           sideOffset={6}
@@ -628,19 +640,33 @@ export function MultiProviderModelPicker({
           {reasoningSummary && <span className="text-subtle-foreground">{reasoningSummary}</span>}
         </TooltipContent>
       </Tooltip>
-      <PopoverContent
-        className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-145 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto rounded-xl p-0"
-        aria-label="Choose model"
-        {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}
-        collisionPadding={16}
-        onOpenAutoFocus={focusCmdkOnOpen}
+      <ModelPickerContent
+        mobile={mobile}
+        inContextRow={inContextRow}
+        onDismiss={() => setOpen(false)}
+        onBack={showProviders ? () => setShowProviders(false) : undefined}
       >
+        {mobile && !showProviders && (
+          <button
+            type="button"
+            className="mobile-model-provider"
+            onClick={() => setShowProviders(true)}
+          >
+            {railKey === "favorites" ? <Star size={16} aria-hidden /> : <ProviderLogo provider={railKey} className="size-4" />}
+            <span className="min-w-0 flex-1 truncate text-left">
+              {providerName}{pickedAccount && ` · ${accountName(pickedAccount)}`}
+            </span>
+            <span className="text-label text-muted-foreground">Providers</span>
+            <ChevronDown size={16} aria-hidden />
+          </button>
+        )}
         <div className="grid h-80 min-h-40 shrink grid-cols-[minmax(0,2fr)_minmax(0,5fr)] grid-rows-[minmax(0,1fr)] gap-x-1.5 overflow-hidden">
           <ProviderRail
             providers={railProviders}
             acpEntries={acpRailEntries}
             selectedAcpAgentId={railAcpAgentId}
             onSelectAcp={(agentId) => {
+              setShowProviders(false);
               setRailKey("acp");
               setRailAcpAgentId(agentId);
               setQuery("");
@@ -650,6 +676,7 @@ export function MultiProviderModelPicker({
             currentAcpAgentId={activeAcpAgentId}
             accountView={accountView}
             onChooseAccount={(kind, account) => {
+              setShowProviders(false);
               setRailKey(kind);
               setQuery("");
               void accountView(kind)?.choose(account);
@@ -666,6 +693,7 @@ export function MultiProviderModelPicker({
             getCount={(kind) => rowsByProvider[kind]?.length ?? 0}
             getError={railError}
             onSelect={(next) => {
+              setShowProviders(false);
               setRailKey(next);
               setQuery("");
               if (
@@ -687,7 +715,10 @@ export function MultiProviderModelPicker({
           <div className="flex min-h-0 min-w-0 flex-col">
             {railKey === "acp" && acpAllowed ? <CustomAcpModels disabled={disabled} agentId={railAcpAgentId} threadId={hermesThreadId} projectPath={hermesProjectPath} active={provider === "acp" && activeAcpAgentId === railAcpAgentId} model={provider === "acp" ? model : null} onSelect={value => { onProviderModelChange("acp", value); }} /> : railKey === "hermes" ? <HermesProfileModels onProfileChange={() => onProviderModelChange("hermes", "profile_default")} threadId={hermesThreadId} projectPath={hermesProjectPath} model={provider === "hermes" ? model : null} onSelect={(model) => { onProviderModelChange("hermes", model); setOpen(false); }} /> : <Command label="Search models" shouldFilter={false} className="h-auto min-h-0 flex-1 bg-transparent">
               <CommandInput
-                placeholder="Search every provider's models…"
+                placeholder={mobile ? "Search all models" : "Search every provider's models…"}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={query}
                 onValueChange={setQuery}
               />
@@ -748,7 +779,7 @@ export function MultiProviderModelPicker({
                           isFavorite={favoritesSet.has(key)}
                           showProvider={query.trim() !== "" || railKey === "favorites"}
                           jumpLabel={
-                            index < 9 ? `${JUMP_MOD_LABEL}${index + 1}` : null
+                            !mobile && index < 9 ? `${JUMP_MOD_LABEL}${index + 1}` : null
                           }
                           onSelect={() => {
                             onProviderModelChange(row.provider, row.model.id);
@@ -790,8 +821,47 @@ export function MultiProviderModelPicker({
           </div>
         ) : null}
         <span className="sr-only" data-active-key={selectedKey} />
-      </PopoverContent>
-    </Popover>
+      </ModelPickerContent>
+    </Root>
+  );
+}
+
+function ModelPickerContent({
+  mobile, inContextRow, onDismiss, onBack, children,
+}: {
+  mobile: boolean;
+  inContextRow: boolean;
+  onDismiss: () => void;
+  onBack?: () => void;
+  children: React.ReactNode;
+}) {
+  if (mobile) {
+    return (
+      <MobilePickerContent
+        title={onBack ? "Choose provider" : "Choose model"}
+        onBack={onBack}
+        onDismiss={onDismiss}
+      >
+        <div className="mobile-model-picker" data-providers={!!onBack}>{children}</div>
+      </MobilePickerContent>
+    );
+  }
+  return (
+    <PopoverContent
+      // A provider rail and model list of a set height (they scroll on
+      // their own instead of growing the popup) over the strip that sets
+      // the current model's effort, speed and context. In a short window
+      // the lists give up height first, and past that the popup itself
+      // scrolls, so the strip is never cut off.
+      className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-145 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto rounded-xl p-0"
+      aria-label="Choose model"
+      {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}
+      // Keep the popup inside the chat column's gutter on phones.
+      collisionPadding={16}
+      onOpenAutoFocus={focusCmdkOnOpen}
+    >
+      {children}
+    </PopoverContent>
   );
 }
 
@@ -834,7 +904,7 @@ function ProviderRail({
   const healthSlots = useProviderHealth((state) => state.slots);
   return (
     <TooltipProvider delayDuration={200}>
-      <div className="flex min-h-0 min-w-0 flex-col py-1.5 pl-1.5">
+      <div data-provider-rail className="flex min-h-0 min-w-0 flex-col py-1.5 pl-1.5">
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             ref={railRef}

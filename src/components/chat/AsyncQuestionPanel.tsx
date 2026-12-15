@@ -89,7 +89,7 @@ export function AsyncQuestionPanel({
       <div className={CHAT_COLUMN_OUTER}>
         <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
           {selected && (
-            <div className="flex items-center justify-between gap-3 pb-2 text-label">
+            <div data-question-status data-multiple={pending.length > 1 || undefined} className="flex items-center justify-between gap-3 pb-2 text-label">
               <div className="flex min-w-0 items-center gap-2">
                 <StatusSymbol status="needs-you" size="sm" labelled={false} />
                 <span className="font-medium">
@@ -143,7 +143,8 @@ export function AsyncQuestionPanel({
                       }).catch(() => {})
                     }
                   >
-                    <X className="size-3.5" />
+                    <X className="size-3.5 in-[[data-mobile]]:hidden" />
+                    <span className="hidden in-[[data-mobile]]:inline">Dismiss</span>
                   </button>
                 )}
               </div>
@@ -178,6 +179,7 @@ function QuestionsSection({
   const ease = useEaseInOnce(entryId);
   return (
     <section
+      data-async-questions
       aria-label="Agent questions"
       ref={sectionRef}
       tabIndex={-1}
@@ -363,6 +365,7 @@ function QuestionCard({
   }
   return (
     <QuestionForm
+      docked
       idPrefix={item.question.id}
       questions={questions}
       globalShortcuts={false}

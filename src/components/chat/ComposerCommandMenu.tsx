@@ -25,6 +25,7 @@ import type { SlashCommandFooterNote } from "./SlashCommandPopup";
 const stopRowSelection = (event: SyntheticEvent) => event.stopPropagation();
 
 interface Props {
+  inSheet?: boolean;
   open: boolean;
   items: SlashCommandItem[];
   query: string;
@@ -39,6 +40,7 @@ interface Props {
 }
 
 export function ComposerCommandMenu({
+  inSheet = false,
   open,
   items,
   query,
@@ -55,32 +57,32 @@ export function ComposerCommandMenu({
   const listRef = useRef<HTMLDivElement>(null);
   const edges = useScrollEdges(listRef, open);
   const rootRef = useRef<HTMLDivElement>(null);
-  const room = useRoomAbove(rootRef, open);
+  const room = useRoomAbove(rootRef, open && !inSheet);
 
   useEffect(() => {
-    if (!open || window.matchMedia?.("(pointer: coarse)").matches) return;
+    if (!open || inSheet || window.matchMedia?.("(pointer: coarse)").matches) return;
     const raf = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(raf);
-  }, [open, submode]);
+  }, [open, submode, inSheet]);
 
   if (!open) return null;
 
   const groups = groupSlashItems(items);
-  const twoColumn = submode === "main" && query.trim() === "" && groups.length > 1;
+  const twoColumn = !inSheet && submode === "main" && query.trim() === "" && groups.length > 1;
 
   return (
     <div
       ref={rootRef}
       data-testid="composer-command-menu"
       style={room === undefined ? undefined : { maxHeight: room }}
-      className={cn(
+      className={inSheet ? "flex min-h-0 flex-1 flex-col" : cn(
         "absolute bottom-full left-0 z-[60] mb-2 flex max-w-full flex-col overflow-hidden",
         twoColumn ? "w-115" : "w-95",
         COMMAND_MENU_SURFACE,
         "rise-in",
       )}
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (!inSheet && e.key === "Escape") {
           e.preventDefault();
           onEscape();
         }
@@ -102,6 +104,9 @@ export function ComposerCommandMenu({
             value={query}
             onValueChange={onQueryChange}
             placeholder={placeholder}
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             data-testid="composer-command-search"
             className={cn(
               "flex-1 bg-transparent text-body-sm text-foreground",
@@ -138,7 +143,7 @@ export function ComposerCommandMenu({
                 <CommandPrimitive.Group
                   key={group}
                   heading={
-                    groupShortcuts?.[group] ? (
+                    !inSheet && groupShortcuts?.[group] ? (
                       <span className="flex items-center justify-between gap-2">
                         {commandGroupLabel(group)}
                         <span className="pointer-coarse:hidden">
@@ -261,7 +266,7 @@ export function ComposerCommandMenu({
         </div>
         <div
           aria-hidden
-          className="flex shrink-0 items-center gap-4 px-3.5 pt-1 pb-2.5 pointer-coarse:hidden"
+          className={inSheet ? "hidden" : "flex shrink-0 items-center gap-4 px-3.5 pt-1 pb-2.5 pointer-coarse:hidden"}
         >
           <KeyHint keys="↑↓" label="move" />
           <KeyHint keys="↵" label="select" />

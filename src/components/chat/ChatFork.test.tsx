@@ -32,6 +32,20 @@ const origin: ChatForkOrigin = {
 };
 
 describe("useChatForkOrigin", () => {
+  it("does not query desktop-only fork metadata for a paired chat", () => {
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    try {
+      events.merged = null;
+      commands.agentChatForkOrigin.mockClear();
+      const { result } = renderHook(() => useChatForkOrigin("paired"));
+      expect(result.current).toBeNull();
+      expect(commands.agentChatForkOrigin).not.toHaveBeenCalled();
+      expect(events.merged).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reads the lineage again once a reopened fork is merged into the chat", async () => {
     commands.agentChatForkOrigin.mockResolvedValueOnce(null).mockResolvedValue(origin);
     const { result } = renderHook(() => useChatForkOrigin("reopened"));

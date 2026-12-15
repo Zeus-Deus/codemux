@@ -259,7 +259,7 @@ export function WorkspaceStatusCluster({
                 aria-label="Workspace details"
                 title="Workspace details"
                 className={cn(
-                  "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-body-sm font-semibold text-muted-foreground transition-colors hover:text-foreground duration-150 hover:bg-sel",
+                  "mobile-status-details relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-body-sm font-semibold text-muted-foreground transition-colors hover:text-foreground duration-150 hover:bg-sel",
                   open && "bg-sel",
                 )}
               >
@@ -391,7 +391,7 @@ function DetailRow({
       </span>
       <span
         className={cn(
-          "shrink-0 font-mono text-label tabular-nums",
+          "max-w-[65%] text-right font-mono text-label tabular-nums wrap-anywhere",
           valueClassName ?? (muted ? "text-muted-foreground" : "text-foreground"),
         )}
       >

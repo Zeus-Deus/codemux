@@ -257,7 +257,9 @@ async function openOriginal(threadId: string): Promise<void> {
   }
 }
 
-export function useChatForkOrigin(threadId: string | null): ChatForkOrigin | null {
+export function useChatForkOrigin(id: string | null): ChatForkOrigin | null {
+  // The paired transport doesn't expose fork lineage or its merge events.
+  const threadId = isRemoteClient() ? null : id;
   const [origin, setOrigin] = useState<{ threadId: string; origin: ChatForkOrigin | null } | null>(null);
   const [merges, setMerges] = useState(0);
   const source = useRef<string | null | undefined>(undefined);

@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 
 import {
   chatDraftHasUserContent,
   partializeChatDraftStoreState,
+  restoreHostedDrafts,
   reseedAutomaticProviderDrafts,
   reseedBootstrapDrafts,
   selectActiveDraft,
@@ -704,6 +705,51 @@ describe("chat-draft-store", () => {
   });
 
   describe("persistence", () => {
+    it("flushes unsent new chats as soon as the browser is backgrounded", () => {
+      const state = useChatDraftStore.getState();
+      const draft = state.getOrCreateHomeDraft();
+      state.updateDraftInput(draft.draftId, "Draft before suspension");
+      const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        document.dispatchEvent(new Event("visibilitychange"));
+        expect(localStorage.getItem("codemux:chat-drafts:v1")).toContain("Draft before suspension");
+        state.updateDraftInput(draft.draftId, "Latest edit");
+        window.dispatchEvent(new Event("pagehide"));
+        expect(localStorage.getItem("codemux:chat-drafts:v1")).toContain("Latest edit");
+      } finally {
+        visible.mockRestore();
+      }
+    });
+
+    it("keeps earlier browser drafts accessible on one desktop and isolates subsequent desktops", async () => {
+      const { persist, getState } = useChatDraftStore;
+      const previous = persist.getOptions();
+      const first = getState().getOrCreateHomeDraft();
+      getState().setActiveDraft(first.draftId);
+      getState().updateDraftInput(first.draftId, "Earlier draft");
+      window.dispatchEvent(new Event("pagehide"));
+      try {
+        await restoreHostedDrafts("main");
+        expect(selectActiveDraft(getState())?.inputDraft).toBe("Earlier draft");
+        await restoreHostedDrafts("other");
+        expect(getState().activeDraftId).toBeNull();
+        expect(getState().draftsById).toEqual({});
+        const second = getState().getOrCreateProjectDraft("/project");
+        getState().setActiveDraft(second.draftId);
+        getState().updateDraftInput(second.draftId, "Only on other");
+        await restoreHostedDrafts("main");
+        expect(getState().draftsById[second.draftId]).toBeUndefined();
+        expect(selectActiveDraft(getState())?.inputDraft).toBe("Earlier draft");
+        await restoreHostedDrafts("other");
+        expect(selectActiveDraft(getState())?.inputDraft).toBe("Only on other");
+        expect(getState().draftsById[first.draftId]).toBeUndefined();
+      } finally {
+        persist.setOptions(previous);
+        localStorage.removeItem("codemux:chat-drafts:v1:desktop");
+        localStorage.removeItem("codemux:chat-drafts:v1:desktop:other");
+      }
+    });
+
     it.each([false, true])("preserves model provenance across restore (explicit %s)", async (explicit) => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       if (explicit) {

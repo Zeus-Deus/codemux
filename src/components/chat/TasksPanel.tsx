@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { copyToClipboard, COPY_FAILED_MESSAGE } from "@/lib/clipboard";
+import { toast } from "@/lib/toast";
 import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicator";
 import type { TaskSnapshotItem, TasksSnapshot } from "@/tauri/events";
 import { withTimeFormat } from "@/lib/time-format";
@@ -204,15 +206,14 @@ export function TasksPaneActions({ snapshot }: { snapshot: TasksSnapshot }) {
     },
     [],
   );
-  const handleCopy = useCallback(() => {
-    void navigator.clipboard
-      ?.writeText(tasksToMarkdown(snapshot))
-      .then(() => {
-        setCopied(true);
-        if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
-      })
-      .catch(() => {});
+  const handleCopy = useCallback(async () => {
+    if (!(await copyToClipboard(tasksToMarkdown(snapshot)))) {
+      toast.error(COPY_FAILED_MESSAGE);
+      return;
+    }
+    setCopied(true);
+    if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
   }, [snapshot]);
 
   return (

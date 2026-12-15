@@ -41,6 +41,7 @@ export function ComposerPendingInputPanel({
       }
     >
       <QuestionForm
+        docked
         questions={questions}
         active={item.resolution.state === "pending"}
         onSkip={onSkip}

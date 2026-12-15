@@ -1,5 +1,7 @@
 import { useId, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { monotonePath, niceAxisMax, tickIndices, useMeasuredWidth } from "./usage-chart-axis";
@@ -127,6 +129,7 @@ export function UsageTrendChart({
   className?: string;
 }) {
   const [ref, width] = useMeasuredWidth<HTMLDivElement>();
+  const mobile = useMobileLayout();
   const tooltipId = useId();
   const count = points.length;
 
@@ -255,14 +258,14 @@ export function UsageTrendChart({
         "relative w-full select-none rounded-md focus-visible:ring-2 focus-visible:ring-focus-ring",
         className,
       )}
-      style={{ height }}
-      onPointerMove={(e) => {
+      style={mobile ? undefined : { height }}
+      onPointerMove={mobile ? undefined : (e) => {
         const rect = e.currentTarget.getBoundingClientRect();
         move(nearestIndex(e.clientX - rect.left, plotLeft, plotWidth, count));
       }}
-      onPointerLeave={() => move(null)}
+      onPointerLeave={mobile ? undefined : () => move(null)}
       onKeyDown={onKeyDown}
-      onBlur={() => move(null)}
+      onBlur={mobile ? undefined : () => move(null)}
     >
       <svg
         width="100%"
@@ -271,6 +274,12 @@ export function UsageTrendChart({
         preserveAspectRatio="none"
         aria-hidden
         className="block overflow-visible"
+        onClick={mobile ? (event) => {
+          // A completed tap selects a point. A scroll or pinch should
+          // never change the selection, even when it starts on the plot.
+          const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
+          move(nearestIndex(x, plotLeft, plotWidth, count));
+        } : undefined}
       >
         {/* Gridlines, each labelled with its value on the left. */}
         {Array.from({ length: GRIDLINES + 1 }, (_, i) => {
@@ -413,15 +422,35 @@ export function UsageTrendChart({
       {hoveredPoint && hoverX !== null && hovered !== null && (
         <div
           id={tooltipId}
-          role="tooltip"
-          className="pointer-events-none absolute top-1 z-10 min-w-50 rounded-lg bg-popover px-3 py-2 shadow-float"
+          role={mobile ? "region" : "tooltip"}
+          aria-label={mobile ? "Usage breakdown" : undefined}
+          className={mobile
+            ? "mobile-usage-readout"
+            : "pointer-events-none absolute top-1 z-10 min-w-50 rounded-lg bg-popover px-3 py-2 shadow-float"}
           style={
-            readoutOnLeft
+            mobile ? undefined : readoutOnLeft
               ? { right: Math.max(0, width - hoverX + readoutGap) }
               : { left: Math.min(hoverX + readoutGap, Math.max(0, width - 220)) }
           }
         >
-          <Eyebrow className="mb-1.5">{hoveredPoint.subLabel}</Eyebrow>
+          {mobile ? (
+            <div className="flex items-center">
+              <span className="flex-1 text-body-sm font-semibold" aria-live="polite">
+                {hoveredPoint.subLabel}
+              </span>
+              <button type="button" aria-label="Previous point" disabled={hovered === 0} onClick={() => move(hovered - 1)}>
+                <ChevronLeft size={17} />
+              </button>
+              <button type="button" aria-label="Next point" disabled={hovered === count - 1} onClick={() => move(hovered + 1)}>
+                <ChevronRight size={17} />
+              </button>
+              <button type="button" aria-label="Close breakdown" onClick={() => move(null)}>
+                <X size={16} />
+              </button>
+            </div>
+          ) : (
+            <Eyebrow className="mb-1.5">{hoveredPoint.subLabel}</Eyebrow>
+          )}
           <Readout
             series={series}
             index={hovered}

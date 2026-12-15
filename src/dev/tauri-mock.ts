@@ -4667,6 +4667,12 @@ const stagedImages = new Map<
   { bytes: Uint8Array; mediaType: string }
 >();
 let stagedImageSeq = 0;
+function mockStageImage(bytes: Uint8Array, mediaType: string) {
+  const ext = mediaType.split("/")[1] ?? "png";
+  const path = `${MOCK_HOME_DIR}/.codemux/staging/chat-image-${++stagedImageSeq}.${ext}`;
+  stagedImages.set(path, { bytes, mediaType });
+  return { path, media_type: mediaType };
+}
 
 /**
  * What each host declares, mirroring the Rust adapters.
@@ -5192,25 +5198,35 @@ const handlers: Record<string, Handler> = {
         user_dismissed: false,
         right_panel_docked: true,
       };
-      appState.agent_browser_sessions.push(fresh);
+      appState = { ...appState, agent_browser_sessions: [...appState.agent_browser_sessions, fresh] };
       emitAppState();
       return structuredClone(fresh);
     }
-    session.pane_id = null;
-    session.browser_id = null;
-    session.right_panel_docked = true;
-    session.is_active = true;
-    session.user_dismissed = false;
+    // The deck subscribes by session identity. Publish a new snapshot
+    // just as a remote state update would.
+    const docked = {
+      ...session, pane_id: null, browser_id: null, right_panel_docked: true,
+      is_active: true, user_dismissed: false,
+    };
+    appState = {
+      ...appState,
+      agent_browser_sessions: appState.agent_browser_sessions.map((s) => s === session ? docked : s),
+    };
     emitAppState();
-    return structuredClone(session);
+    return structuredClone(docked);
   },
   undock_browser_from_right_panel: (a) => {
     const session = appState.agent_browser_sessions.find(
       (abs) => abs.workspace_id === (a.workspaceId as string),
     );
     if (!session?.right_panel_docked) return null;
-    session.right_panel_docked = false;
-    if (a.dismissed) session.user_dismissed = true;
+    const detached = {
+      ...session, right_panel_docked: false, user_dismissed: a.dismissed ? true : session.user_dismissed,
+    };
+    appState = {
+      ...appState,
+      agent_browser_sessions: appState.agent_browser_sessions.map((s) => s === session ? detached : s),
+    };
     emitAppState();
     return null;
   },
@@ -6101,10 +6117,15 @@ const handlers: Record<string, Handler> = {
   agent_chat_update_session_config: () => undefined,
   // ── Image staging (attach-time upload; Bug 1 fix) ──
   //
-  // `agent_chat_stage_image` is a RAW-BODY invoke (bytes as the payload,
-  // MIME on an `x-media-type` header) and is dispatched specially in
-  // `invoke` below — it never reaches this handler map. The read/discard
-  // counterparts take normal args. `agent_chat_read_image` serves bytes
+  // The remote bridge uploads JSON. The native raw-body variant is
+  // dispatched in `invoke` below. Both use the same in-memory staging area.
+  agent_chat_stage_image: (a) => {
+    if (typeof a.bytes_base64 !== "string" || typeof a.media_type !== "string") {
+      throw new Error("Missing image data or media type");
+    }
+    return mockStageImage(Uint8Array.from(atob(a.bytes_base64), (char) => char.charCodeAt(0)), a.media_type);
+  },
+  // `agent_chat_read_image` serves bytes
   // straight back so the hydrated-style fs-path render path (which routes
   // through `readChatImage` in the browser, where `convertFileSrc` is the
   // identity → the `<img>` 404s) still resolves an image end-to-end.
@@ -9569,15 +9590,10 @@ async function invoke(
   // it — the turn later references the path via `send_turn.images`.
   if (args instanceof Uint8Array || args instanceof ArrayBuffer) {
     if (cmd === "agent_chat_stage_image") {
-      const bytes = args instanceof Uint8Array ? args : new Uint8Array(args);
       const headers = (
         options as { headers?: Record<string, string> } | undefined
       )?.headers;
-      const mediaType = headers?.["x-media-type"] ?? "image/png";
-      const ext = mediaType.split("/")[1] ?? "png";
-      const path = `${MOCK_HOME_DIR}/.codemux/staging/chat-image-${++stagedImageSeq}.${ext}`;
-      stagedImages.set(path, { bytes: new Uint8Array(bytes), mediaType });
-      return { path, media_type: mediaType };
+      return mockStageImage(new Uint8Array(args), headers?.["x-media-type"] ?? "image/png");
     }
     return defaultResult(cmd);
   }

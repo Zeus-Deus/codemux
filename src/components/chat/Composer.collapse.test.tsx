@@ -159,7 +159,7 @@ describe("Composer box", () => {
     layout.mobile = true;
     const { result, gap, props } = fitGapScenario();
     result.rerender(ui({ ...props, contextUsage: { used_tokens: 44_000, max_tokens: 200_000 } }));
-    expect(result.getByTestId("context-usage-trigger")).toHaveTextContent("Context 22%");
+    expect(result.getByRole("button", { name: "Context window 22% used" })).toHaveTextContent(/^22%$/);
     expect(result.getByRole("button", { name: "Model: Claude Opus 4.8" })).toBeInTheDocument();
     expect(gap.scrollWidth).toBeLessThanOrEqual(gap.clientWidth);
   });
@@ -167,6 +167,13 @@ describe("Composer box", () => {
   it("turns the gap into 'Enter to queue' while a turn streams", () => {
     const { getByTestId } = renderComposer({ draft: "next", streaming: true });
     expect(getByTestId("composer-gap")).toHaveTextContent("Enter to queue");
+  });
+
+  it("keeps delivery available without a keyboard shortcut competing for phone space", () => {
+    layout.mobile = true;
+    const { getByTestId, getByRole } = renderComposer({ draft: "next", streaming: true });
+    expect(getByTestId("composer-gap")).not.toHaveTextContent("Enter to queue");
+    expect(getByRole("button", { name: "Message delivery: Queue" })).toBeInTheDocument();
   });
 
   it("offers Stop but no delivery choice while a turn streams without a draft", () => {

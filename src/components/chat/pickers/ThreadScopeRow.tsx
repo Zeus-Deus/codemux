@@ -14,6 +14,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { MobilePickerContent } from "@/components/mobile/mobile-sheet";
+import { Sheet, SheetTrigger } from "@/components/ui/sheet";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { cn } from "@/lib/utils";
 import { compactRelativeTime } from "@/lib/relative-time";
 import {
@@ -105,7 +108,7 @@ export function ThreadScopeRow({
   }, [projectIsGit, checkoutMode, onChangeCheckoutMode]);
 
   return (
-    <div className="@container w-full pb-1">
+    <div data-mobile-draft-scope className="@container w-full pb-1">
       <div
         role="group"
         aria-label="New chat settings"
@@ -189,6 +192,7 @@ function BranchControl({
   onChangeCheckoutMode: (mode: "current" | "worktree") => void;
   onChangeBaseBranch: (branch: string) => void;
 }) {
+  const mobile = useMobileLayout();
   const [open, setOpen] = useState(false);
   const { triggerRef, noteChoice, focusComposer } = useDraftPickerFocus();
   const [branches, setBranches] = useState<BranchDetail[] | null>(null);
@@ -267,7 +271,7 @@ function BranchControl({
 
   const handleSelect = (name: string) => {
     noteChoice();
-    setOpen(false);
+    handleOpenChange(false);
     if (checkoutMode === "current" && name !== baseBranch) {
       onChangeCheckoutMode("worktree");
     }
@@ -290,23 +294,114 @@ function BranchControl({
     return branches.filter((b) => worktreeBranches.has(b.name));
   }, [branches, filterMode, worktreeBranches]);
 
-  return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger ref={triggerRef} asChild>
+  const trigger = (
+    <button type="button" disabled={disabled} title={baseBranch} className={SCOPE_TRIGGER}>
+      <GitBranch className="size-3.5 text-muted-foreground" />
+      {checkoutMode === "worktree" && <span>From</span>}
+      <span className="max-w-60 truncate font-mono text-foreground">
+        {baseBranch || "…"}
+      </span>
+      <ChevronDown className="size-3" />
+    </button>
+  );
+  const picker = (
+    <Command label="Search branches" data-branch-picker>
+      <CommandInput
+        placeholder="Search branches…"
+        autoCorrect="off"
+        autoCapitalize="none"
+        spellCheck={false}
+      />
+      <div role="group" aria-label="Show" className="mx-1.5 mt-1 mb-1 flex items-center gap-0.5">
         <button
           type="button"
-          disabled={disabled}
-          title={baseBranch}
-          className={SCOPE_TRIGGER}
+          aria-pressed={filterMode === "all"}
+          className={cn(
+            "flex h-6.5 flex-1 items-center justify-center gap-1.5 rounded-control px-2 text-label transition-[color,background-color] duration-100",
+            filterMode === "all"
+              ? "bg-sel font-semibold text-foreground"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+          onClick={() => setFilterMode("all")}
         >
-          <GitBranch className="size-3.5 text-muted-foreground" />
-          {checkoutMode === "worktree" && <span>From</span>}
-          <span className="max-w-60 truncate font-mono text-foreground">
-            {baseBranch || "…"}
-          </span>
-          <ChevronDown className="size-3" />
+          All <span className="text-caption font-normal text-subtle-foreground tabular-nums">{allCount}</span>
         </button>
-      </PopoverTrigger>
+        <button
+          type="button"
+          aria-pressed={filterMode === "worktrees"}
+          className={cn(
+            "flex h-6.5 flex-1 items-center justify-center gap-1.5 rounded-control px-2 text-label transition-[color,background-color] duration-100",
+            filterMode === "worktrees"
+              ? "bg-sel font-semibold text-foreground"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+          onClick={() => setFilterMode("worktrees")}
+        >
+          Worktrees{" "}
+          <span className="text-caption font-normal text-subtle-foreground tabular-nums">{worktreeCount}</span>
+        </button>
+      </div>
+      <CommandList
+        className="max-h-70 overflow-y-auto thin-scrollbar [scrollbar-gutter:stable]"
+        onWheel={(e) => e.stopPropagation()}
+      >
+        <CommandEmpty>
+          {loading
+            ? "Loading…"
+            : filterMode === "worktrees"
+              ? "No active worktrees"
+              : "No branches"}
+        </CommandEmpty>
+        {visibleBranches.length > 0 && (
+          <CommandGroup>
+            {visibleBranches.map((branch) => {
+              const hasWorktree = worktreeBranches.has(branch.name);
+              const active = branch.name === baseBranch;
+              return (
+                <CommandItem
+                  key={branch.name}
+                  value={branch.name}
+                  onSelect={() => handleSelect(branch.name)}
+                  className="h-7.5 min-h-7.5 gap-2.5 px-2 py-0 text-label"
+                  data-checked={active ? "true" : undefined}
+                >
+                  <BranchRowIcon
+                    hasWorktree={hasWorktree}
+                    isLocal={branch.is_local}
+                    isRemote={branch.is_remote}
+                  />
+                  <span data-branch-name className="min-w-0 flex-1 truncate font-mono">
+                    {branch.name}
+                  </span>
+                  {hasWorktree && (
+                    <Eyebrow className="shrink-0 rounded-sm bg-sel px-1.5 text-muted-foreground">
+                      Worktree
+                    </Eyebrow>
+                  )}
+                  <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
+                    {compactRelativeTime(branch.last_commit_unix)}
+                  </span>
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        )}
+      </CommandList>
+    </Command>
+  );
+  if (mobile) {
+    return (
+      <Sheet open={open} onOpenChange={handleOpenChange}>
+        <SheetTrigger asChild>{trigger}</SheetTrigger>
+        <MobilePickerContent title="Choose branch" onDismiss={() => handleOpenChange(false)}>
+          {picker}
+        </MobilePickerContent>
+      </Sheet>
+    );
+  }
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger ref={triggerRef} asChild>{trigger}</PopoverTrigger>
       <PopoverContent
         aria-label="Choose branch"
         className="w-85 max-w-[calc(100vw-1.25rem)] p-0"
@@ -315,84 +410,7 @@ function BranchControl({
         onOpenAutoFocus={focusCmdkOnOpen}
         onCloseAutoFocus={focusComposer}
       >
-        <Command>
-          <CommandInput placeholder="Search branches…" />
-          <div role="group" aria-label="Show" className="mx-1.5 mt-1 mb-1 flex items-center gap-0.5">
-            <button
-              type="button"
-              aria-pressed={filterMode === "all"}
-              className={cn(
-                "flex h-6.5 flex-1 items-center justify-center gap-1.5 rounded-control px-2 text-label transition-[color,background-color] duration-100",
-                filterMode === "all"
-                  ? "bg-sel font-semibold text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              onClick={() => setFilterMode("all")}
-            >
-              All <span className="text-caption font-normal text-subtle-foreground tabular-nums">{allCount}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={filterMode === "worktrees"}
-              className={cn(
-                "flex h-6.5 flex-1 items-center justify-center gap-1.5 rounded-control px-2 text-label transition-[color,background-color] duration-100",
-                filterMode === "worktrees"
-                  ? "bg-sel font-semibold text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              onClick={() => setFilterMode("worktrees")}
-            >
-              Worktrees{" "}
-              <span className="text-caption font-normal text-subtle-foreground tabular-nums">{worktreeCount}</span>
-            </button>
-          </div>
-          <CommandList
-            className="max-h-70 overflow-y-auto thin-scrollbar [scrollbar-gutter:stable]"
-            onWheel={(e) => e.stopPropagation()}
-          >
-            <CommandEmpty>
-              {loading
-                ? "Loading…"
-                : filterMode === "worktrees"
-                  ? "No active worktrees"
-                  : "No branches"}
-            </CommandEmpty>
-            {visibleBranches.length > 0 && (
-              <CommandGroup>
-                {visibleBranches.map((branch) => {
-                  const hasWorktree = worktreeBranches.has(branch.name);
-                  const active = branch.name === baseBranch;
-                  return (
-                    <CommandItem
-                      key={branch.name}
-                      value={branch.name}
-                      onSelect={() => handleSelect(branch.name)}
-                      className="h-7.5 min-h-7.5 gap-2.5 px-2 py-0 text-label"
-                      data-checked={active ? "true" : undefined}
-                    >
-                      <BranchRowIcon
-                        hasWorktree={hasWorktree}
-                        isLocal={branch.is_local}
-                        isRemote={branch.is_remote}
-                      />
-                      <span className="min-w-0 flex-1 truncate font-mono">
-                        {branch.name}
-                      </span>
-                      {hasWorktree && (
-                        <Eyebrow className="shrink-0 rounded-sm bg-sel px-1.5 text-muted-foreground">
-                          Worktree
-                        </Eyebrow>
-                      )}
-                      <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
-                        {compactRelativeTime(branch.last_commit_unix)}
-                      </span>
-                    </CommandItem>
-                  );
-                })}
-              </CommandGroup>
-            )}
-          </CommandList>
-        </Command>
+        {picker}
       </PopoverContent>
     </Popover>
   );

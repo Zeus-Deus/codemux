@@ -11,16 +11,17 @@
  * Pane state lives in the deck, keyed by pane id, so switching tabs and
  * coming back preserves raw/wrap/tree exactly as you left it.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type Ref } from "react";
 import { Search } from "lucide-react";
 
-import { EditorPane, isMarkdownFile } from "@/components/editor/EditorPane";
+import { EditorPane, isMarkdownFile, type EditorPaneHandle } from "@/components/editor/EditorPane";
 import { FileTreePanel } from "@/components/workspace/file-tree-panel";
 import { useEditorStore } from "@/stores/editor-store";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 import { docEditorTabId } from "./pane-registry";
 
 export function DocPane({
+  ref,
   workspace,
   filePath,
   raw,
@@ -31,6 +32,7 @@ export function DocPane({
   onRequestRawView,
   treeRefreshKey,
 }: {
+  ref?: Ref<EditorPaneHandle>;
   workspace: WorkspaceSnapshot;
   filePath: string;
   raw: boolean;
@@ -71,12 +73,18 @@ export function DocPane({
   return (
     <div className="relative flex h-full min-h-0">
       <div className="min-w-0 flex-1">
-        <EditorPane
-          tabId={tabId}
-          embedded
-          viewMode={raw ? "raw" : "rendered"}
-          wrap={wrap}
-        />
+        {/* A restored tab can precede its editor state. Mount CodeMirror
+            once its container exists, with a fresh error state per file. */}
+        {storedPath === filePath && (
+          <EditorPane
+            key={tabId}
+            ref={ref}
+            tabId={tabId}
+            embedded
+            viewMode={raw ? "raw" : "rendered"}
+            wrap={wrap}
+          />
+        )}
       </div>
       {treeOpen && (
         <div

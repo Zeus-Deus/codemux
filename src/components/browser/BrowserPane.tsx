@@ -151,6 +151,19 @@ function PendingConfirmationNotice({
   );
 }
 
+/** Keep the painted image and its input mapping in the same coordinates. */
+function drawFrame(canvas: HTMLCanvasElement, image: HTMLImageElement) {
+  const scale = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+  const w = image.naturalWidth * scale;
+  const h = image.naturalHeight * scale;
+  const x = (canvas.width - w) / 2;
+  const y = (canvas.height - h) / 2;
+  const ctx = canvas.getContext("2d");
+  ctx?.clearRect(0, 0, canvas.width, canvas.height);
+  ctx?.drawImage(image, x, y, w, h);
+  return { x, y, w, h };
+}
+
 // Move-forwarding cadence (ms). Drags run tight for smooth text
 // selection; hover is calmer; inspector mode stays at the old 10/s to
 // avoid frame starvation from its in-page highlight handler.
@@ -238,6 +251,14 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   const lastPointRef = useRef({ x: 0, y: 0 });
   const clickStateRef = useRef<ClickState | null>(null);
   const downButtonsRef = useRef<Set<CdpButton>>(new Set());
+  const touchRef = useRef<{
+    id: number;
+    clientX: number;
+    clientY: number;
+    scrolling: boolean;
+    scale: number;
+    anchor: { x: number; y: number };
+  } | null>(null);
   const appShortcutKeysRef = useRef(new Set<string>());
 
   // Cursor probe state
@@ -282,6 +303,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   const currentPendingConfirmation = pendingConfirmation?.paneEpoch === paneEpoch ? pendingConfirmation : null;
 
   useEffect(() => {
+    touchRef.current = null;
     retryPresetNavigationRef.current = false;
     presetErrorRef.current = false;
     pendingConfirmationRef.current = false;
@@ -313,12 +335,12 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   // Does NOT re-navigate — the agent or CLI already performed the navigation.
   // Only updates the URL bar display.
   useEffect(() => {
-    const stateUrl = browserSession?.current_url;
+    const stateUrl = agentSession?.current_url ?? browserSession?.current_url;
     if (stateUrl && stateUrl !== currentUrl) {
       setCurrentUrl(stateUrl);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [browserSession?.current_url]);
+  }, [agentSession?.current_url, browserSession?.current_url]);
 
   // Inspector state
   const [inspectorActive, setInspectorActive] = useState(false);
@@ -671,9 +693,6 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
               retries = 0;
               const canvas = canvasRef.current;
               if (!canvas) return;
-              const ctx = canvas.getContext("2d");
-              if (!ctx) return;
-
               // Update viewport info from frame metadata
               if (msg.metadata) {
                 viewportRef.current = {
@@ -688,28 +707,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
               const img = imgRef.current;
               img.onload = () => {
                 if (!active || !paneIsCurrent() || wsRef.current !== socket) return;
-                const frameAspect = img.naturalWidth / img.naturalHeight;
-                const canvasAspect = canvas.width / canvas.height;
-
-                let drawW, drawH, drawX, drawY;
-                if (frameAspect > canvasAspect) {
-                  drawW = canvas.width;
-                  drawH = canvas.width / frameAspect;
-                  drawX = 0;
-                  drawY = (canvas.height - drawH) / 2;
-                } else {
-                  drawH = canvas.height;
-                  drawW = canvas.height * frameAspect;
-                  drawX = (canvas.width - drawW) / 2;
-                  drawY = 0;
-                }
-
-                drawInfoRef.current = { x: drawX, y: drawY, w: drawW, h: drawH };
-
-                // Clear rather than paint the letterbox: the pane's themed
-                // background shows through, in light and dark alike.
-                ctx.clearRect(0, 0, canvas.width, canvas.height);
-                ctx.drawImage(img, drawX, drawY, drawW, drawH);
+                drawInfoRef.current = drawFrame(canvas, img);
               };
               img.src = `data:image/jpeg;base64,${msg.data}`;
             } else if (msg.type === "status") {
@@ -1147,7 +1145,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       });
   };
 
-  const handlePointerDown = (e: React.PointerEvent) => {
+  const pressPointer = (e: React.PointerEvent) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const { x, y } = toViewport(e);
@@ -1178,10 +1176,12 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     const button = cdpButtonFromEvent(e.button);
     if (button === "none") return;
 
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // Pointer capture is best-effort — drags inside the pane still work.
+    if (e.pointerType !== "touch") {
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Pointer capture is best-effort — drags inside the pane still work.
+      }
     }
 
     // Land any queued hover move first so the press arrives at the
@@ -1202,7 +1202,38 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     });
   };
 
+  // The stream only accepts mouse input. Wait for a tap to finish before
+  // pressing anything, so a scroll or a two-finger zoom can't activate a link.
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== "touch") return pressPointer(e);
+    touchRef.current = null;
+    if (!e.isPrimary || e.button !== 0 || statusRef.current !== "live") return;
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const draw = drawInfoRef.current;
+    const px = (e.clientX - rect.left) * canvas.width / rect.width;
+    const py = (e.clientY - rect.top) * canvas.height / rect.height;
+    // Letterbox margins are not part of the remote page.
+    if (!rect.width || !rect.height || !draw.w || !draw.h ||
+        px < draw.x || py < draw.y || px > draw.x + draw.w || py > draw.y + draw.h) return;
+    touchRef.current = {
+      id: e.pointerId,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      scrolling: false,
+      scale: viewportRef.current.width * canvas.width / (draw.w * rect.width),
+      anchor: toViewport(e),
+    };
+  };
+
   const handlePointerUp = (e: React.PointerEvent) => {
+    if (e.pointerType === "touch") {
+      const touch = touchRef.current;
+      touchRef.current = null;
+      if (!touch || touch.id !== e.pointerId || touch.scrolling || statusRef.current !== "live" ||
+          Math.hypot(e.clientX - touch.clientX, e.clientY - touch.clientY) >= 8) return;
+      pressPointer(e);
+    }
     if (inspectorClickRef.current) {
       inspectorClickRef.current = false;
       return;
@@ -1239,6 +1270,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   };
 
   const handlePointerCancel = () => {
+    touchRef.current = null;
     // Capture lost mid-drag (window switch, system gesture) — release
     // any held buttons remotely so the page isn't stuck dragging.
     cancelPendingMove();
@@ -1252,6 +1284,23 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   const handlePointerMove = (e: React.PointerEvent) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (e.pointerType === "touch") {
+      const touch = touchRef.current;
+      if (!touch || touch.id !== e.pointerId || statusRef.current !== "live") return;
+      const dx = touch.clientX - e.clientX;
+      const dy = touch.clientY - e.clientY;
+      if (!touch.scrolling && Math.hypot(dx, dy) < 8) return;
+      touch.scrolling = true;
+      touch.clientX = e.clientX;
+      touch.clientY = e.clientY;
+      // Anchor every wheel event to the same scrollable element even
+      // when the finger leaves the image on a letterboxed desktop page.
+      sendInput({
+        type: "input_mouse", eventType: "mouseWheel", ...touch.anchor,
+        deltaX: dx * touch.scale, deltaY: dy * touch.scale, modifiers: 0,
+      });
+      return;
+    }
     const { x, y } = toViewport(e);
     pendingMoveRef.current = {
       x,
@@ -1455,8 +1504,15 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       if (cw < 10 || ch < 10) return;
       // Immediately sync canvas resolution to container
       if (canvas.width !== cw || canvas.height !== ch) {
+        touchRef.current = null;
         canvas.width = cw;
         canvas.height = ch;
+        // A resize clears the canvas. A static desktop page won't send
+        // another frame just because the phone keyboard changed size.
+        const image = imgRef.current;
+        if (image?.complete && image.naturalWidth) {
+          drawInfoRef.current = drawFrame(canvas, image);
+        }
       }
       // Pinned viewport: the canvas tracks the container (above) but the
       // browser's viewport stays fixed — never re-send it or overwrite
@@ -1484,7 +1540,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   }, [focused]);
 
   return (
-    <div className="flex h-full w-full flex-col bg-background">
+    <div data-browser-pane className="flex h-full w-full flex-col bg-background">
       {!hideToolbar && (
         <BrowserToolbar
           browserId={browserId}
@@ -1495,6 +1551,14 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           loading={status === "starting" || status === "connecting"}
           inspectorActive={inspectorActive}
           onInspectorToggle={toggleInspector}
+          onPageKey={status === "live" && visible ? (key, text, keyCode) => {
+            const event = {
+              type: "input_keyboard", key, code: text ? "" : key,
+              modifiers: 0, windowsVirtualKeyCode: keyCode,
+            };
+            sendInput({ ...event, eventType: text ? "keyDown" : "rawKeyDown", text });
+            sendInput({ ...event, eventType: "keyUp" });
+          } : undefined}
           urlInputRef={urlInputRef}
           viewportPreset={viewportPreset}
           // A remote viewer follows the desktop's viewport; it never sets it.
@@ -1509,7 +1573,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           onTellAgent={handleTellAgent}
         />
       )}
-      <div ref={containerRef} className="relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-lg bg-popover">
+      <div ref={containerRef} data-browser-stream className="relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-lg bg-popover">
         {/* Full-screen states only before the first frame ever arrives.
             Once content exists, reconnects keep the last frame visible
             and surface a corner pill instead of blanking the pane. */}
@@ -1600,7 +1664,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           tabIndex={0}
           aria-label="Browser page"
           // The canvas takes every key, so focus has to show on it.
-          className="absolute inset-0 w-full h-full outline-none focus:outline-solid focus:outline-2 focus:-outline-offset-2 focus:outline-ring"
+          className="absolute inset-0 w-full h-full touch-pinch-zoom outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
           onPointerMove={handlePointerMove}

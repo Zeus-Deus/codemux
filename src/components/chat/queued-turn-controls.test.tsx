@@ -74,6 +74,29 @@ function list(overrides: Partial<QueuedTurnsListProps> = {}) {
 const rows = () => screen.queryAllByTestId("queued-turn-row");
 
 describe("QueuedTurnsList", () => {
+  it("opens on demand and moves mobile messages within their own queue without dragging", () => {
+    const props = list({
+      mobile: true,
+      queued: [item("a"), item("s", true), item("b"), item("c")],
+    });
+    expect(rows()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: /4 queued/ }));
+    expect(rows()).toHaveLength(4);
+    const earlier = screen.getAllByRole("button", { name: "Move earlier" });
+    const later = screen.getAllByRole("button", { name: "Move later" });
+    expect(earlier).toHaveLength(3);
+    expect(earlier[0].hasAttribute("disabled")).toBe(true);
+    expect(later[2].hasAttribute("disabled")).toBe(true);
+    fireEvent.click(later[0]);
+    expect(commands.agentChatMoveQueuedTurn).toHaveBeenLastCalledWith("claude", "t", "a", "c");
+    fireEvent.click(earlier[2]);
+    expect(commands.agentChatMoveQueuedTurn).toHaveBeenLastCalledWith("claude", "t", "c", "b");
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit queued message" })[1]);
+    expect(props.editor.begin).toHaveBeenCalledWith(props.queued[1]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(commands.agentChatSendSavedQueuedTurn).not.toHaveBeenCalled();
+  });
+
   it("offers Send now for a stopped live queue", () => {
     const props=list({streaming:false,queued:[item("held")]});
     fireEvent.click(screen.getByRole("button",{name:"Send queued message now"}));

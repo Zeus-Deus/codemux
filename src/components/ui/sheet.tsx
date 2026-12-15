@@ -9,6 +9,8 @@ function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />
 }
 
+const SheetTrigger = SheetPrimitive.Trigger
+
 function SheetPortal({
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Portal>) {
@@ -123,6 +125,7 @@ function SheetDescription({
 
 export {
   Sheet,
+  SheetTrigger,
   SheetContent,
   SheetHeader,
   SheetFooter,

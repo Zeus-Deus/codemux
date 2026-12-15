@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 
 const keyboard = vi.hoisted(() => ({ open: false }));
 vi.mock("@/hooks/use-software-keyboard", () => ({
@@ -80,6 +81,69 @@ afterEach(() => {
 });
 
 describe("Composer on a touch keyboard", () => {
+  it("counts a batch of photos, exposes failures, and keeps each removal in the sheet", () => {
+    mockMobileLayout();
+    const onRemoveAttachment = vi.fn();
+    const photo = (name: string, error?: string) => ({
+      id: name,
+      ref: `image:${name}`,
+      kind: "image" as const,
+      metadata: { label: name, error },
+    });
+    const images = [photo("a.png"), photo("b.png", "Transfer interrupted")];
+    renderComposer({ stagedAttachments: images, onRemoveAttachment });
+    fireEvent.click(screen.getByRole("button", { name: "Review 2 images, 1 failed" }));
+    expect(screen.getByRole("dialog", { name: "Attachments" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Attachment error for b.png" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Remove b.png" }));
+    expect(onRemoveAttachment).toHaveBeenCalledExactlyOnceWith("b.png");
+    expect(screen.getByRole("button", { name: "Remove a.png" })).toBeVisible();
+  });
+
+  it.each([{ isLoading: true }, { error: "Couldn’t read this photo" }])(
+    "keeps the text and blocks submission if a selected photo is unavailable (%o)",
+    (metadata) => {
+      mockMobileLayout();
+      const onSubmit = vi.fn();
+      const onRemoveAttachment = vi.fn();
+      const textarea = renderComposer({
+        draft: "Review this screenshot",
+        onSubmit,
+        onRemoveAttachment,
+        stagedAttachments: [{
+          id: "phone",
+          ref: "image:phone",
+          kind: "image",
+          metadata: { label: "Screenshot.png", ...metadata },
+        }],
+      });
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(textarea).toHaveValue("Review this screenshot");
+      fireEvent.click(screen.getByRole("button", { name: "Remove Screenshot.png" }));
+      expect(onRemoveAttachment).toHaveBeenCalledExactlyOnceWith("phone");
+    },
+  );
+
+  it("offers Save and Cancel while editing a queued message on a phone, even during a run", () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const onCancelQueueEdit = vi.fn();
+    const onSubmit = vi.fn();
+    const textarea = renderComposer({ draft: "revise", streaming: true, onSubmit, onCancelQueueEdit });
+    textarea.focus();
+    expect(screen.queryByRole("button", { name: /^(Stop|Send|Queue message)$/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save queued message" }));
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(textarea);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel editing queued message" }));
+    expect(onCancelQueueEdit).toHaveBeenCalledOnce();
+  });
+
   it("lets Enter write a newline while the on-screen keyboard is up", () => {
     keyboard.open = true;
     const onSubmit = vi.fn();
