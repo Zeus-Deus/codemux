@@ -21,33 +21,16 @@ use tauri::State;
 // a second product only has to add an adapter. Data commands use the
 // advisory resolution deliberately: see `git_provider::registry`.
 
-/// Provider for a repo path, resolved on the blocking pool along with
-/// the call itself — detection is a subprocess too.
 fn provider_at(path: &str) -> Arc<dyn SourceControlProvider> {
     git_provider::provider_for_path_or_default(Path::new(path))
 }
 
-/// The single choke point for per-operation capabilities.
-///
-/// Every review command resolves its provider through this instead of
-/// [`provider_at`], so an operation a host has not declared is refused
-/// *here* rather than attempted and failed at the server. That is what
-/// makes a blank declaration safe: an unverified host is read-only by
-/// construction, not by everyone remembering to check.
-///
-/// The refusal names both the host and the operation, because the two
-/// audiences differ — the user needs to know which product can't do it,
-/// and whoever fills in a new adapter's declarations needs to know which
-/// line to add.
 fn provider_for(path: &str, op: Operation) -> Result<Arc<dyn SourceControlProvider>, String> {
     let provider = provider_at(path);
     check_operation(provider.as_ref(), op)?;
     Ok(provider)
 }
 
-/// The refusal itself, split out so it can be tested without a
-/// repository on disk — the interesting part is the decision and the
-/// sentence, not the path resolution around them.
 pub(crate) fn check_operation(
     provider: &dyn SourceControlProvider,
     op: Operation,
@@ -63,10 +46,6 @@ pub(crate) fn check_operation(
     ))
 }
 
-/// Which operation a submitted verdict actually is.
-///
-/// One command carries three of them, and they are declared separately
-/// precisely because GitLab serves two and refuses the third.
 fn verdict_operation(event: &str) -> Operation {
     match event {
         "approve" => Operation::Approve,
@@ -75,14 +54,6 @@ fn verdict_operation(event: &str) -> Operation {
     }
 }
 
-/// GitHub requires `body` on the two verdicts that are only words: a
-/// review whose event is `COMMENT` or `REQUEST_CHANGES` and whose body is
-/// empty is a 422, and a raw 422 in a toast tells a reviewer nothing
-/// about what to do. Approving stays wordless — the approval *is* the
-/// statement.
-///
-/// Line notes do not stand in for the body. They hang off the review;
-/// they are not it, and the host rejects the call either way.
 pub(crate) fn require_review_body(event: &str, body: &str) -> Result<(), String> {
     if !body.trim().is_empty() || event == "approve" {
         return Ok(());
@@ -95,9 +66,6 @@ pub(crate) fn require_review_body(event: &str, body: &str) -> Result<(), String>
     })
 }
 
-/// Preflight for the PR / issue UI: is there a hosting integration that
-/// can serve this checkout? Strict resolution — an unclassified host
-/// answers `false` here exactly as a non-`github.com` remote used to.
 #[tauri::command]
 pub async fn check_github_repo(path: String) -> bool {
     // 10s timeout retained because this is the specific freeze the user hit
@@ -149,9 +117,6 @@ pub async fn create_pull_request(
 #[tauri::command]
 pub async fn list_pull_requests(path: String, state: String) -> Result<Vec<PullRequestInfo>, String> {
     tokio::task::spawn_blocking(move || {
-        // Same answer as `list_prs_overview`: nothing to list. Checked here
-        // rather than left to the caller, which may ask before the overview
-        // has said the checkout is local-only.
         if git_provider::has_no_remote(Path::new(&path)) {
             return Ok(Vec::new());
         }
@@ -161,9 +126,6 @@ pub async fn list_pull_requests(path: String, state: String) -> Result<Vec<PullR
     .map_err(|e| format!("list_pull_requests task join failed: {e}"))?
 }
 
-/// Stage 5 — single PR detail (body + comments) by number, by repo
-/// path. Path-based so the chat composer can call without a
-/// workspace handle (mirrors `get_github_issue_by_path`).
 #[tauri::command]
 pub async fn get_github_pr_by_path(
     path: String,
@@ -176,10 +138,6 @@ pub async fn get_github_pr_by_path(
     .map_err(|e| format!("get_github_pr_by_path task join failed: {e}"))?
 }
 
-/// Stage 5 — PR diff. `full=false` → `--name-only`; `full=true` →
-/// unified diff truncated at 100 KB. Cached separately per (number,
-/// full) so flipping the toggle doesn't blow the other variant out
-/// of the cache.
 #[tauri::command]
 pub async fn get_github_pr_diff_by_path(
     path: String,
@@ -210,13 +168,6 @@ pub async fn list_incoming_prs(
     .map_err(|e| format!("list_incoming_prs task join failed: {e}"))?
 }
 
-/// Every open pull request in one repository, for the Pull Requests
-/// page. One call per project root; the page fans out and merges.
-///
-/// Same blocking-pool discipline as `list_incoming_prs`. This one is
-/// deliberately the *cheap* half — the CI rollup and the line counts
-/// come from `list_prs_overview_stats` behind it, so the list can be on
-/// screen before the host has finished computing them.
 #[tauri::command]
 pub async fn list_prs_overview(path: String) -> Result<crate::github::PrsOverview, String> {
     tokio::task::spawn_blocking(move || {
@@ -233,7 +184,6 @@ pub async fn list_prs_overview(path: String) -> Result<crate::github::PrsOvervie
     .map_err(|e| format!("list_prs_overview task join failed: {e}"))?
 }
 
-/// Explicit refresh clears successful responses without lifting a host pause.
 #[tauri::command]
 pub async fn refresh_github_read_cache(
     state: State<'_, AppStateStore>,
@@ -267,13 +217,6 @@ pub async fn list_prs_overview_stats(
     .map_err(|e| format!("list_prs_overview_stats task join failed: {e}"))?
 }
 
-/// What is left of the GitHub budget, and when it refills.
-///
-/// The Pull Requests page asks this only after a call has come back
-/// refused for exceeding the limit — never speculatively. GitHub does
-/// not charge for the endpoint, so it is the one request that is still
-/// safe to make when there is nothing left to spend, and it is what lets
-/// the page say "resumes at 10:49" instead of retrying into a wall.
 #[tauri::command]
 pub async fn github_rate_limit(path: String) -> Result<crate::github::GhRateLimit, String> {
     tokio::task::spawn_blocking(move || crate::github::rate_limit(Path::new(&path)))
@@ -291,9 +234,6 @@ pub async fn merge_pull_request(
     commit_title: Option<String>,
     commit_body: Option<String>,
 ) -> Result<(), String> {
-    // `delete_branch` is optional so an older caller that only passes
-    // (path, number, method) keeps the previous behaviour instead of
-    // silently flipping to "keep the branch".
     let delete_branch = delete_branch.unwrap_or(true);
     run_pr_mutation(&state, path, "merge_pull_request", move |path| {
         provider_for(&path, Operation::MergeWithStrategies)?.merge_pull_request(
@@ -377,9 +317,6 @@ pub async fn request_pr_review(
     .map_err(|e| format!("request_pr_review task join failed: {e}"))?
 }
 
-/// Best-effort log tail for a failing check. Never an error the UI has
-/// to show: an unavailable excerpt resolves to an empty string so the
-/// failing-check card renders without it.
 #[tauri::command]
 pub async fn get_check_log_excerpt(
     path: String,
@@ -399,9 +336,6 @@ pub async fn get_pull_request_checks(
     path: String,
     pr_number: Option<u32>,
 ) -> Result<Vec<CheckInfo>, String> {
-    // Optional so the panel keeps its "checks for the branch I'm on"
-    // call unchanged; the page passes the selected PR's number because
-    // the checkout it reads from is usually standing somewhere else.
     tokio::task::spawn_blocking(move || {
         provider_for(&path, Operation::ChecksStatus)?.pull_request_checks(Path::new(&path), pr_number)
     })
@@ -430,12 +364,6 @@ pub async fn get_pr_inline_comments(path: String, pr_number: u32) -> Result<Vec<
     .map_err(|e| format!("get_pr_inline_comments task join failed: {e}"))?
 }
 
-/// Conversation threads with their resolution state.
-///
-/// `ListRead`, not a thread operation of its own: reading who said what
-/// is reading. The two thread *operations* gate the reply box and the
-/// resolve button, so a host that serves threads but cannot be written to
-/// still shows them — read-only, which is exactly right.
 #[tauri::command]
 pub async fn get_pr_review_threads(
     path: String,
@@ -448,8 +376,6 @@ pub async fn get_pr_review_threads(
     .map_err(|e| format!("get_pr_review_threads task join failed: {e}"))?
 }
 
-/// Reply into a thread. Both ids travel because the two hosts address
-/// the same act differently — see `SourceControlProvider::reply_to_review_thread`.
 #[tauri::command]
 pub async fn reply_to_pr_thread(
     path: String,
@@ -471,8 +397,6 @@ pub async fn reply_to_pr_thread(
     .map_err(|e| format!("reply_to_pr_thread task join failed: {e}"))?
 }
 
-/// Resolve or unresolve a thread — one command both ways, because the
-/// button is one button whose label flips.
 #[tauri::command]
 pub async fn set_pr_thread_resolved(
     path: String,
@@ -502,9 +426,6 @@ pub async fn submit_pr_review(path: String, pr_number: u32, event: String, body:
     .map_err(|e| format!("submit_pr_review task join failed: {e}"))?
 }
 
-/// The complete diff for the Code tab. Uncapped where the prompt-facing
-/// `get_github_pr_diff_by_path` is capped, because a reviewer writing
-/// notes has to be looking at all of it.
 #[tauri::command]
 pub async fn get_pr_review_diff(
     path: String,
@@ -527,8 +448,6 @@ pub async fn get_pr_review_diff(
     .map_err(|e| format!("get_pr_review_diff task join failed: {e}"))?
 }
 
-/// Post one line comment immediately. `commit_id` must be the head the
-/// diff on screen came from — see `github::add_pr_inline_comment`.
 #[tauri::command]
 pub async fn add_pr_inline_comment(
     path: String,
@@ -543,8 +462,6 @@ pub async fn add_pr_inline_comment(
     .map_err(|e| format!("add_pr_inline_comment task join failed: {e}"))?
 }
 
-/// The whole pending review — verdict, body and every line note — as one
-/// request. Empty `comments` falls through to the plain review path.
 #[tauri::command]
 pub async fn submit_pr_review_with_comments(
     path: String,
@@ -556,8 +473,6 @@ pub async fn submit_pr_review_with_comments(
 ) -> Result<(), String> {
     require_review_body(&event, &body)?;
     tokio::task::spawn_blocking(move || {
-        // A pending review with line notes is two declarations: the
-        // verdict, and the line comments carrying it.
         let provider = provider_for(&path, verdict_operation(&event))?;
         if !comments.is_empty() && !provider.operations().allows(Operation::LineComments) {
             provider_for(&path, Operation::LineComments)?;
@@ -575,12 +490,6 @@ pub async fn submit_pr_review_with_comments(
     .map_err(|e| format!("submit_pr_review_with_comments task join failed: {e}"))?
 }
 
-/// The host's history of one pull request, oldest first.
-///
-/// No "opened" row and no checks row: the first is synthesized by the
-/// caller from the pull request it already holds, and the second is not a
-/// timeline event at any host — it is the live checks query, rendered
-/// last. Putting either here would mean re-fetching data the surface has.
 #[tauri::command]
 pub async fn get_pr_timeline(
     path: String,
@@ -589,17 +498,12 @@ pub async fn get_pr_timeline(
     tokio::task::spawn_blocking(move || {
         let mut events =
             provider_for(&path, Operation::Timeline)?.pull_request_timeline(Path::new(&path), pr_number)?;
-        // One ordering for both hosts. Undated events sort first rather
-        // than being dropped — an event with no timestamp is still an
-        // event that happened.
         events.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         Ok(events)
     })
     .await
     .map_err(|e| format!("get_pr_timeline task join failed: {e}"))?
 }
-
-// ── GitHub Issues ──
 
 #[tauri::command]
 pub async fn list_github_issues(
@@ -653,8 +557,6 @@ pub async fn link_workspace_issue<R: tauri::Runtime>(
     Ok(())
 }
 
-/// The manual-refresh boundary, with only blocking external I/O injectable.
-/// The command and deterministic publication regressions run this same path.
 async fn refresh_workspace_pr_with_lookup(
     state: &AppStateStore,
     workspace_id: &str,
@@ -703,9 +605,6 @@ pub async fn refresh_workspace_pr<R: tauri::Runtime>(
     workspace_id: String,
 ) -> Result<(), String> {
     refresh_workspace_pr_with_lookup(&state, &workspace_id, move |cwd_for_pr| {
-        // Advisory resolution, like every other data command here — a
-        // manual refresh must keep working on a host detection can't name
-        // but the CLI can resolve.
         let detected = git_provider::detect_provider(Path::new(&cwd_for_pr));
         let provider = git_provider::provider_for_detection_or_default(&detected);
         if provider.kind() == git_provider::ProviderKind::GitHub {
@@ -720,7 +619,6 @@ pub async fn refresh_workspace_pr<R: tauri::Runtime>(
     Ok(())
 }
 
-/// List issues by repo path directly (no workspace needed — for use before workspace exists).
 #[tauri::command]
 pub async fn list_github_issues_by_path(
     path: String,
@@ -733,7 +631,6 @@ pub async fn list_github_issues_by_path(
     .map_err(|e| format!("list_github_issues_by_path task join failed: {e}"))?
 }
 
-/// Get a single issue by repo path directly (no workspace needed).
 #[tauri::command]
 pub async fn get_github_issue_by_path(
     path: String,
@@ -752,9 +649,6 @@ pub fn suggest_issue_branch_name(issue_number: u64, issue_title: String) -> Resu
     Ok(crate::github::suggest_branch_name(issue_number, &issue_title))
 }
 
-/// Resolve workspace cwd from workspace_id (or fall back to project_root).
-/// Validates the returned path is inside a git repository to avoid using
-/// stale or incorrect project_root values from ghost workspaces.
 fn resolve_workspace_cwd(state: &AppStateStore, workspace_id: &str) -> Result<String, String> {
     let snapshot = state.snapshot();
     let ws = snapshot
@@ -771,7 +665,6 @@ fn resolve_workspace_cwd(state: &AppStateStore, workspace_id: &str) -> Result<St
         }
     }
 
-    // Fall back to cwd if project_root is missing or invalid
     let cwd = &ws.cwd;
     if crate::config::workspace_config::find_git_root(std::path::Path::new(cwd)).is_some() {
         return Ok(cwd.clone());
@@ -970,8 +863,6 @@ mod tests {
         let unrelated = before.iter().find(|t| t.workspace_id == c).unwrap().clone();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        // Only external I/O is substituted: the actual boundary captures and
-        // revokes against the real store before entering this blocked closure.
         let mutation = run_pr_mutation(&store, "/synthetic/a".into(), "fixture", move |path| {
             assert_eq!(path, "/synthetic/a");
             started_tx.send(()).unwrap();
@@ -979,7 +870,7 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap();
             if succeed {
-                Ok(()) // A successful no-op must still fence during-I/O reads.
+                Ok(())
             } else {
                 Err("synthetic mutation failure".into())
             }
@@ -1026,7 +917,6 @@ mod tests {
         } else {
             assert_eq!(result.unwrap_err(), "synthetic mutation failure");
         }
-        // C's pre-mutation token survives both boundaries and A's closure.
         assert!(store.publish_workspace_pr_lookup(
             &unrelated,
             crate::github::WorkspacePrsOutcome::Write(publication_rows(30))
@@ -1125,10 +1015,6 @@ mod tests {
         }
     }
 
-    /// The footnote's rule, enforced: a host that declares nothing gets
-    /// every operation refused, and the refusal names the host and what
-    /// was refused so neither the user nor the next adapter author has to
-    /// guess which declaration is missing.
     #[test]
     fn an_undeclared_host_refuses_every_operation_by_name() {
         for kind in [ProviderKind::Bitbucket, ProviderKind::AzureDevOps] {
@@ -1148,9 +1034,6 @@ mod tests {
         }
     }
 
-    /// An unclassified checkout is served by the advisory GitHub route,
-    /// so it must not be caught by the guard — a self-hosted GitHub on a
-    /// bespoke domain has always worked through these commands.
     #[test]
     fn github_permits_every_operation() {
         for op in Operation::ALL {
@@ -1158,9 +1041,6 @@ mod tests {
         }
     }
 
-    /// GitLab withholds exactly two, for two different reasons: it has
-    /// no request-changes verdict, and this build cannot post its line
-    /// comments (see `GitLabProvider::operations`).
     #[test]
     fn gitlab_withholds_request_changes_and_line_comments() {
         let provider = GitLabProvider::from_detection(&detected(ProviderKind::GitLab));
@@ -1190,16 +1070,12 @@ mod tests {
             line: 12,
             start_line: None,
         };
-        // Both line-comment routes refuse, so the declaration must too.
         assert!(provider
             .add_inline_comment(std::path::Path::new("/tmp"), 1, &comment, "abc")
             .is_err());
         assert!(!provider.operations().line_comments);
     }
 
-    /// GitHub 422s a `COMMENT` or `REQUEST_CHANGES` review with no body,
-    /// and a raw 422 in a toast tells a reviewer nothing. The refusal
-    /// happens here, before the request, and says what to do about it.
     #[test]
     fn a_wordless_comment_or_request_for_changes_is_refused_here() {
         for event in ["comment", "request-changes", ""] {
@@ -1213,25 +1089,19 @@ mod tests {
             }
             assert!(require_review_body(event, "Looks off to me.").is_ok());
         }
-        // An approval is a statement on its own; requiring words for it
-        // would be this app inventing a rule GitHub does not have.
         for body in ["", "   ", "Nice."] {
             assert!(require_review_body("approve", body).is_ok());
         }
     }
 
-    /// The three verdicts one command carries are three declarations.
     #[test]
     fn verdicts_map_to_their_own_operations() {
         assert_eq!(verdict_operation("approve"), Operation::Approve);
         assert_eq!(verdict_operation("request-changes"), Operation::RequestChanges);
         assert_eq!(verdict_operation("comment"), Operation::Comment);
-        // Anything unrecognised is the least privileged of the three.
         assert_eq!(verdict_operation(""), Operation::Comment);
     }
 
-    /// A checkout without a remote answers both lists with nothing,
-    /// without handing the path to a host CLI.
     #[tokio::test]
     async fn a_checkout_without_a_remote_lists_nothing() {
         let dir = tempfile::TempDir::new().unwrap();
