@@ -26,6 +26,8 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const TOKEN_TTL_MS: i64 = 3_600_000;
 pub(crate) const REFRESH_TTL_MS: i64 = 30 * 86_400_000;
+/// A spent refresh token presented again within this window fails without
+/// revoking: two processes sharing one stored token may refresh together.
 pub(crate) const REFRESH_REUSE_GRACE_MS: i64 = 30_000;
 const GRANT_TYPES: [&str; 2] = ["authorization_code", "refresh_token"];
 
@@ -90,6 +92,8 @@ fn consent_page(status: StatusCode, html: String, callback: &str) -> Response {
     response
         .headers_mut()
         .insert("content-security-policy", policy);
+    // Preserve the issuer Origin on the browser's same-origin navigation POST.
+    // Callback redirects still use secure()'s no-referrer policy.
     response
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("same-origin"));
@@ -423,6 +427,8 @@ async fn mcp<R: Runtime>(
         "tools/call" => {
             let name = rpc.params["name"].as_str().unwrap_or_default();
             let arguments = rpc.params.get("arguments").filter(|a| !a.is_null()).cloned().unwrap_or(json!({}));
+            // A call that may park trades its request permit for a wait slot,
+            // so parked waits never starve token refresh or other calls.
             let parks = agent_control::registry::lookup(name).is_some_and(|(_, spec)| spec.may_wait());
             let slot = if parks {
                 let slot = app.state::<McpConnectorState>().admit_wait(&caller.principal);

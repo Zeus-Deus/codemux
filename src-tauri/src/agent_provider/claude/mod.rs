@@ -55,6 +55,8 @@ pub struct ClaudeAgentProvider {
     host_mcp_server: Option<protocol::HostMcpServer>,
 }
 
+// Reserve the thread before it can mint a second native authority, without
+// holding the session map locked across an SDK or SSH startup.
 struct Starting<'a> {
     slots: &'a Mutex<HashSet<ThreadId>>,
     thread: ThreadId,

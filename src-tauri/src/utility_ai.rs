@@ -185,6 +185,8 @@ fn codex_provider_overrides(config: Option<&toml::Value>) -> Vec<String> {
         .iter()
         .any(|key| url_carries_credentials(config.get(*key)));
     if secret_bearing {
+        // --config values are visible in process listings. Providers with
+        // literal credentials cannot safely use argv overrides.
         log::warn!("[utility_ai] skipping Codex provider overrides containing secret fields");
         return Vec::new();
     }

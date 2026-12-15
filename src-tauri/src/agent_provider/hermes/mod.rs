@@ -452,6 +452,7 @@ impl Inner {
         }
         let ownership = claim_profile(&profile)?;
         let installation_stamp = installation_stamp(&profile)?;
+        // Do not overlay caller credentials, disable configured MCP, or mutate active_profile.
         let child = JsonRpcChild::spawn(SpawnConfig {
             program: profile.installation.clone(), args: vec!["--profile".into(), profile.id.clone(), "acp".into()],
             env: crate::agent_provider::acp::mcp::with_loopback_no_proxy(HashMap::from([("HERMES_HOME".into(), profile.root.to_string_lossy().into_owned())])),

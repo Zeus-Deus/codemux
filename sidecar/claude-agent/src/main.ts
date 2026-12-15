@@ -115,6 +115,9 @@ const emitter: EventEmitter = {
 
 const methods: Record<string, MethodHandler> = buildMethods(emitter);
 
+// Keep control operations ordered within a chat. An interrupt or model
+// change waiting on one CLI must not block other chats, or the MCP response
+// that the same CLI needs to complete that operation.
 const pending = new Map<string | undefined, Promise<void>>();
 
 function handleLine(raw: string): void {

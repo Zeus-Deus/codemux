@@ -114,6 +114,9 @@ pub async fn harvest_cursor_capabilities(
             )
             .await
             .map_err(map_rpc_error)?;
+        // Cursor loads existing credentials during ACP startup. Its
+        // `cursor_login` method can open a browser when signed out, so passive
+        // discovery must let the model request report auth required instead.
         let raw = child
             .request("cursor/list_available_models", json!({}))
             .await

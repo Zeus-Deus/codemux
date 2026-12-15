@@ -1731,6 +1731,8 @@ impl OpenCodeSession {
                 message: "native_attachment_handoff_requires_completed_fence".into(),
             });
         }
+        // A rebuilt attachment readopts this same durable session. Its old
+        // object's Drop must not later interrupt the newly resumed execution.
         self.handed_off.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -1763,6 +1765,8 @@ impl OpenCodeSession {
         if let Some(id) = &input_id {
             self.native_inputs.lock().await.insert(id.clone());
         }
+        // Register before spawning/writing. The closure-cancellable caller can
+        // leave at any await, but shutdown still owns the original admission.
         let mut admissions = self.native_admissions.lock().await;
         self.ensure_open()?;
         admissions.retain(|request| match request.borrow().as_ref() {

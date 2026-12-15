@@ -60,6 +60,8 @@ export const SIDE_CHAT_DISALLOWED_TOOLS = [
 
 const READ_ONLY = new Set(SIDE_CHAT_TOOLS);
 
+/** Deny everything outside the read-only set. Read tools are allowed
+ *  without a prompt: the side pane has no approval UI. */
 export const sideChatCanUseTool: CanUseTool = async (toolName, input) =>
   READ_ONLY.has(toolName)
     ? { behavior: "allow", updatedInput: input }
@@ -82,6 +84,9 @@ export function buildSideChatOptions(input: SideChatStartInput): Options {
     disallowedTools: [...SIDE_CHAT_DISALLOWED_TOOLS],
     permissionMode: "default",
     canUseTool: sideChatCanUseTool,
+    // No user/project settings: their hooks, permission rules and plugins
+    // could act. Only their provider routing is carried over. The fork
+    // still carries the main thread's context.
     settingSources: [],
     settings: {
       disableAllHooks: true,

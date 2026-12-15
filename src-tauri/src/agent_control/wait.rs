@@ -48,6 +48,8 @@ pub(crate) fn signal(thread: Option<&str>) {
     signal_on(sender(), thread);
 }
 
+/// Authority changed for some caller (grant revoked, connector disabled):
+/// every waiter re-authorizes.
 pub(crate) fn signal_all() {
     signal(None);
 }

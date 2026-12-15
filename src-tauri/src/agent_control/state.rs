@@ -135,6 +135,8 @@ impl RuntimeEntry {
         }
     }
 }
+// None means the live worker's permission state is uncertain. A DB-only
+// future mode or a failed live apply must not masquerade as current authority.
 #[derive(Clone)]
 struct WorkerMode {
     provider: crate::agent_provider::ProviderKind,

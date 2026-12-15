@@ -201,6 +201,7 @@ export const nativeDeps: OpenCodeDeps = {
             const match = buffer.match(/(?:opencode )?server listening on (http:\/\/127\.0\.0\.1:([0-9]+))/);
             if (match && Number(match[2]) > 0 && Number(match[2]) <= 65535) {
               clearTimeout(timeout); resolve(match[1]!);
+              // Keep draining the owned child's stdout without exposing native logs.
               ready = true; buffer = "";
             }
           }

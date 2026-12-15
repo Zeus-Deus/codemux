@@ -299,6 +299,7 @@ export function createPluginPermissions(input: {
         decision: mode === "dontAsk" ? ("deny" as const) : ("ask" as const),
         reason: `Permission required for ${call.name}.`,
       };
+    // External: The SDK supplies no read-only guarantee for native plugin tools in plan mode.
     if (mode === "plan")
       return {
         decision: "ask" as const,
@@ -383,6 +384,8 @@ export function createPluginPermissions(input: {
           updatedInput: { ...args, arguments: call.args },
         };
       }
+      // The user may leave a prompt open indefinitely. Keep its ticket until
+      // they answer; Stop/rebuild still invalidates it through clearTickets.
       ticket.promptPending = true;
       const result = await input.canUseTarget(call.name, call.args, {
         ...options,

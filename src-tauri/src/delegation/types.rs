@@ -67,6 +67,7 @@ pub struct LocalTask {
     pub remote: Option<TaskSnapshot>,
     pub wake_state: WakeState,
     pub wake_error: Option<String>,
+    /// Read-time authority projection; never trusted for dispatch admission.
     #[serde(default)]
     pub delivery: DeliveryProjection,
     #[serde(default)]

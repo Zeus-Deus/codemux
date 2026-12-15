@@ -181,6 +181,8 @@ def read_route(profile, selected_model, yaml, dotenv_values):
 
 
 def isolate_environment(home):
+    # Endpoint selection is captured above. Unrelated shell endpoints must not
+    # silently redirect the official resolver away from the selected profile.
     for name in list(os.environ):
         if name.startswith("HERMES_") or name.startswith("MCP_") or name.endswith("_BASE_URL"):
             os.environ.pop(name, None)
@@ -401,6 +403,7 @@ async def serve():
                     raise ManagedError("Unknown managed Hermes method")
                 rpc.emit({"jsonrpc": "2.0", "id": id, "result": result})
             except Exception as error:
+                # Route/library errors must never expose a credential value.
                 message = str(error) if isinstance(error, ManagedError) else "Managed Hermes initialization failed; verify prepared source/runtime setup"
                 rpc.emit({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}})
                 if method == "initialize":

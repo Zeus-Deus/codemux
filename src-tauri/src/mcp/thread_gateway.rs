@@ -101,6 +101,8 @@ impl Drop for GatewaySession {
     }
 }
 
+/// A gateway credential acts for one app session. Stop leaves it valid:
+/// the authority's turn fence already refuses stopped-turn calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GatewayBinding {
     pub(crate) session: Arc<GatewaySession>,

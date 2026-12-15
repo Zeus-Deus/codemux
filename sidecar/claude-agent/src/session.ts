@@ -185,6 +185,8 @@ function isAbortLikeError(err: unknown): boolean {
   );
 }
 
+/** These callbacks enforce authenticated caller policy in Rust on every call.
+ * SDK mode must not hide them or grant a broader native operation. */
 const AUTO_ALLOWED_HOST_TOOLS = new Set([
   "suggest_tasks", "ask_user_async", "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
   "thread_launch", "create_threads", "thread_send", "thread_read", "thread_wait", "thread_list",
@@ -388,6 +390,8 @@ export class ClaudeSession {
    *  deserves its own restore attempt. */
   private bypassRestoreAttempted = false;
   private readonly pendingSteers = new Set<string>();
+  /** Queries a Stop ended; see `retireForStop`. Their consumer loops may
+   *  outlive the Stop, so they must stay silent once a replacement runs. */
   private readonly retiredQueries = new WeakSet<ChatQuery>();
   /** Aborting it sends the query's CLI process SIGTERM at once; `close()`
    *  alone only schedules that two seconds later. */
@@ -804,6 +808,10 @@ export class ClaudeSession {
     }
   }
 
+  /** Stop with prompts still unread. `query.interrupt()` is soft: the CLI
+   *  keeps queued prompts and runs them as its next turn, so Stop
+   *  would not win. End the CLI process instead; the next `sendTurn`
+   *  rebuilds a resumed query, as after any interrupt that killed it. */
   private async retireForStop(): Promise<void> {
     this.interrupting = true;
     const query = this.query;
@@ -1186,6 +1194,8 @@ export class ClaudeSession {
     return result;
   }
 
+  /** A managed first prompt must not race SDK initialization or its MCP
+   * connection: the stream-input path can otherwise start without tools. */
   async waitManagedReady(): Promise<void> {
     if (!this.startInput.managed) return;
     let timer: ReturnType<typeof setTimeout> | undefined;

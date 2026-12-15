@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 
 use crate::agent_provider::ProviderKind;
 
+/// Shared from `~/.claude` (or `$CLAUDE_CONFIG_DIR`). `.claude.json` and
+/// `.credentials.json` hold the account itself and are never shared; the MCP
+/// servers kept in `.claude.json` are copied over instead (see
+/// [`share_claude_mcp`]).
 const CLAUDE_SHARED: &[&str] = &[
     "settings.json",
     "CLAUDE.md",

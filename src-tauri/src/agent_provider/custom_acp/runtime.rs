@@ -70,6 +70,7 @@ fn protocol(message: impl Into<String>) -> ProviderError {
     }
 }
 fn rpc_error(method: &str, error: &RpcChildError) -> ProviderError {
+    // Never forward stderr, raw protocol lines, auth errors or arbitrary agent messages.
     match error {
         RpcChildError::RpcError(e) if e.code == -32000 => ProviderError::NotAuthenticated { provider:ProviderKind::Acp, hint:"setup_required: authenticate this agent in its own CLI, or configure an explicitly advertised agent auth method.".into() },
         RpcChildError::Timeout { .. } => ProviderError::Timeout { operation:format!("ACP {method}"),elapsed_ms:RPC_TIMEOUT.as_millis() as u64 },
@@ -1748,6 +1749,10 @@ impl Session {
                     checkpoint.prepare().await;
                 }
             }
+            // Own configuration and dispatch together. External mutations may
+            // not overlap an admitted prompt, and internal overrides use the
+            // same gate without recursive locking. Stop/interrupt never wait
+            // for this mutex, so a slow setter cannot disable cancellation.
             let control = tokio::select! {
                 biased;
                 _ = self.admission_cancelled(&turn) => None,

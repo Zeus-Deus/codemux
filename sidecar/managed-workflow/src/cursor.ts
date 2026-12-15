@@ -43,6 +43,7 @@ export class CursorRuntime implements Runtime {
           inputSchema: tool.inputSchema,
           execute: async (args) => {
             if (this.state !== "ready" || !this.active || this.active.cancel) throw new Error("Cursor attempt is no longer authorized");
+            // SDK session IDs and model arguments never select the caller's authority.
             return await this.host.request("managed/tool_call", { name: tool.name, arguments: args }) as SDKJsonValue;
           },
         };

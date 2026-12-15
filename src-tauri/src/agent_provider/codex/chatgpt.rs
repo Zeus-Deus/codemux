@@ -1,3 +1,4 @@
+//! Native-only ChatGPT grant owner. Never expose credential records through IPC.
 use serde::Serialize;
 use std::path::PathBuf;
 #[derive(Clone, Serialize)]
@@ -845,6 +846,8 @@ impl Owner {
             .map_err(|_| "ChatGPT renewal task ended; try again".to_string())?
     }
     async fn usable_owned(&self) -> Result<Option<ManagedGrant>, String> {
+        // Hold both the in-process owner and kernel file lock across rotation.
+        // Every competing process re-reads the replacement, never its old token.
         let _op = self.operation.lock().await;
         let _file = self.disk_lock().await?;
         let mut disk = self.read()?;
@@ -855,6 +858,9 @@ impl Owner {
             .active_profile_id
             .clone()
             .ok_or("Reconnect ChatGPT to use your plan")?;
+        // A recovered candidate may already have expired while awaiting keys.
+        // Publish its verified refresh credential, then renew from that latest
+        // generation under these same locks before admitting inference.
         for _ in 0..2 {
             let previous = disk
                 .sessions
@@ -956,6 +962,9 @@ impl Owner {
                                 Ok(_) => {},
                                 Err(IdentityError::Transient(message)) => return Err(message),
                                 Err(IdentityError::Invalid(_)) => {
+                                    // This rotating candidate can never authorize inference.
+                                    // Retain the registration for explicit reconnection, and
+                                    // never retry its already-consumed predecessor.
                                     disk.pending_refresh.remove(&client);
                                     disk.sessions.remove(&client);
                                     disk.welcome_pending = false;

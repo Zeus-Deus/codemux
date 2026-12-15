@@ -479,6 +479,8 @@ pub fn prompt_body(text: &str, files: Vec<Value>, steer: bool) -> Value {
     }
     body
 }
+/// Only native question-tool forms fit the existing question UI. Do not
+/// project auth, MCP-global, hidden, or conditional forms into chat inputs.
 pub fn question_payload(form: &Value) -> Result<Value, String> {
     if form["metadata"]["kind"] != "question" || form["sessionID"] == "global" {
         return Err(

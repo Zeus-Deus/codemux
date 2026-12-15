@@ -137,6 +137,7 @@ pub fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    // External: Tests that override SIDECAR_PATH_ENV share one process environment.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn unique_tmp_dir() -> PathBuf {

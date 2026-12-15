@@ -168,6 +168,8 @@ pub(crate) async fn dispatch_command(mut command:tokio::process::Command,bytes:V
                     write()
                 }).await.map_err(|e|e.to_string())?;
                 if n==0 {return Err("Task stdin accepted zero bytes".into());}
+                // A positive write admits this frame; finish it, never start
+                // a new one under stale authority. This child owns one request.
                 offset+=n;
             }
             stdin.shutdown().await.map_err(|e|e.to_string())?;

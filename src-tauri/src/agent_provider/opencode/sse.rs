@@ -774,6 +774,8 @@ async fn native_watermark(
     Err("native durable log was missing its synced marker".into())
 }
 
+/// The native feed is volatile. Subscribe first, then recover durable state
+/// before releasing the readiness barrier; never recreate/delete on failure.
 async fn reconcile_native(
     base: &str,
     password: &str,

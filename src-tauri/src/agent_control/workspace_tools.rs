@@ -146,6 +146,8 @@ pub(super) async fn create_worktree<R: Runtime>(app: &AppHandle<R>, caller: &Con
     };
     let workspaces = WorkspaceService::new(app).checked(checkpoint(app, caller));
     service::run_receipted(app, caller, "worktree_create", &args, true, None, move |reserved| async move {
+        // Resolving the base may fetch from origin. A grant revoked meanwhile
+        // fails the checkpoint the service asks before the checkout.
         let request = input.into_request(None, reserved).await.map_err(request_error)?;
         let created = workspaces
             .create_worktree(request)

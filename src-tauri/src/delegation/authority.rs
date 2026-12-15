@@ -1,3 +1,5 @@
+//! In-process authority: conversation ids are routing, never capabilities.
+
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, MutexGuard, Weak},

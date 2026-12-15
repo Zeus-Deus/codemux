@@ -342,6 +342,9 @@ pub fn clean_signature(mut signature: WebhookSignature) -> Result<WebhookSignatu
     Ok(signature)
 }
 
+/// Why a webhook request did not start a run. `Display` text is safe to
+/// return to the sender: it never includes the token, the secret or the
+/// request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryRejection {
     NotFound,
@@ -426,6 +429,9 @@ pub fn accept_delivery(
     if !automation.enabled {
         return Err(DeliveryRejection::Disabled);
     }
+    // The signature and its secret are saved together, so a secret without
+    // a readable signature means the stored check could not be decoded.
+    // Refuse rather than run unverified.
     match (&automation.webhook_signature, automation.webhook_secret_ref.as_deref()) {
         (None, None) => {}
         (Some(signature), Some(secret_ref)) => {

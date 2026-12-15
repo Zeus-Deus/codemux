@@ -173,6 +173,8 @@ impl Helper {
                 }
             }
             ChildMessage::Request(request) => {
+                // Refuse stale, unscoped and overloaded callbacks. Never
+                // block unrelated chats waiting for a full per-chat queue.
                 let rejected = match self.route(&request.params) {
                     Some(route) => match route.incoming.try_send(request) {
                         Ok(()) => return,

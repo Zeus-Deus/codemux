@@ -1710,6 +1710,9 @@ fn spawn_notifications_task(
                 maybe_note = notifications.recv() => {
                     match maybe_note {
                         Ok(note) => {
+                            // The sidecar connection owns exactly this outer
+                            // thread. SDK subagent payloads retain that outer id;
+                            // a foreign envelope is not parent lifecycle evidence.
                             if note.params.get("threadId").and_then(Value::as_str).is_some_and(|t|t!=session.thread_id.0) {
                                 let _=event_tx.send(ProviderRuntimeEvent::RuntimeWarning {thread_id:Some(session.thread_id.clone()),message:"Ignored foreign sidecar notification".into(),original_payload:None});
                                 continue;
@@ -2221,6 +2224,9 @@ async fn mutate_state_from_notification(
                 && super::translate::parent_tool_use_id(message).is_none()
             {
                 let mut state = session.state.lock().await;
+                // SDK completion can precede the send RPC acknowledgement.
+                // Invalidate the generation even before active_turn is bound;
+                // the delayed acknowledgement must not revive its authority.
                 session.native_authority.finish_current();
                 let ended = state.active_turn.take();
                 if matches!(state.status, SessionStatus::Running { .. }) {

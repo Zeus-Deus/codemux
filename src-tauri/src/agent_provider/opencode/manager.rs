@@ -15,6 +15,8 @@ const SHUTDOWN_LOCK_TIMEOUT: Duration = Duration::from_secs(40);
 
 const VERSION_ADMISSION_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Record each release before the receiver drops and wakes the reaper.
+/// A short-lived request can come and go entirely during an idle timer.
 #[derive(Debug, Clone)]
 pub(super) struct ClientLease {
     clients: watch::Sender<Instant>,
@@ -118,6 +120,9 @@ impl OpenCodeServerManager {
         self.check_open()?;
         let server = OpenCodeServer::spawn(&binary_path).await?;
         if let Err(error) = self.check_open() {
+            // Shutdown may have begun while the ready banner was pending.
+            // Retain the ready child's owner before awaiting cleanup: a
+            // canceled/failed reap must remain available to shutdown joiners.
             *guard = Some(server);
             if let Some(server) = guard.as_mut() {
                 server.shutdown().await?;

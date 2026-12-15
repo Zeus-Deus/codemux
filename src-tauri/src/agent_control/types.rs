@@ -22,6 +22,7 @@ impl ControlAccess {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallerPrincipal {
     LocalController,
+    /// Established by the web-remote transport, never accepted from request arguments.
     RemoteClient { session_id: String },
     #[default]
     OutsideClient,
@@ -58,6 +59,7 @@ pub struct ControlCaller {
     pub label: Option<String>,
 }
 
+/// A self-asserted client name (`--client`, MCP `clientInfo.name`): attribution, never authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientName {
     slug: String,

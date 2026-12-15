@@ -448,6 +448,7 @@ async fn harvest_via_api() -> Result<ProviderChatCapabilities, HarvestError> {
     let key = configured("ANTHROPIC_API_KEY");
     let token = configured("ANTHROPIC_AUTH_TOKEN");
     let client = reqwest::Client::builder()
+        // A proxy redirect must not forward its x-api-key to another host.
         .redirect(reqwest::redirect::Policy::none())
         .timeout(HARVEST_TIMEOUT)
         .build()

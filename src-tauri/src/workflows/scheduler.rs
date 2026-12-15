@@ -479,6 +479,9 @@ impl WorkflowService {
         self.run_driver_until(driver, shutdown).await
     }
 
+    /// Stop admission, revoke active authority, and keep execution futures
+    /// owned until they report. A caller may enforce its own shutdown deadline;
+    /// aborted or unknown executions remain durable reconciliation holds.
     pub async fn run_driver_until(
         &self,
         driver: Arc<dyn WorkflowDriver>,

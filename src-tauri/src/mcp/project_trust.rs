@@ -115,6 +115,11 @@ pub fn revoke_approval<R: Runtime>(app: &AppHandle<R>, fingerprint: &str) -> Res
         .revoke_mcp_project_approval(fingerprint)
 }
 
+/// What approving starts, in full: the command line with its environment
+/// and working directory, or the URL with the environment variables its
+/// headers would send. Shown only on this computer, never to paired devices.
+/// Every part goes through [`escape`], so the repository cannot hide part
+/// of it from the person reading it.
 pub fn summary(config: &McpServerConfig) -> String {
     let mut parts = Vec::new();
     match config.transport {

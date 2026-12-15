@@ -244,6 +244,10 @@ pub(crate) struct ChatMcp {
     gateway: std::sync::OnceLock<std::sync::Arc<crate::mcp::gateway::McpGatewayRuntime>>,
 }
 impl ChatMcp {
+    /// `key` names a credential the provider keeps across sessions (Hermes
+    /// keeps a connection per server name for its process lifetime); reissuing
+    /// it points the same token at this session. `None` mints a fresh token
+    /// that is revoked when this session ends.
     pub(crate) fn new(
         registry: McpRegistry,
         thread: &str,
@@ -319,6 +323,9 @@ impl ChatMcp {
             }
         }
     }
+    /// Agent process environment for the shell fallback. Same-user processes
+    /// can read a process environment, the same exposure the stdio bridge
+    /// already has; the credential acts only during this chat's turns.
     pub(crate) async fn env(&self) -> std::collections::HashMap<String, String> {
         if !self.shell_fallback() {
             return Default::default();

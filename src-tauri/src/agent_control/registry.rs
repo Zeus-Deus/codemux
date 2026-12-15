@@ -255,6 +255,8 @@ fn first_sentence(text: &'static str) -> &'static str {
     text.find(". ").map_or(text, |end| &text[..=end])
 }
 
+/// The unauthenticated provider relay (`codemux-self`, `.mcp.json` stdio) must
+/// refuse registry tools it has no legacy implementation for.
 pub fn relay_refuses(name: &str) -> bool {
     lookup(name).is_some() && !crate::mcp_server::is_legacy_tool(name)
 }

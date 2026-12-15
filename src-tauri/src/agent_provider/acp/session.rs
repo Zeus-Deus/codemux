@@ -1207,6 +1207,10 @@ impl AcpSession {
         mut checkpoint: Option<Arc<dyn crate::agent_provider::types::TurnDispatchCheckpoint>>,
     ) {
         loop {
+            // A Stop that landed while this turn was still being
+            // dispatched has nothing to cancel on the child yet, so the
+            // turn simply never starts. Checked under the same lock
+            // `interrupt` writes, so the request cannot slip past.
             let interrupted_before_send = self.state.lock().await.take_interrupt(generation);
             let response = if interrupted_before_send {
                 if let Some(checkpoint) = &checkpoint { checkpoint.abort().await; }
@@ -1573,6 +1577,9 @@ impl AcpSession {
         response: Result<Value, RpcChildError>,
         generation: u64,
     ) -> Option<(QueuedTurn, u64)> {
+        // Ordering barrier — see `await_child_messages_drained`. Must run
+        // before the buffers below are taken, and without holding the
+        // state lock the notification task needs.
         self.await_child_messages_drained().await;
         let (assistant_text, thinking_text, cancelled_requests) = {
             let mut state = self.state.lock().await;

@@ -1,3 +1,8 @@
+//! Host-owned tool authority for an isolated workflow attempt.
+//!
+//! Registration cannot arrive over IPC. Adapters capture this context before
+//! starting a session and never fall back to the unrestricted MCP registry.
+
 use super::ThreadId;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

@@ -379,6 +379,7 @@ impl CodexSession {
         let caller_env = caller_env.unwrap_or_default();
         let mut env = caller_env.clone();
         let mut spawn = spawn;
+        // A device owns its own account; local credentials never enter SSH.
         if spawn.remote.is_some() { spawn.chatgpt_owner = None; }
         if caller_env.contains_key(crate::provider_accounts::SESSION_ACCOUNT_ENV) { spawn.chatgpt_owner = None; }
         if let (Some(home), None) = (spawn.codex_home.as_ref(), spawn.remote.as_ref()) {
@@ -395,6 +396,9 @@ impl CodexSession {
                 message: "managed-start-rejected: managed attempts cannot resume an unscoped native session".into(),
             });
         }
+        // Managed threads select no native environment, including writer
+        // attempts. File access goes through the host's scoped virtual tools.
+        // The read-only policy is an independent defense for native startup.
         let permission_mode = if managed.is_some() {
             Some("managed-read-only".to_owned())
         } else {
@@ -1709,6 +1713,8 @@ impl CodexSession {
             .answer_text(&input.answers)
             .map_err(Error::Rejected)?;
         let root = self.state.lock().await.codex_thread_id.clone();
+        // Resuming a missing conversation can create a new native thread in the
+        // legacy send path. Never deliver an old answer to that replacement.
         if input.question.subagent_id.is_none() && input.question.target != root {
             return Err(Error::Rejected(
                 "The original conversation could not be resumed. Your answer has been kept.".into(),
@@ -1743,6 +1749,9 @@ impl CodexSession {
                         text_elements: vec![],
                     }],
                 };
+                // Authorized at the wire, as a steered message is: the
+                // answerer's authority may have been withdrawn while it
+                // waited for the outbound lock or `thread/read`.
                 if let Some(checkpoint) = &input.checkpoint {
                     checkpoint.authorize_dispatch().map_err(|error| Error::Rejected(error.to_string()))?;
                 }
@@ -2419,6 +2428,7 @@ fn apply_codex_turn_policy(
 }
 
 fn restrict_managed_codex_environment(params: &mut Value) {
+    // External: Codex defaults to a native environment when the list is omitted. Pass [] to disable its shell and file tools.
     params["environments"] = json!([]);
     params["approvalPolicy"] = json!("never");
 }
@@ -2667,7 +2677,7 @@ async fn route_notification(
     drop(demux);
     for ev in events {
         if session.chatgpt_runtime.is_some() && matches!(ev,ProviderRuntimeEvent::PlanUsageUpdated{..}){continue}
-        if event_tx.send(ev).is_err() {}
+        let _ = event_tx.send(ev);
     }
     let status = {
         let state = session.state.lock().await;
@@ -2812,6 +2822,8 @@ fn spawn_incoming_requests_task(
                     }
                     if let ServerRequestMessage::ToolCall(params) = msg {
                         if let Some(context) = session.managed.clone() {
+                            // Managed callbacks never touch the broad MCP
+                            // registry, and cannot block the request reader.
                             let child = Arc::clone(&child);
                             tokio::spawn(async move {
                                 let result = match serde_json::from_value::<DynamicToolCallParams>(params) {
@@ -3152,6 +3164,8 @@ async fn update_state_from_notification(session: &CodexSession, msg: &Notificati
     match msg {
         NotificationMessage::TurnStarted(p) => {
             let mut state = session.state.lock().await;
+            // Only the parent thread drives the session's active turn;
+            // a sub-agent's turn must never touch parent turn state.
             if p.thread_id == state.codex_thread_id {
                 if session.native_authority.observe_start(&p.turn_id)
                     || state

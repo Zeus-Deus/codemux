@@ -348,6 +348,9 @@ impl PendingBrowserConfirmation {
             .min(u64::MAX as u128) as u64;
         Self {
             details: BrowserPendingConfirmation {
+                // The daemon reuses its command ID when a replay asks for
+                // another approval. Each visible prompt needs a fresh ID so
+                // a delayed click cannot decide a later step.
                 id: upstream_id.as_ref().map(|_| format!("p_{}", uuid::Uuid::new_v4().simple())),
                 description: details.description,
                 expires_at_ms: now_ms.saturating_add(ttl.as_millis() as u64),
@@ -401,10 +404,14 @@ fn screenshot_approval_dispatch_expired(pending: &PendingBrowserConfirmation, ap
 pub const DEFAULT_STREAM_PORT: u16 = 9223;
 const MAX_STREAM_PORT: u16 = 9299;
 
+/// Stop only browser daemons launched by this app process. A matching process
+/// name or listening port does not establish ownership.
 pub fn kill_stream_daemons() {
     for dir in browser_runtime_dirs() {
         kill_owned_browser_daemons_in(&dir);
     }
+    // A detached Unix daemon may be alive before it publishes a PID file.
+    // Its inherited owner token still lets us verify and stop it on exit.
     #[cfg(unix)]
     kill_untracked_browser_daemons(None);
 }
@@ -809,6 +816,8 @@ fn probe_current_browser_control_endpoint(
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // The hash port is shared by every control directory for this
+            // session. Without either d/ file it cannot identify a d/ daemon.
             match std::fs::symlink_metadata(current.join(format!("{session}.pid"))) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return BrowserControlEndpointProbe::Absent;
@@ -933,6 +942,8 @@ fn prepare_browser_directory(dir: &std::path::Path, private: bool) -> Option<()>
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
+        // Junctions are reparse points, even when FileType::is_symlink()
+        // does not recognize them as symbolic links.
         if meta.file_attributes() & 0x400 != 0 {
             return None;
         }
@@ -948,6 +959,8 @@ fn prepare_browser_directory(dir: &std::path::Path, private: bool) -> Option<()>
 fn open_session_log(path: &std::path::Path) -> Option<std::fs::File> {
     #[cfg(windows)]
     {
+        // Existing logs may predate private-file creation. Only append when
+        // their ACL still grants access solely to this account.
         return match clack_private_fs::create_new_file(path) {
             Ok(file) => Some(file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1110,6 +1123,8 @@ fn cleanup_stale_browser_lock_files_in(dir: &std::path::Path, session: &str, pid
     #[cfg(windows)]
     let mut remaining_port = captured_port.as_ref();
     for ext in ["port", "engine", "stream", "version", "config", "lock", "pid"] {
+        // The daemon may have restarted under this session name. Recheck
+        // before touching each entry and remove the PID file last.
         #[cfg(windows)]
         let endpoint_ready = if let Some(port) = captured_port.as_ref() {
             !stale_browser_listener_is_unrelated(
@@ -1326,6 +1341,9 @@ fn browser_control_endpoint_ready_in_namespace(session: &str, dir: &std::path::P
     browser_control_endpoint_ready(session, dir)
 }
 
+/// Retire files for a daemon whose numeric PID belongs to a different
+/// process now. Keep the files when the new process could be a browser daemon
+/// starting up, or when the control endpoint is still reachable.
 fn cleanup_reused_browser_lock_files_in(dir: &std::path::Path, session: &str, old: &BrowserPidRecord) -> bool {
     if validate_session_name(session).is_err() {
         return false;
@@ -1723,6 +1741,8 @@ struct BrowserPidRecord {
     token: String,
     owner_pid: u32,
     owner_start_time: u64,
+    /// `v2` records use the OS process-creation unit. Older seconds-based
+    /// records cannot prove identity after a same-second PID recycle.
     native_start: bool,
 }
 
@@ -1731,6 +1751,8 @@ fn browser_owner_token() -> &'static str {
     TOKEN.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
 }
 
+/// The listener credential is separate from the persisted daemon ownership
+/// marker. It is kept in the app process and its managed children.
 fn browser_listener_token_bytes(session: &str) -> [u8; 32] {
     static MASTER: OnceLock<[u8; 32]> = OnceLock::new();
     let master = MASTER.get_or_init(|| {
@@ -1752,6 +1774,10 @@ fn hex_token(bytes: &[u8; 32]) -> String {
     token
 }
 
+/// Names the only daemon a Unix CLI invocation may send command bytes to.
+/// The patched CLI compares the kernel-reported peer PID of each connection,
+/// and that PID's native start time, before writing; see
+/// `scripts/patches/agent-browser-v0.44-codemux.patch`.
 #[cfg(unix)]
 const BROWSER_DAEMON_PEER_ENV: &str = "CODEMUX_BROWSER_DAEMON_PEER";
 
@@ -2013,6 +2039,8 @@ fn verified_browser_listener_auth_from_process(record: &BrowserPidRecord, sessio
     (process_start_time(record.pid) == Some(record.start_time)).then_some(auth)
 }
 
+/// Read one listener secret from the pinned previous daemon. The private
+/// record, control directory, and exited app owner must still identify it.
 #[cfg(windows)]
 fn verified_previous_windows_browser_listener_token(
     record: &BrowserPidRecord,
@@ -2189,6 +2217,9 @@ fn confirmation_recovery_namespace_clear(session: &str) -> bool {
     if validate_session_name(session).is_err() {
         return false;
     }
+    // Do not use browser_runtime_dirs here: it skips a root when its
+    // permissions cannot currently be verified, which is not proof that an
+    // older daemon in that root has gone away.
     #[cfg(unix)]
     let roots = {
         let Some(home) = dirs::home_dir() else { return false };
@@ -2509,6 +2540,8 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
             });
         match result {
             Ok(VerifiedBrowserCloseOutcome::CleanupPending) => {
+                // The sidecar still owns a detached Chrome reaper. Signalling
+                // it now would release that lease before the child exits.
                 return BrowserDaemonStopOutcome::CleanupPending;
             }
             Err(error) => {
@@ -2567,6 +2600,8 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
                     verified_browser_handle_exited(&handle)
                 });
             } else if let Some(dir) = control_dir.as_deref() {
+                // An incomplete legacy capture cannot authorize path-based
+                // deletion after the process has exited.
                 if dir.file_name() == Some(std::ffi::OsStr::new(BROWSER_DAEMON_DIR)) {
                     cleanup_owned_browser_lock_files_in(dir, session, record.pid);
                 }
@@ -2664,6 +2699,9 @@ enum BrowserCloseCredential<'a> {
     VerifiedLegacy,
 }
 
+/// Send close on the connection whose kernel-reported peer is the verified
+/// daemon. Resolving the socket again through the CLI could reach a process
+/// that replaced the listener after the ownership check.
 #[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
 fn close_verified_unix_browser_peer(
     socket_path: &std::path::Path,
@@ -2848,6 +2886,8 @@ fn open_verified_browser_handle(record: &BrowserPidRecord, session: &str) -> Opt
     {
         return None;
     }
+    // Keeping this handle open prevents Windows from recycling the PID even
+    // if the daemon exits before its descendants are torn down.
     Some(handle)
 }
 
@@ -3052,6 +3092,9 @@ fn finish_closed_browser_files(
     });
 }
 
+/// A successful close response precedes daemon exit. A recycled PID also
+/// identifies a different process, while a zombie is already unable to serve
+/// the old socket. A failed process query alone does not prove exit.
 #[cfg(target_os = "macos")]
 fn macos_browser_process_exited(record: &BrowserPidRecord) -> bool {
     let Ok(pid) = i32::try_from(record.pid) else { return false };
@@ -3373,6 +3416,10 @@ struct OpenAttemptScan {
     inconclusive: bool,
 }
 
+/// sysinfo reports an unreadable environment as an empty one. Our launchers
+/// and daemons always have an environment, so an empty one from a live
+/// browser process of this user is inconclusive unless the kernel shows that
+/// it really is empty.
 #[cfg(unix)]
 fn process_environment_unreadable(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
@@ -3466,6 +3513,9 @@ fn rollback_failed_unix_stream_open(session: &str, before_open: Option<&BrowserP
     #[cfg(target_os = "macos")]
     let _ = before_open;
 
+    // The detached daemon can publish its PID after the launcher times out.
+    // Finish rollback in the blocking launch worker before its session gate
+    // opens. A queued command must not reuse this process while we may kill it.
     let started = Instant::now();
     let mut last_scan = Instant::now();
     let mut first_scan = true;
@@ -3858,10 +3908,15 @@ fn probe_stream_port(port: u16, max_attempts: u32, delay: Duration) -> bool {
     false
 }
 
+/// Require the IPv4 loopback stream listener to belong to the verified
+/// daemon. A successful TCP probe alone could be an unrelated process that
+/// claimed the port between allocation and browser startup.
 fn listener_owned_by_pid(port: u16, pid: u32) -> bool {
     listener_ownership(port, pid) == Some(true)
 }
 
+/// `None` means the OS lookup failed; callers reusing a tracked browser must
+/// not treat that as proof that another process took its listener.
 fn listener_ownership(port: u16, pid: u32) -> Option<bool> {
     if pid == 0 {
         return Some(false);
@@ -4209,6 +4264,8 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Only a definite process exit permits releasing a tracked stream. A failed
+/// ownership lookup alone can be transient while the browser remains alive.
 #[cfg(unix)]
 fn process_exit_confirmed(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
@@ -4246,7 +4303,11 @@ struct StreamSession {
     pending_confirmation: Option<PendingBrowserConfirmation>,
     pending_screenshot: Option<PendingScreenshotCapture>,
     pid: Option<u32>,
+    /// Start time of that exact daemon. A recycled numeric PID is not the
+    /// same browser, even if a process still exists at that PID.
     pid_start_time: Option<u64>,
+    /// Rotates after every successful daemon launch, even if the OS reuses
+    /// the same PID and stream port immediately.
     stream_generation: u128,
     preset_navigation: Option<PresetNavigationAttempt>,
     stream_revocation: watch::Sender<u64>,
@@ -6830,6 +6891,8 @@ impl AgentBrowserManager {
     }
 
     pub fn new_with_adoption() -> Self {
+        // Retain dead records until the corresponding daemon files are
+        // inspected at first use; eager deletion loses PID-reuse evidence.
         Self::new()
     }
 
@@ -7827,6 +7890,10 @@ impl AgentBrowserManager {
         session: &str,
         action_result: Option<(&str, &Result<(BrowserAutomationResult, BrowserActionOutcome), BrowserActionFailure>)>,
     ) {
+        // A CLI can exit before its detached daemon publishes a PID. Hold
+        // the per-session lifecycle gate through the late tracker, then
+        // retire a provisional session only when both PID files and the
+        // endpoint are absent. Spawn, command, and pane retries call this too.
         let provisional = self.sessions.lock().await.get(browser_id).is_some_and(|entry| {
             entry.running && entry.pid.is_none() && !entry.browser_ready && !entry.confirmation_pending
         });
@@ -8335,6 +8402,8 @@ impl AgentBrowserManager {
                         .is_some_and(|record| browser_process_matches(&record, &session));
                     #[cfg(target_os = "linux")]
                     let namespace_clear = linux_browser_close_namespaces_clear(&session);
+                    // Keep the Windows record for guarded retry: a foreign
+                    // process may reuse the former control port after close.
                     #[cfg(windows)]
                     let namespace_clear = false;
                     #[cfg(not(any(target_os = "linux", windows)))]
@@ -8557,6 +8626,8 @@ impl AgentBrowserManager {
                         recovery = true;
                     }
                     if recovery || entry.confirmation_pending || entry.pending_confirmation.is_some() {
+                        // A lost stream listener does not prove that the
+                        // separate control daemon released its parked action.
                         entry.revoke_active_bridges();
                         entry.running = false;
                         entry.browser_ready = false;
@@ -10668,6 +10739,8 @@ mod tests {
         assert_ne!(identity.generation, 1);
         assert_eq!(refresh_stream_session_identity(&mut stream, &replacement, "test"), identity);
 
+        // A replacement may reuse the same PID and port; its process start
+        // still invalidates the old capability.
         let reused_pid = BrowserPidRecord {
             start_time: 201,
             ..replacement

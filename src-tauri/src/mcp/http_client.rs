@@ -89,6 +89,8 @@ impl HttpMcpClient {
     ) -> Result<Self, String> {
         let headers = headers_from_config(config)?;
         let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        // Local MCP credentials must never travel through an environment
+        // proxy. Remote servers retain the user's normal proxy settings.
         if loopback_url(&config.command) {
             http = http.no_proxy();
         }

@@ -37,6 +37,7 @@ export class LineSplitter {
     if (this.pendingBytes > this.maxLineBytes) {
       throw new LineTooLongError(this.pendingBytes);
     }
+    // Copy: the stream may reuse the chunk's backing buffer.
     this.parts.push(bytes.slice());
   }
 

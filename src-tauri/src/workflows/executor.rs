@@ -54,6 +54,9 @@ impl LiveWorkflowDriver {
         }
     }
 
+    /// Called only after the host has checkpointed shutdown and revoked attempt
+    /// authority. Aborting a startup future runs the provider's owned-child guard;
+    /// observing that guard finish is separate from proving the process stopped.
     pub async fn abort_owned_startups(&self) -> Result<(), String> {
         self.shutting_down.store(true, Ordering::SeqCst);
         let owned = self.owned_tools()?;

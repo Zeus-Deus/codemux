@@ -252,6 +252,7 @@ pub fn credential_hash(value: &str) -> String {
 }
 
 pub const ACCESS_PREFIX: &str = "cmcp_";
+/// Refresh tokens get their own prefix so neither kind can stand in for the other.
 pub const REFRESH_PREFIX: &str = "cmcr_";
 
 pub fn access_token() -> String {

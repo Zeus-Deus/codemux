@@ -541,6 +541,9 @@ pub(crate) async fn close_thread_pane_checked<R: Runtime>(
             native_guard = gate.dispatch.clone().lock_owned().await;
         }
     };
+    // The stop takes the dispatch lock itself, so it is awaited only once
+    // the lock is released. A reopen and send after this returns cannot be
+    // stopped by it.
     crate::checkout_claims::wait_for(stops)
         .await
         .map_err(|error| format!("The session did not stop: {error}"))?;
@@ -835,6 +838,12 @@ pub(crate) fn thread_runs_on_device_pub<R: Runtime>(app: &AppHandle<R>, thread_i
     thread_runs_on_device(app, thread_id)
 }
 
+/// Hold a thread still while a chat fork copies it. The dispatch lock a
+/// send holds comes first; the turn-checkpoint timeline lock second (the
+/// order a send takes them), so no turn starts and no revert runs until
+/// both guards drop. Split so the fork can ask the provider about the
+/// session before taking the timeline lock, which a queued checkpoint may
+/// be waiting on while it holds the session's outbound lock.
 pub(crate) async fn fork_dispatch_guard<R: Runtime>(
     app: &AppHandle<R>,
     thread_id: &str,
@@ -1996,6 +2005,7 @@ fn delete_tool_result_image_cache_in(root: &std::path::Path, db: &DatabaseStore,
         return;
     }
     let dir = root.join(thread_id);
+    // Never traverse a symlink in place of a session folder or cache file.
     if !std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
         return;
     }
@@ -4190,6 +4200,8 @@ pub(crate) async fn write_thread_chat_image(
     Ok((path, media_type))
 }
 
+/// Reject path spellings that can select a network share or device namespace
+/// before any filesystem operation is allowed to resolve them.
 pub(super) fn is_network_or_device_image_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     // Windows treats mixed leading separators as UNC or device namespaces.
@@ -4231,6 +4243,9 @@ pub(super) async fn read_bounded_local_image(path: &str) -> Result<ChatImageByte
         return Err("validation_error: unsupported local image type".to_string());
     }
 
+    // Limit the reader itself, not only the pre-read metadata check: the file
+    // can change between stat and read, and must never make this allocation
+    // grow beyond the advertised ceiling.
     let file = tokio::fs::File::open(&resolved)
         .await
         .map_err(|error| format!("failed to read local image: {error}"))?;
@@ -5064,6 +5079,10 @@ pub async fn agent_chat_set_model<R: Runtime>(
 
     if provider == ProviderKind::Acp {
         ensure_live_session(&app, provider, &thread_id).await?;
+        // The live session orders the change against its own turns. Lock only
+        // after the agent acknowledges it: starts and settings take this lock
+        // under the native gate, so holding it here would queue sends,
+        // interrupts and Stop behind the acknowledgement.
         impl_.set_model(thread_id.clone(), model).await.map_err(provider_err)?;
         let lock = resume_lock_for(&thread_id.0);
         let _guard = lock.lock().await;
@@ -8645,6 +8664,7 @@ fn native_resume_cursor(
     cursor
 }
 
+// External: Claude session IDs become JSONL filenames. Reject traversal without assuming a UUID format.
 fn is_plausible_session_id(session_id: &str) -> bool {
     !session_id.is_empty()
         && !session_id.contains('/')
@@ -10396,9 +10416,10 @@ mod tests {
     fn session_file_missing_rejects_implausible_ids() {
         let cfg = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(cfg.path().join("projects")).unwrap();
-        assert!(!claude_session_file_missing_in(cfg.path(), ""));
-        assert!(!claude_session_file_missing_in(cfg.path(), "../escape"));
-        assert!(!claude_session_file_missing_in(cfg.path(), "a/b"));
+        for id in ["", "..", "../escape", "a/b", r"a\b", "a\0b"] {
+            assert!(!claude_session_file_missing_in(cfg.path(), id), "{id:?}");
+        }
+        assert!(claude_session_file_missing_in(cfg.path(), "valid-non-uuid"));
     }
 
     fn test_workspace(id: &str) -> crate::state::WorkspaceSnapshot {

@@ -371,6 +371,8 @@ pub struct JsonRpcChild {
     alive: Arc<AtomicBool>,
     exit_info: Arc<Mutex<Option<ExitInfo>>>,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    /// The first shutdown poll synchronously signals the retained watchdog.
+    /// All callers then join its actual process-reap and pipe-drain boundary.
     shutdown_started: Arc<AtomicBool>,
     managed_group: Option<u32>,
     pid: Option<u32>,
@@ -378,6 +380,8 @@ pub struct JsonRpcChild {
     reaped_rx: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
 }
 
+/// Created before spawning the watchdog, so even an unpolled task owns group
+/// cleanup. Drop runs before the inner Child can reap/release its leader PID.
 struct OwnedRpcProcess {
     inner: tokio::process::Child,
     managed_group: Option<u32>,
@@ -448,6 +452,8 @@ impl JsonRpcChild {
         Self::spawn_mode(config, false, cfg!(target_os = "linux"), false, None, true).await
     }
 
+    /// App-owned bearer credentials require a minimal inherited environment.
+    /// Existing adapters retain their ordinary overlay semantics.
     pub async fn spawn_isolated(config: SpawnConfig) -> Result<Self, RpcChildError> {
         Self::spawn_mode(config, false, false, true, None, false).await
     }
@@ -1091,6 +1097,11 @@ impl JsonRpcChild {
         };
         #[cfg(unix)]
         {
+            // The watchdog signals the group before reaping its owned leader,
+            // on both voluntary exit and shutdown. Never signal a numeric PGID
+            // here: the leader may already be reaped and its PID reused.
+            // Request stop before waiting for the writer lock: a sidecar that
+            // stopped reading can leave a write blocked on pipe backpressure.
             self.request_managed_shutdown();
             self.shutdown().await?;
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -1195,6 +1206,8 @@ impl JsonRpcChild {
         if !self.alive.load(Ordering::SeqCst) { return Err(self.exit_or_shutdown()); }
         let started = tokio::time::Instant::now();
         let write = async {
+            // Count successful writes: cancellation before any byte is harmless,
+            // but a real prefix must quarantine before the writer is released.
             let mut frame = PartialFrame {
                 started: false,
                 complete: false,
@@ -1403,6 +1416,9 @@ async fn wait_managed_child(
         result = exited => result?,
         _ = shutdown => { managed_leader_exited(group)?; }
     }
+    // WNOWAIT keeps the owned leader (including a zombie) unreaped. Its PID
+    // cannot be reused until this sole owner calls child.wait() below, so the
+    // negative-PGID signal cannot target a recycled, unrelated process group.
     signal_owned_managed_group(group)?;
     let status = child.inner.wait().await;
     if status.is_ok() { child.managed_group = None; }

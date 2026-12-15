@@ -474,6 +474,9 @@ impl ServerProcess {
                     .try_clone_to_owned()
             }),
         ) {
+            // taskkill finds the tree by PID. The job owns a duplicate of the
+            // process handle, so the PID cannot be reused even if this future
+            // is cancelled (SHUTDOWN_TIMEOUT) and the child dropped first.
             let _ = tokio::task::spawn_blocking(move || {
                 crate::agent_browser::kill_pid(pid);
                 drop(handle);
@@ -489,6 +492,8 @@ impl ServerProcess {
 impl Drop for ServerProcess {
     fn drop(&mut self) {
         self.stop_drain();
+        // Runs before the inner Child drops, so the leader is still
+        // unreaped; `kill_on_drop` then kills and reaps the leader.
         #[cfg(unix)]
         if let Some(pid) = self.0.id() {
             signal_group(pid, libc::SIGKILL);

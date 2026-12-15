@@ -165,6 +165,7 @@ impl McpGatewayRuntime {
             .or_insert_with(new_token)
             .clone();
         let replaced = grants.callers.insert(token.clone(), caller);
+        // A replaced session revokes its authority on drop; not under the map.
         drop(grants);
         drop(replaced);
         McpGatewayConnection {
@@ -184,6 +185,7 @@ impl McpGatewayRuntime {
             }
             keep
         });
+        // Revoked sessions end their authority on drop; not under the map.
         drop(grants);
         drop(revoked);
     }
@@ -581,6 +583,7 @@ fn authenticate(headers: &HeaderMap, state: &GatewayState) -> Option<GatewayCall
             native: None,
         });
     }
+    // Release the grant map before asking the session's authority.
     let caller = state
         .grants
         .lock()
