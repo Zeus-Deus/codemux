@@ -292,7 +292,27 @@ tokio::task_local! {
     pub(crate) static SHUTDOWN_GATE: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
 }
 
+const BACKGROUND_COMPACTION_MIN_VERSION: semver::Version = semver::Version::new(2, 3, 1);
+
+fn config_content(version: &semver::Version, preference: Option<bool>) -> String {
+    if let Some(enabled) = preference.filter(|_| *version >= BACKGROUND_COMPACTION_MIN_VERSION) {
+        let mut config: serde_json::Value = serde_json::from_str(CONFIG_CONTENT)
+            .expect("valid built-in OpenCode configuration");
+        config["compaction"]["background"] = serde_json::Value::Bool(enabled);
+        return config.to_string();
+    }
+    CONFIG_CONTENT.to_owned()
+}
+
 impl OpenCodeServer {
+    pub(super) async fn spawn_configured(
+        binary_path: &Path,
+        version: &semver::Version,
+        preference: Option<bool>,
+    ) -> Result<Self, String> {
+        Self::spawn_inner(binary_path, READY_TIMEOUT, &config_content(version, preference)).await
+    }
+
     pub async fn spawn(binary_path: &Path) -> Result<Self, String> {
         Self::spawn_with_timeout(binary_path, READY_TIMEOUT).await
     }
@@ -300,6 +320,14 @@ impl OpenCodeServer {
     pub async fn spawn_with_timeout(
         binary_path: &Path,
         ready_budget: Duration,
+    ) -> Result<Self, String> {
+        Self::spawn_inner(binary_path, ready_budget, CONFIG_CONTENT).await
+    }
+
+    async fn spawn_inner(
+        binary_path: &Path,
+        ready_budget: Duration,
+        config: &str,
     ) -> Result<Self, String> {
         let server_password =
             Alphanumeric.sample_string(&mut rand::thread_rng(), SERVER_PASSWORD_LEN);
@@ -310,7 +338,7 @@ impl OpenCodeServer {
         cmd.args(["serve", "--hostname=127.0.0.1", "--port=0"]);
         cmd.env("OPENCODE_SERVER_PASSWORD", &server_password);
         cmd.env("OPENCODE_PASSWORD", &server_password);
-        cmd.env("OPENCODE_CONFIG_CONTENT", CONFIG_CONTENT);
+        cmd.env("OPENCODE_CONFIG_CONTENT", config);
         cmd.env("OPENCODE_DISABLE_PROJECT_CONFIG", "true");
         cmd.env("OPENCODE_CONFIG_PROJECT_DISABLE", "true");
         cmd.env(crate::control_identity::AGENT_PROCESS_ENV, "opencode");
@@ -825,6 +853,20 @@ pub fn parse_ready_url(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_compaction_only_overrides_supported_opencode_servers() {
+        let supported = BACKGROUND_COMPACTION_MIN_VERSION;
+        assert_eq!(config_content(&supported, None), CONFIG_CONTENT);
+        for enabled in [true, false] {
+            assert_eq!(config_content(&semver::Version::new(2, 3, 0), Some(enabled)), CONFIG_CONTENT);
+            let mut config: serde_json::Value =
+                serde_json::from_str(&config_content(&supported, Some(enabled))).unwrap();
+            assert_eq!(config["compaction"], serde_json::json!({"background": enabled}));
+            config.as_object_mut().unwrap().remove("compaction");
+            assert_eq!(config, serde_json::from_str::<serde_json::Value>(CONFIG_CONTENT).unwrap());
+        }
+    }
 
     #[test]
     fn parse_ready_url_accepts_only_listening_banners() {

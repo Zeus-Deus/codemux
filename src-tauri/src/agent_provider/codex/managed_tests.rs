@@ -43,7 +43,9 @@ for line in sys.stdin:
    if m.get('params',{}).get('cursor')=='page-2': result={'data':[{'id':'fixture-next-model','displayName':'Next model','supportedReasoningEfforts':[{'reasoningEffort':'ultra','description':'Provider-authored effort'}]}]}
    else: result['nextCursor']='page-2'
  elif method=='config/read': result={'config':{'features':{key:False for key in features},'web_search':'disabled','mcp_servers':{}}}
- elif method=='experimentalFeature/list': result={'data':[{'name':key,'enabled':False} for key in features]}
+ elif method=='experimentalFeature/list':
+  result={'data':[{'name':key,'enabled':False} for key in features]}
+  result['data'].append({'name':'async_compaction','stage':'underDevelopment','enabled':False})
  elif method=='account/read': result={'account':None,'requiresOpenaiAuth':False}
  elif method=='account/rateLimits/read': result={'rateLimits':{}}
  elif method in ['thread/start','thread/resume']: result={'thread':{'id':'fixture-thread','environments':[]},'approvalPolicy':'never','sandbox':{'type':'readOnly'}}
@@ -103,6 +105,7 @@ async fn chatgpt_runtime_renews_idle_child_and_resumes_queued_turn() {
         ])),
         None,
         CodexSpawnConfig {
+            background_compaction: Some(true),
             codex_binary: binary,
             chatgpt_owner: Some(owner.clone()),
             codex_home: None,
@@ -180,6 +183,10 @@ async fn chatgpt_runtime_renews_idle_child_and_resumes_queued_turn() {
         assert!(v["args"].to_string().contains("https://api.openai.com/v1"));
     }
     assert_eq!(id, "fixture-thread");
+    for rpc in ["thread/start", "thread/resume"] {
+        let request = captured.iter().find(|entry| entry["rpc"] == rpc).unwrap();
+        assert_eq!(request["params"]["config"]["features.async_compaction"], true);
+    }
     assert_eq!(
         captured
             .iter()
@@ -222,6 +229,7 @@ async fn chatgpt_stop_reaps_owned_child_even_when_stdout_closes_early() {
         None,
         None,
         CodexSpawnConfig {
+            background_compaction: None,
             codex_binary: binary,
             chatgpt_owner: Some(owner.clone()),
             codex_home: None,
@@ -289,6 +297,7 @@ async fn chatgpt_retry_after_retirement_reacquires_runtime_admission() {
             None,
             None,
             CodexSpawnConfig {
+                background_compaction: None,
                 codex_binary: binary,
                 chatgpt_owner: Some(owner.clone()),
                 codex_home: None,
@@ -840,6 +849,7 @@ async fn chatgpt_guarded_dispatch_cleans_rejection_and_binds_native_authority() 
         thread.clone(), dir.path().into(), None, None, None,
         "default".into(), None, None, None,
         CodexSpawnConfig {
+            background_compaction: None,
             codex_binary: fixture_binary(dir.path()),
             chatgpt_owner: Some(owner.clone()),
             codex_home: None,
@@ -917,6 +927,7 @@ async fn chatgpt_workflow_uses_owned_grant_and_containment_through_renewal() {
     provider.chatgpt_owner = Some(owner.clone());
     let mut input = timeline_start_input(dir.path(), &thread);
     input.service_tier = Some("priority".into());
+    input.extra = json!({"backgroundCompaction": true});
     provider.start_session(input).await.unwrap();
     let session = provider.sessions.read().await.get(&thread).unwrap().clone();
     session.enqueue_or_send(super::tests::queued("first").input).await.unwrap();
@@ -931,6 +942,10 @@ async fn chatgpt_workflow_uses_owned_grant_and_containment_through_renewal() {
     }).await.is_ok();
     provider.stop_managed_session(thread).await.unwrap();
     let captured = wire(dir.path());
+    for rpc in ["thread/start", "thread/resume"] {
+        let request = captured.iter().find(|entry| entry["rpc"] == rpc).unwrap();
+        assert!(request["params"]["config"].get("features.async_compaction").is_none());
+    }
     let spawns: Vec<_> = captured.iter().filter(|entry| entry.get("spawn").is_some()).collect();
     let evidence = tools.evidence.lock().unwrap();
     assert!(dispatched, "contained workflow must resume and dispatch its queued turn");
@@ -964,7 +979,7 @@ async fn orchestration_message_codex_machine_send_keeps_provider_hold_and_held_i
     let (tx, _) = broadcast::channel(128);
     let session = CodexSession::spawn_and_initialize(
         ThreadId("held".into()), root.path().into(), None, None, None, "default".into(), None, None, None,
-        CodexSpawnConfig {codex_binary:fixture_binary(root.path()),chatgpt_owner:None,codex_home:None,remote:None,
+        CodexSpawnConfig {background_compaction: None,codex_binary:fixture_binary(root.path()),chatgpt_owner:None,codex_home:None,remote:None,
             client_info:ClientInfo {name:"fixture".into(),title:"fixture".into(),version:"fixture".into()},mcp_registry:None},tx,None,
     ).await.unwrap();
     let mut input=super::tests::queued("machine").input;
@@ -1020,7 +1035,7 @@ async fn delegation_delivery_codex_stop_aborts_waiting_dynamic_host_call() {
     let (tx, _) = broadcast::channel(128);
     let session = CodexSession::spawn_and_initialize(
         ThreadId("waiting-host".into()), root.path().into(), None, Some("danger-full-access".into()), None, "default".into(), None, None, None,
-        CodexSpawnConfig {codex_binary:fixture_binary(root.path()),chatgpt_owner:None,codex_home:None,remote:None,
+        CodexSpawnConfig {background_compaction: None,codex_binary:fixture_binary(root.path()),chatgpt_owner:None,codex_home:None,remote:None,
             client_info:ClientInfo {name:"fixture".into(),title:"fixture".into(),version:"fixture".into()},mcp_registry:Some(registry)},tx,None,
     ).await.unwrap();
     session.enqueue_or_send(super::tests::queued("first").input).await.unwrap();
@@ -1062,7 +1077,7 @@ async fn delegation_delivery_round2_queued_human_keeps_dynamic_callbacks_and_dra
     let (tx, _) = broadcast::channel(128);
     let session = CodexSession::spawn_and_initialize(
         ThreadId("queued-human-dynamic".into()), root.path().into(), None, Some("danger-full-access".into()), None, "default".into(), None, None, None,
-        CodexSpawnConfig { codex_binary:fixture_binary(root.path()), chatgpt_owner:None, codex_home:None, remote:None,
+        CodexSpawnConfig { background_compaction: None, codex_binary:fixture_binary(root.path()), chatgpt_owner:None, codex_home:None, remote:None,
             client_info:ClientInfo { name:"fixture".into(), title:"fixture".into(), version:"fixture".into() }, mcp_registry:Some(registry) }, tx, None,
     ).await.unwrap();
     session.enqueue_or_send(super::tests::queued("first").input).await.unwrap();

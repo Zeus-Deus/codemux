@@ -48,6 +48,11 @@ describe("searchSettings", () => {
     expect(labels("scrollback")).toContain("Session restore › Scrollback lines");
   });
 
+  it("offers background compaction only in Agent Chat", () => {
+    expect(labels("compaction")).toContain("Models & behavior › Background compaction");
+    expect(labels("compaction", false)).not.toContain("Models & behavior › Background compaction");
+  });
+
   it("finds a row by a synonym its label does not contain", () => {
     expect(labels("checkpoint")).toEqual(["Models & behavior › Per-turn revert checkpoints"]);
   });

@@ -1114,6 +1114,30 @@ describe("Settings → Agent page", () => {
     }
   });
 
+  it("explains all three background compaction choices and defaults to provider settings", async () => {
+    const { useFeatureFlags } = await import("@/stores/feature-flags");
+    useFeatureFlags.setState({ enableAgentChat: true });
+    requestedSection = "agent";
+    try {
+      render(<SettingsView />);
+      const row = screen.getByRole("group", { name: "Background compaction" });
+      expect(row).toHaveAccessibleDescription(/Only on this device/);
+      expect(row).toHaveTextContent("Automatic follows each provider’s settings");
+      expect(row).toHaveTextContent("only where supported");
+      expect(row).toHaveTextContent("extra tokens");
+      const choices = within(row).getByRole("radiogroup", { name: "Background compaction" });
+      expect(within(choices).getByRole("radio", { name: "Automatic" })).toBeChecked();
+      for (const name of ["Enabled", "Disabled", "Automatic"]) {
+        fireEvent.click(within(choices).getByRole("radio", { name }));
+        expect(mockSettingsSet).toHaveBeenLastCalledWith("agents.background_compaction", name.toLowerCase());
+      }
+      fireEvent.click(within(row).getByRole("button", { name: "Which providers are supported?" }));
+      expect(row).toHaveTextContent("Hermes follows its profile");
+    } finally {
+      requestedSection = null;
+    }
+  });
+
   it("allows turning off automatic context handoff", async () => {
     cleanup();
     const { useFeatureFlags } = await import("@/stores/feature-flags");

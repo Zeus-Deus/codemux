@@ -189,6 +189,7 @@ fn mint_request_id() -> RequestId {
 
 #[derive(Clone)]
 pub struct CodexSpawnConfig {
+    pub background_compaction: Option<bool>,
     pub codex_binary: PathBuf,
     pub chatgpt_owner: Option<Arc<super::chatgpt::Owner>>,
     pub codex_home: Option<PathBuf>,
@@ -386,6 +387,9 @@ impl CodexSession {
             env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
         }
         let managed = crate::agent_provider::managed::lookup_session(&thread_id);
+        if managed.is_some() || spawn.remote.is_some() {
+            spawn.background_compaction = None;
+        }
         if managed.is_some() && !cfg!(target_os = "linux") {
             return Err(ProviderError::ValidationError {
                 message: "managed-start-rejected: managed Codex requires Linux process containment".into(),
@@ -722,7 +726,7 @@ impl CodexSession {
                             experimental_raw_events: false,
                         };
                         let params_value = serde_json::to_value(&params).unwrap();
-                        match child.request("thread/resume", params_value).await {
+                        match request_thread(&child, "thread/resume", params_value, spawn.background_compaction).await {
                             Ok(resp) => match serde_json::from_value::<ThreadStartResponse>(resp) {
                                 Ok(r) if require_original && r.thread_id() != rid => {
                                     return Err(ProviderError::RpcError {
@@ -754,6 +758,7 @@ impl CodexSession {
                                     permission_mode.clone(),
                                     service_tier.clone(),
                                     dynamic_tools.clone(),
+                                    spawn.background_compaction,
                                 )
                                 .await?
                             }
@@ -777,6 +782,7 @@ impl CodexSession {
                             permission_mode.clone(),
                             service_tier.clone(),
                             dynamic_tools.clone(),
+                            spawn.background_compaction,
                         )
                         .await?
                     }
@@ -790,6 +796,7 @@ impl CodexSession {
                     permission_mode.clone(),
                     service_tier.clone(),
                     dynamic_tools.clone(),
+                    spawn.background_compaction,
                 )
                 .await?
             }
@@ -2456,6 +2463,50 @@ fn validate_managed_codex_thread(response: &Value) -> Result<(), String> {
     Ok(())
 }
 
+async fn supports_background_compaction(child: &JsonRpcChild) -> bool {
+    let Ok(report) = child
+        .request_with_timeout(
+            "experimentalFeature/list",
+            json!({"limit": 1000}),
+            Duration::from_secs(2),
+        )
+        .await
+    else {
+        return false;
+    };
+    report["data"].as_array().is_some_and(|features| {
+        features.iter().any(|feature| {
+            feature["name"] == "async_compaction"
+                && matches!(
+                    feature["stage"].as_str(),
+                    Some("underDevelopment" | "beta" | "stable")
+                )
+        })
+    })
+}
+
+async fn request_thread(
+    child: &JsonRpcChild,
+    method: &str,
+    params: Value,
+    background_compaction: Option<bool>,
+) -> Result<Value, crate::json_rpc_child::RpcChildError> {
+    use crate::json_rpc_child::RpcChildError;
+    let Some(enabled) = background_compaction else {
+        return child.request(method, params).await;
+    };
+    if supports_background_compaction(child).await {
+        let mut configured = params.clone();
+        configured["config"]["features.async_compaction"] = json!(enabled);
+        match child.request(method, configured).await {
+            Err(RpcChildError::RpcError(error))
+                if error.code == -32602 && error.message.contains("async_compaction") => {}
+            result => return result,
+        }
+    }
+    child.request(method, params).await
+}
+
 async fn start_fresh_thread(
     child: &JsonRpcChild,
     cwd: PathBuf,
@@ -2463,6 +2514,7 @@ async fn start_fresh_thread(
     permission_mode: Option<String>,
     service_tier: String,
     dynamic_tools: Option<Vec<DynamicToolSpec>>,
+    background_compaction: Option<bool>,
 ) -> Result<ThreadStartResponse, ProviderError> {
     let managed = permission_mode.as_deref() == Some("managed-read-only");
     let (approval_policy, sandbox) =
@@ -2486,8 +2538,7 @@ async fn start_fresh_thread(
         restrict_managed_codex_environment(&mut params_value);
     }
     let started = async {
-        let resp = child
-            .request("thread/start", params_value)
+        let resp = request_thread(child, "thread/start", params_value, background_compaction)
             .await
             .map_err(|e| format!("thread/start failed: {e}"))?;
         if managed {

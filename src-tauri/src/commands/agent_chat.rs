@@ -888,6 +888,19 @@ pub async fn agent_chat_start_session<R: Runtime>(
     agent_chat_start_session_guarded(app, pane_id, provider, input, expected_thread, None).await
 }
 
+fn apply_background_compaction(db: &DatabaseStore, provider: ProviderKind, extra: &mut serde_json::Value) {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return;
+    }
+    if let Some(enabled) = super::database::background_compaction(db) {
+        if extra.is_null() || extra.is_object() {
+            extra["backgroundCompaction"] = serde_json::Value::Bool(enabled);
+        }
+    } else if let Some(fields) = extra.as_object_mut() {
+        fields.remove("backgroundCompaction");
+    }
+}
+
 pub async fn agent_chat_start_session_guarded<R: Runtime>(
     app: AppHandle<R>,
     pane_id: String,
@@ -1315,6 +1328,7 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
         }
         return Err(error);
     }
+    apply_background_compaction(&app.state::<DatabaseStore>(), provider, &mut input.extra);
     let startup_context = StartupContext::begin(&registry, input.thread_id.clone(), provider);
     let cancellation = Arc::new(crate::agent_control::NativeStartCancellation {gate:native_gate.clone(),generation});
     let session = match impl_.start_session_with_cancellation(input, Some(cancellation)).await {
@@ -2947,6 +2961,10 @@ async fn ensure_live_session_locked<R: Runtime>(
         .flatten();
     let fresh_context = resume_cursor.is_none()
         && app.state::<DatabaseStore>().needs_fresh_context_session(&thread_id.0);
+    let mut extra = recorded_turn_mode
+        .as_ref()
+        .map_or(serde_json::Value::Null, |mode| serde_json::json!({ "turnMode": mode }));
+    apply_background_compaction(&app.state::<DatabaseStore>(), provider_kind, &mut extra);
     let build_input = |resume_cursor: Option<serde_json::Value>| StartSessionInput {
         thread_id: thread_id.clone(),
         cwd: cwd.clone(),
@@ -2962,9 +2980,7 @@ async fn ensure_live_session_locked<R: Runtime>(
         env: env.clone(),
         workspace_id: workspace_id.clone(),
         remote: remote.clone(),
-        extra: recorded_turn_mode
-            .as_ref()
-            .map_or(serde_json::Value::Null, |mode| serde_json::json!({ "turnMode": mode })),
+        extra: extra.clone(),
         recorded_usage_baseline: None,
     };
 
@@ -13201,6 +13217,28 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
         };
         assert!(should_persist_event(&warning(Some(tid()))));
         assert!(!should_persist_event(&warning(None)));
+    }
+
+    #[test]
+    fn background_compaction_follows_device_setting_and_keeps_turn_mode() {
+        let db = DatabaseStore::new_in_memory();
+        for provider in [ProviderKind::Codex, ProviderKind::Claude] {
+            let mut extra = json!({"turnMode": "plan", "backgroundCompaction": true});
+            for (mode, expected) in [
+                ("automatic", None), ("enabled", Some(true)), ("disabled", Some(false)), ("unknown", None),
+            ] {
+                db.set_setting("agents.background_compaction", mode).unwrap();
+                apply_background_compaction(&db, provider, &mut extra);
+                assert_eq!(extra["turnMode"], "plan");
+                assert_eq!(extra.get("backgroundCompaction"), expected.map(serde_json::Value::Bool).as_ref());
+            }
+        }
+        let mut empty = serde_json::Value::Null;
+        db.set_setting("agents.background_compaction", "enabled").unwrap();
+        apply_background_compaction(&db, ProviderKind::Hermes, &mut empty);
+        assert!(empty.is_null());
+        apply_background_compaction(&db, ProviderKind::Claude, &mut empty);
+        assert_eq!(empty, json!({"backgroundCompaction": true}));
     }
 
     #[test]

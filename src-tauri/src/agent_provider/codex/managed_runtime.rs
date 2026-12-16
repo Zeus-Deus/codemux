@@ -261,7 +261,7 @@ impl CodexSession {
                             experimental_raw_events: false,
                         }).unwrap();
                 if self.managed.is_some() { restrict_managed_codex_environment(&mut params); }
-                let response = child.request("thread/resume", params).await
+                let response = request_thread(&child, "thread/resume", params, managed.spawn.background_compaction).await
                     .map_err(|e| ProviderError::RpcError {
                         message: format!("Codex renewal could not resume the original thread: {e}"),
                     })?;

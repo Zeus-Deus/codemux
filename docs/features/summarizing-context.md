@@ -57,6 +57,35 @@ and [compaction lifecycle](https://github.com/xai-org/grok-build/blob/a28ee2b206
 OpenCode's signal is defined in its
 [compaction implementation](https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/session/compaction.ts).
 
+## Background compaction
+
+Some providers prepare a summary while the conversation continues. They
+choose when to use it and keep the messages that arrived after preparation
+started. Preparing a summary can cost tokens even if it is never used.
+
+Search Settings for **compaction**, or go to **Agents → Models & behavior →
+Background compaction**. This choice applies to local chats on this device.
+It leaves your provider configuration files unchanged.
+
+- **Automatic** (default) uses each provider’s existing settings and defaults.
+- **Enabled** asks supported providers to prepare summaries in advance. The
+  provider still decides which plans, models and conversations qualify.
+- **Disabled** turns off advance preparation where supported. Regular automatic
+  compaction and manual commands such as `/compact` remain available.
+
+| Provider | How the choice applies |
+| --- | --- |
+| Codex | When a local session starts or resumes, Codemux checks whether the app-server advertises [`async_compaction`](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/core/src/session/async_compaction.rs). This feature is experimental. Automatic skips the check and sends no override. |
+| Claude Code | Codemux passes [`precomputeCompactionEnabled`](https://code.claude.com/docs/en/settings-reference#precomputecompactionenabled) when starting or resuming a local session with an explicit choice. Claude reads the setting, but Anthropic does not guarantee precomputation in third-party SDK sessions. |
+| OpenCode 2.3.1+ | [`compaction.background`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/config/compaction.ts) applies the next time Codemux starts its shared server. Changing this setting leaves running chats alone. It does not change `compaction.auto`. |
+| Hermes | The ACP interface has no session override. Versions with this feature follow `compression.prepare_ahead` in the selected profile’s `config.yaml`. See [Hermes recovery limits](../hermes-provider.md#compatibility-restrictions). |
+
+Other providers, remote sessions and managed workflow attempts keep their own
+configuration. Codemux never sends an extra `/compact` or edits conversation
+files to simulate background preparation. A plugin can separately request idle
+compaction of a Claude chat, which runs on the live session and can queue new
+messages until it finishes.
+
 ## When context is full
 
 **Settings → Agents → Continue in a fresh session when context is full** is

@@ -17,6 +17,10 @@ for line in sys.stdin:
  with (root/'wire.jsonl').open('a') as f: f.write(json.dumps(m)+'\n')
  if 'id' not in m or method is None: continue
  if method=='account/read': result={'account':None,'requiresOpenaiAuth':False}
+ elif method=='experimentalFeature/list':
+  result={'data':[{'name':'async_compaction','stage':'underDevelopment','enabled':False}]} if (root/'supports-compact').exists() else {}
+ elif method in ['thread/start','thread/resume'] and 'config' in m['params'] and (root/'reject-compact').exists():
+  output({'id':m['id'],'error':{'code':-32602,'message':'unsupported feature async_compaction'}}); continue
  elif method=='thread/start': result={'thread':{'id':'fixture-thread'},'model':'fixture-model'}
  elif method=='thread/resume':
   if (root/'unknown-session').exists():
@@ -558,6 +562,69 @@ async fn explicit_plan_start_is_read_only_and_unknown_explicit_modes_fail_closed
             assert!(result.unwrap_err().to_string().contains("Unsupported explicit Codex permission mode"));
             let wire=std::fs::read_to_string(dir.path().join("wire.jsonl")).unwrap_or_default();
             assert!(!wire.contains("\"method\": \"thread/start\""));
+        }
+    }
+}
+
+
+#[tokio::test]
+async fn background_compaction_only_overrides_supported_threads_on_explicit_selection() {
+    for (enabled, supported, resume, rejected) in [
+        (None, true, false, false),
+        (None, true, true, false),
+        (Some(true), false, true, false),
+        (Some(false), false, false, false),
+        (Some(true), true, false, false),
+        (Some(true), true, true, false),
+        (Some(false), true, false, false),
+        (Some(false), true, true, false),
+        (Some(true), true, true, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        if supported {
+            std::fs::write(root.join("supports-compact"), "").unwrap();
+        }
+        if rejected {
+            std::fs::write(root.join("reject-compact"), "").unwrap();
+        }
+        let provider = CodexAgentProvider::new(CodexProviderConfig {
+            codex_binary: fixture_binary(root),
+            ..Default::default()
+        });
+        let thread = ThreadId("background-compaction".into());
+        let mut input = start_input(root, &thread);
+        if let Some(value) = enabled {
+            input.extra = json!({"backgroundCompaction": value});
+        }
+        if resume {
+            input.resume_cursor = Some(json!({
+                "threadId": "fixture-thread", "toolCatalogKey": codex_tool_catalog_key(root, None)
+            }));
+        }
+        provider.start_session(input).await.unwrap();
+        provider.stop_session(thread).await.unwrap();
+        let messages: Vec<Value> = std::fs::read_to_string(root.join("wire.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(messages.iter().any(|m| m["method"] == "experimentalFeature/list"), enabled.is_some());
+        let requests: Vec<_> = messages.iter()
+            .filter(|m| matches!(m["method"].as_str(), Some("thread/start" | "thread/resume")))
+            .collect();
+        assert_eq!(requests.len(), if rejected { 2 } else { 1 });
+        for request in &requests {
+            assert_eq!(request["method"], if resume { "thread/resume" } else { "thread/start" });
+            if resume {
+                assert_eq!(request["params"]["threadId"], "fixture-thread");
+            }
+        }
+        if enabled.is_some() && supported {
+            assert_eq!(requests[0]["params"]["config"], json!({"features.async_compaction": enabled}));
+        }
+        if enabled.is_none() || !supported || rejected {
+            assert!(requests.last().unwrap()["params"].get("config").is_none());
         }
     }
 }

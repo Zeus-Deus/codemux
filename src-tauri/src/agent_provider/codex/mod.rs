@@ -99,6 +99,7 @@ impl CodexAgentProvider {
     }
     fn spawn_config(&self) -> CodexSpawnConfig {
         CodexSpawnConfig {
+            background_compaction: None,
             codex_binary: self.config.codex_binary.clone(),
             chatgpt_owner: self.chatgpt_owner.clone(),
             codex_home: self.config.codex_home.clone(),
@@ -212,6 +213,7 @@ impl AgentProvider for CodexAgentProvider {
         }
 
         let mut spawn = CodexSpawnConfig {
+            background_compaction: input.extra.get("backgroundCompaction").and_then(|v| v.as_bool()),
             remote: input.remote,
             ..self.spawn_config()
         };

@@ -27,6 +27,7 @@ export const SETTINGS_DEFAULTS: Record<string, string> = {
   "chat.code_wrap": "false",
   "agents.auto_resume_usage_limit": "true",
   "agents.auto_resume_after_restart": "true",
+  "agents.background_compaction": "automatic",
   "agents.continue_when_context_full": "true",
   "agents.cross_provider_delegation": "true",
   "chat.default_provider": "",

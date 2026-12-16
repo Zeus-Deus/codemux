@@ -73,6 +73,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "agent", label: "Let agents work with other chats", keywords: "delegation handoff tasks collaboration messages permissions", agentChatOnly: true, desktopOnly: true },
   { section: "agent", label: "Per-turn revert checkpoints", keywords: "checkpoints undo rewind snapshot", agentChatOnly: true, desktopOnly: true },
   { section: "agent", label: "Resume automatically after usage limits reset", keywords: "auto resume rate limit", agentChatOnly: true, desktopOnly: true },
+  { section: "agent", label: "Background compaction", keywords: "context summary summaries tokens async compact codex claude opencode hermes", agentChatOnly: true, desktopOnly: true },
   { section: "agent", label: "Auto-resume agents after restart", keywords: "auto resume restart quit crash continue", agentChatOnly: true, desktopOnly: true },
   { section: "agent", label: "Desktop-size background browser", keywords: "viewport peek screenshot", agentChatOnly: true },
   { section: "workflows", label: "Which agents can be used", keywords: "providers same mix models planner", agentChatOnly: true, desktopOnly: true },

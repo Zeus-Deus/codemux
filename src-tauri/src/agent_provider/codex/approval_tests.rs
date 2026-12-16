@@ -118,6 +118,7 @@ async fn approvals_resolve_on_answer_and_settle_when_their_turn_ends() {
         None,
         None,
         CodexSpawnConfig {
+            background_compaction: None,
             codex_binary: fixture_binary(dir.path()),
             chatgpt_owner: None,
             codex_home: None,
@@ -279,6 +280,7 @@ async fn a_retry_that_never_resumes_fails_the_turn_once() {
         None,
         None,
         CodexSpawnConfig {
+            background_compaction: None,
             codex_binary: retry_fixture_binary(dir.path()),
             chatgpt_owner: None,
             codex_home: None,
