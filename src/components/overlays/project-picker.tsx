@@ -24,6 +24,9 @@ import { dbGetRecentProjects } from "@/tauri/commands";
 import { useProjectAppearance } from "@/components/layout/use-project-appearance";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { ProjectTag } from "@/components/ui/project-tag";
+import type { WorkspaceSnapshot } from "@/tauri/types";
+
+const NO_WORKSPACES: WorkspaceSnapshot[] = [];
 
 interface ProjectPickerProps {
   value: string | null;
@@ -44,7 +47,7 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
   const [open, setOpen] = useState(false);
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
 
-  const workspaces = useAppStore((s) => s.appState?.workspaces ?? []);
+  const workspaces = useAppStore((s) => s.appState?.workspaces ?? NO_WORKSPACES);
   const homeDir = useHomeDir();
   const hosts = useHosts();
   const projectGroups = useProjectGroupedWorkspaces(workspaces, homeDir, hosts);
