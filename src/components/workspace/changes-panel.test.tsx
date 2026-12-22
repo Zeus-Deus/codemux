@@ -117,6 +117,32 @@ describe("before the first status read", () => {
   });
 });
 
+describe("while the window is hidden", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("stops asking git for status and catches up when shown again", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    renderPanel();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(mockGetGitStatus).toHaveBeenCalledTimes(2);
+
+    visibility = "hidden";
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(mockGetGitStatus).toHaveBeenCalledTimes(2);
+
+    visibility = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(mockGetGitStatus).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("file rows from the keyboard", () => {
   it("moves between rows with the arrow keys and opens one with Enter", async () => {
     const onOpenDiff = renderPanel();

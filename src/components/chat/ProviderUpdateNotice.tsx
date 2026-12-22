@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { ArrowUpRight, Check, Download, X } from "lucide-react";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { selectVisibleHealthReport, useProviderHealth } from "@/stores/provider-health-store";
 import { useHermes } from "@/stores/hermes-store";
 import { UPDATE_INTERVAL, updateIdentity, updateTargetKey, useProviderUpdates } from "@/stores/provider-update-store";
@@ -36,10 +37,7 @@ export function ProviderUpdateNotice({ provider, threadId, remote = false }: { p
   useEffect(() => {
     if (!enabled) return;
     void check(target);
-    const poll = () => { if (document.visibilityState === "visible") void check(target); };
-    const timer = setInterval(poll, UPDATE_INTERVAL);
-    document.addEventListener("visibilitychange", poll);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", poll); };
+    return pollWhileVisible(() => void check(target), UPDATE_INTERVAL);
   }, [target, check, enabled]);
 
   const report = slot?.report;

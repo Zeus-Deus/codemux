@@ -60,6 +60,7 @@ import {
 } from "@/tauri/commands";
 import { toast } from "@/lib/toast";
 import { keepIfUnchanged } from "@/lib/poll-equality";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { useQueryClient } from "@tanstack/react-query";
 import { useDiffStore } from "@/stores/diff-store";
 import { useAppStore, useHomeDir } from "@/stores/app-store";
@@ -441,7 +442,6 @@ export function ChangesPanel({
   const [justDone, setJustDone] = useState<RemoteAction | null>(null);
   const justDoneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [claudeReady, setClaudeReady] = useState<boolean | null>(null);
-  const refreshRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const config = useAppStore((s) => s.appState?.config);
   const homeDir = useHomeDir();
@@ -479,10 +479,7 @@ export function ChangesPanel({
 
   useEffect(() => {
     refresh();
-    refreshRef.current = setInterval(refresh, 10_000);
-    return () => {
-      if (refreshRef.current) clearInterval(refreshRef.current);
-    };
+    return pollWhileVisible(refresh, 10_000);
   }, [refresh]);
 
   useEffect(() => {

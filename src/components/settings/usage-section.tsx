@@ -49,6 +49,7 @@ import type {
   UsageProvider,
   UsageSummary,
 } from "@/tauri/commands";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/ui/eyebrow";
@@ -277,12 +278,10 @@ export function UsageSection({
     refresh();
   }, [refresh, scanned]);
 
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      void scanThenRefresh();
-    }, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [scanThenRefresh]);
+  useEffect(
+    () => pollWhileVisible(() => void scanThenRefresh(), POLL_MS),
+    [scanThenRefresh],
+  );
 
   useEffect(() => {
     if (view !== "limits") return;
