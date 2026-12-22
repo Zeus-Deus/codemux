@@ -216,12 +216,8 @@ fn map_event_type(event_type: &str) -> Option<PaneStatus> {
 fn handle_lifecycle_event<R: Runtime>(app: &AppHandle<R>, session_id: &str, status: PaneStatus) {
     let state: tauri::State<'_, AppStateStore> = app.state();
 
-    let snapshot = state.snapshot();
-    let is_active = if status == PaneStatus::Review {
-        is_pane_active_for_session(&snapshot, session_id)
-    } else {
-        false
-    };
+    let is_active = status == PaneStatus::Review
+        && state.with_canonical_snapshot(|snapshot| is_pane_active_for_session(snapshot, session_id));
     crate::web_remote::push::agent_status(app, session_id, status.clone());
     let resolved_status = if status == PaneStatus::Review && is_active {
         PaneStatus::Idle

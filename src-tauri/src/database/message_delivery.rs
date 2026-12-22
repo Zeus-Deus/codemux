@@ -360,6 +360,7 @@ impl DatabaseStore {
             let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
             rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?
         };
+        if changed_threads.is_empty() { return Ok(changed_threads); }
         tx.execute("DELETE FROM pr_watch_seen WHERE EXISTS (
             SELECT 1 FROM agent_message_deliveries d JOIN pr_watches w ON w.thread_id=d.thread_id
             JOIN json_each(d.payload,'$.pr_watch.event_keys') k ON k.value=pr_watch_seen.event_key

@@ -650,11 +650,8 @@ pub fn suggest_issue_branch_name(issue_number: u64, issue_title: String) -> Resu
 }
 
 fn resolve_workspace_cwd(state: &AppStateStore, workspace_id: &str) -> Result<String, String> {
-    let snapshot = state.snapshot();
-    let ws = snapshot
-        .workspaces
-        .iter()
-        .find(|w| w.workspace_id.0 == workspace_id)
+    let ws = state
+        .find_workspace(workspace_id)
         .ok_or_else(|| format!("No workspace found: {workspace_id}"))?;
 
     // Prefer project_root (main repo) since `gh issue` needs the main repo, not a worktree.

@@ -639,11 +639,10 @@ fn resolve_browser_id<R: Runtime>(app: &AppHandle<R>, requested: &str) -> String
         return requested.to_string();
     }
     let state: State<'_, AppStateStore> = app.state();
-    let snapshot = state.snapshot();
-    snapshot
-        .browser_sessions
-        .first()
-        .map(|s| s.browser_id.0.clone())
+    state
+        .with_canonical_snapshot(|snapshot| {
+            snapshot.browser_sessions.first().map(|s| s.browser_id.0.clone())
+        })
         .unwrap_or_else(|| "default".to_string())
 }
 
@@ -1839,11 +1838,13 @@ async fn dispatch_socket_request<R: Runtime>(
                 .get("cwd")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let (workspace_id, cwd_resolved) = resolve_browser_workspace_id(
-                &state.snapshot().workspaces,
-                requested_workspace_id,
-                cwd_hint,
-            );
+            let (workspace_id, cwd_resolved) = state.with_canonical_snapshot(|snapshot| {
+                resolve_browser_workspace_id(
+                    &snapshot.workspaces,
+                    requested_workspace_id,
+                    cwd_hint,
+                )
+            });
 
             let action_kind = request.params.get("action")
                 .and_then(|v| v.get("kind"))
@@ -1859,9 +1860,12 @@ async fn dispatch_socket_request<R: Runtime>(
 
             if action_kind == "viewport_status" {
                 let cli_session_name = if !workspace_id.is_empty() {
-                    state.snapshot().agent_browser_sessions.iter()
-                        .find(|session| session.workspace_id.0 == workspace_id)
-                        .map(|session| session.cli_session_name.clone())
+                    state
+                        .with_canonical_snapshot(|snapshot| {
+                            snapshot.agent_browser_sessions.iter()
+                                .find(|session| session.workspace_id.0 == workspace_id)
+                                .map(|session| session.cli_session_name.clone())
+                        })
                         .ok_or_else(|| format!("Browser session for workspace {workspace_id} is not streaming"))
                 } else {
                     Ok(resolve_browser_id(&app, "default"))
@@ -1922,15 +1926,14 @@ async fn dispatch_socket_request<R: Runtime>(
                 }
 
                 if should_create {
-                    let target_pane_id = {
-                        let snap = state.snapshot();
-                        snap.workspaces.iter()
+                    let target_pane_id = state.with_canonical_snapshot(|snapshot| {
+                        snapshot.workspaces.iter()
                             .find(|w| w.workspace_id.0 == workspace_id)
                             .and_then(|w| w.surfaces.iter().find(|s| s.surface_id == w.active_surface_id))
                             .map(|s| s.active_pane_id.0.clone())
-                    };
+                    });
                     if let Some(pane_id) = target_pane_id {
-                        let user_workspace = state.snapshot().active_workspace_id.clone();
+                        let user_workspace = state.active_workspace_id();
 
                         let url = params.get("url")
                             .and_then(Value::as_str)
@@ -1946,7 +1949,7 @@ async fn dispatch_socket_request<R: Runtime>(
                                     &new_pane_id,
                                     &new_browser_id,
                                 );
-                                state.activate_workspace(&user_workspace.0);
+                                state.activate_workspace(&user_workspace);
                                 crate::state::emit_app_state(&app);
                             }
                             Err(_e) => {}
@@ -1971,17 +1974,16 @@ async fn dispatch_socket_request<R: Runtime>(
                 agent_session.cli_session_name
             } else {
                 if should_create_legacy_browser_pane(
-                    state.snapshot().browser_sessions.is_empty(),
+                    state.with_canonical_snapshot(|snapshot| snapshot.browser_sessions.is_empty()),
                     observability.agent_chat_enabled(),
                 ) {
-                    let active_pane_id = {
-                        let snap = state.snapshot();
-                        snap.workspaces.iter()
-                            .find(|w| w.workspace_id == snap.active_workspace_id)
+                    let active_pane_id = state.with_canonical_snapshot(|snapshot| {
+                        snapshot.workspaces.iter()
+                            .find(|w| w.workspace_id == snapshot.active_workspace_id)
                             .and_then(|w| w.surfaces.iter()
                                 .find(|s| s.surface_id == w.active_surface_id))
                             .map(|s| s.active_pane_id.0.clone())
-                    };
+                    });
                     if let Some(pane_id) = active_pane_id {
                         let url = params.get("url")
                             .and_then(Value::as_str)

@@ -56,6 +56,7 @@ impl TestWriteGate {
     }
 }
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -66,6 +67,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 const STDERR_TAIL_CAPACITY: usize = 8 * 1024;
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -323,14 +325,14 @@ pub(crate) struct PromptWriteGate {
 struct PartialFrame {
     started: bool,
     complete: bool,
-    alive: Arc<AtomicBool>,
+    closed: CancellationToken,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     shutdown_started: Arc<AtomicBool>,
 }
 impl Drop for PartialFrame {
     fn drop(&mut self) {
         if self.started && !self.complete {
-            self.alive.store(false, Ordering::SeqCst);
+            self.closed.cancel();
             signal_shutdown(&self.shutdown_started, &self.shutdown_tx);
         }
     }
@@ -368,7 +370,7 @@ pub struct JsonRpcChild {
     failure_rx: watch::Receiver<Option<TransportFailure>>,
     incoming_rx: Arc<Mutex<Option<mpsc::Receiver<IncomingRequest>>>>,
     ordered_messages_tx: Arc<Mutex<Option<mpsc::Sender<ChildMessage>>>>,
-    alive: Arc<AtomicBool>,
+    closed: CancellationToken,
     exit_info: Arc<Mutex<Option<ExitInfo>>>,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     /// The first shutdown poll synchronously signals the retained watchdog.
@@ -566,7 +568,7 @@ impl JsonRpcChild {
         let (failure_tx, failure_rx) = watch::channel(None);
         let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_REQUEST_CHANNEL_CAPACITY);
         let ordered_messages_tx = Arc::new(Mutex::new(None));
-        let alive = Arc::new(AtomicBool::new(true));
+        let closed = CancellationToken::new();
         let exit_info: Arc<Mutex<Option<ExitInfo>>> = Arc::new(Mutex::new(None));
         let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -606,7 +608,7 @@ impl JsonRpcChild {
             let ordered_messages_tx_reader = ordered_messages_tx.clone();
             let shutdown_tx_reader = Arc::downgrade(&shutdown_tx);
             let shutdown_started_reader = shutdown_started.clone();
-            let alive_reader = Arc::clone(&alive);
+            let closed_reader = closed.clone();
             let exit_info_reader = Arc::clone(&exit_info);
             #[cfg(test)]
             let reader_gate_reader = reader_gate.clone();
@@ -627,7 +629,7 @@ impl JsonRpcChild {
                             if line.len() as u64 > frame_limit {
                                 eprintln!("[json_rpc_child] stdout frame exceeds {frame_limit} bytes; stopping child");
                                 failure_tx_reader.send_replace(Some(TransportFailure::FrameTooLarge));
-                                alive_reader.store(false, Ordering::SeqCst);
+                                closed_reader.cancel();
                                 let pending = pending_reader.lock().map(|mut map| map.drain()).unwrap_or_default();
                                 for tx in pending {
                                     let _ = tx.send(Err(RpcChildError::ProtocolError(format!("child stdout frame exceeds {} MiB", frame_limit / (1024 * 1024)))));
@@ -655,7 +657,7 @@ impl JsonRpcChild {
                             .await {
                                 if let Some(message) = failure.ordered_message_error() {
                                     failure_tx_reader.send_replace(Some(failure));
-                                    alive_reader.store(false, Ordering::SeqCst);
+                                    closed_reader.cancel();
                                     let pending = pending_reader.lock().map(|mut map| map.drain()).unwrap_or_default();
                                     for tx in pending {
                                         let _ = tx.send(Err(RpcChildError::ProtocolError(message.into())));
@@ -679,7 +681,7 @@ impl JsonRpcChild {
                         }
                     }
                 }
-                alive_reader.store(false, Ordering::SeqCst);
+                closed_reader.cancel();
                 tokio::spawn(async move {
                     tokio::time::sleep(STDOUT_EOF_EXIT_GRACE).await;
                     let stranded = {
@@ -701,7 +703,7 @@ impl JsonRpcChild {
 
         {
             let pending_watchdog = Arc::clone(&pending);
-            let alive_watchdog = Arc::clone(&alive);
+            let closed_watchdog = closed.clone();
             let exit_info_watchdog = Arc::clone(&exit_info);
             let stderr_tail_watchdog = Arc::clone(&stderr_tail);
             let writer_watchdog = Arc::clone(&writer);
@@ -756,7 +758,7 @@ impl JsonRpcChild {
 
                 if exit_status.is_ok() { drop(owner_lease); }
                 else if let Some(lease)=owner_lease{std::mem::forget(lease);} // fail closed if OS reap cannot be confirmed
-                alive_watchdog.store(false, Ordering::SeqCst);
+                closed_watchdog.cancel();
 
                 let reap_result = exit_status
                     .as_ref()
@@ -838,7 +840,7 @@ impl JsonRpcChild {
             failure_rx,
             incoming_rx: Arc::new(Mutex::new(Some(incoming_rx))),
             ordered_messages_tx,
-            alive,
+            closed,
             exit_info,
             shutdown_tx,
             shutdown_started,
@@ -884,7 +886,7 @@ impl JsonRpcChild {
         &self, method: &str, params: Value, timeout: Duration, admit: G,
     ) -> Result<(Value, u64), RpcChildError>
     where G: FnOnce() -> F, F: std::future::Future<Output = bool> {
-        if !self.alive.load(Ordering::SeqCst) {
+        if self.closed.is_cancelled() {
             return Err(self.exit_or_shutdown());
         }
 
@@ -933,7 +935,7 @@ impl JsonRpcChild {
         guard: &dyn dispatch::DispatchGuard,
     ) -> Result<Value, RpcChildError> {
         let timeout = self.default_timeout;
-        if !self.alive.load(Ordering::SeqCst) {
+        if self.closed.is_cancelled() {
             return Err(self.exit_or_shutdown());
         }
 
@@ -985,7 +987,7 @@ impl JsonRpcChild {
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcChildError> {
-        if !self.alive.load(Ordering::SeqCst) {
+        if self.closed.is_cancelled() {
             return Err(self.exit_or_shutdown());
         }
         let notification = serde_json::json!({
@@ -1019,7 +1021,7 @@ impl JsonRpcChild {
         incoming_id: Value,
         result: Result<Value, RpcError>,
     ) -> Result<(), RpcChildError> {
-        if !self.alive.load(Ordering::SeqCst) {
+        if self.closed.is_cancelled() {
             return Err(self.exit_or_shutdown());
         }
         let response = match result {
@@ -1086,7 +1088,15 @@ impl JsonRpcChild {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::SeqCst)
+        !self.closed.is_cancelled()
+    }
+
+    pub fn wait_closed(&self, output_grace: Duration) -> impl Future<Output = ()> + Send + 'static {
+        let closed = self.closed.clone();
+        async move {
+            closed.cancelled().await;
+            tokio::time::sleep(output_grace).await;
+        }
     }
 
     pub async fn shutdown_managed(&self) -> Result<(), RpcChildError> {
@@ -1203,7 +1213,7 @@ impl JsonRpcChild {
         let writer = guard.as_mut().ok_or(RpcChildError::AlreadyShutdown)?;
         let line = encode_frame(value, self.managed_group.is_some())?;
         if !admit().await { return Err(RpcChildError::CancelledBeforeWrite); }
-        if !self.alive.load(Ordering::SeqCst) { return Err(self.exit_or_shutdown()); }
+        if self.closed.is_cancelled() { return Err(self.exit_or_shutdown()); }
         let started = tokio::time::Instant::now();
         let write = async {
             // Count successful writes: cancellation before any byte is harmless,
@@ -1211,7 +1221,7 @@ impl JsonRpcChild {
             let mut frame = PartialFrame {
                 started: false,
                 complete: false,
-                alive: self.alive.clone(),
+                closed: self.closed.clone(),
                 shutdown_tx: self.shutdown_tx.clone(),
                 shutdown_started: self.shutdown_started.clone(),
             };
@@ -1265,14 +1275,14 @@ impl JsonRpcChild {
             .find(|(key, _)| String::from_utf8_lossy(&line).contains(key.as_str()))
             .map(|(_, g)| g.clone());
         let mut guard = self.writer.lock().await;
-        if !self.alive.load(Ordering::SeqCst) {
+        if self.closed.is_cancelled() {
             return Err(self.exit_or_shutdown());
         }
         let writer = guard.as_mut().ok_or(RpcChildError::AlreadyShutdown)?;
         let mut frame = PartialFrame {
             started: false,
             complete: false,
-            alive: self.alive.clone(),
+            closed: self.closed.clone(),
             shutdown_tx: self.shutdown_tx.clone(),
             shutdown_started: self.shutdown_started.clone(),
         };
@@ -1992,6 +2002,28 @@ mod safety_tests {
     }
 
     #[tokio::test]
+    async fn wait_closed_stays_pending_while_the_child_runs_and_follows_its_exit() {
+        let child = JsonRpcChild::spawn(SpawnConfig {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "read line".into()],
+            env: HashMap::new(), cwd: None, default_timeout: Duration::from_secs(5),
+        }).await.unwrap();
+        let settle = Duration::from_millis(50);
+        let closed = child.wait_closed(settle);
+        tokio::pin!(closed);
+        assert!(tokio::time::timeout(Duration::from_millis(100), closed.as_mut()).await.is_err());
+        assert!(child.is_alive());
+
+        child.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), closed).await.expect("exit wakes the waiter");
+        assert!(!child.is_alive());
+
+        let started = std::time::Instant::now();
+        child.wait_closed(settle).await;
+        assert!(started.elapsed() >= settle, "a late waiter still leaves time to drain");
+    }
+
+    #[tokio::test]
     async fn pending_request_fails_when_stdout_closes_before_exit() {
         let child = JsonRpcChild::spawn(SpawnConfig {
             program: "/bin/sh".into(),
@@ -2050,7 +2082,7 @@ mod safety_tests {
 impl std::fmt::Debug for JsonRpcChild {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsonRpcChild")
-            .field("alive", &self.alive.load(Ordering::SeqCst))
+            .field("alive", &self.is_alive())
             .field("default_timeout", &self.default_timeout)
             .finish()
     }

@@ -729,6 +729,68 @@ fn journal_caches_real_result_and_cursor_and_refuses_terminal_mutation() {
     );
 }
 #[test]
+fn unsettled_tasks_skip_only_history_with_nothing_left_to_do() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Journal::open(dir.path()).unwrap();
+    let (parent, grant, input) = fixture();
+    store.put_grant(&parent.workspace_id, &grant).unwrap();
+    let admit = |nonce: &str| {
+        let mut input = input.clone();
+        input.client_request_id = nonce.into();
+        store.admit(&parent, &grant, "checkout", &input).unwrap()
+    };
+    let unsettled = || -> Vec<String> {
+        store.unsettled_tasks().unwrap().into_iter().map(|t| t.id).collect()
+    };
+    let every_status = [
+        TaskStatus::Starting,
+        TaskStatus::Running,
+        TaskStatus::AwaitingApproval,
+        TaskStatus::Stopping,
+        TaskStatus::Completed,
+        TaskStatus::Failed,
+        TaskStatus::Cancelled,
+        TaskStatus::Interrupted,
+    ];
+    let mut active = Vec::new();
+    for (index, status) in every_status.into_iter().enumerate() {
+        let task = admit(&format!("status-{index}"));
+        store
+            .update(&task.id, |t| {
+                t.status = status;
+                t.wake_state = WakeState::Delivered;
+            })
+            .unwrap();
+        if !status.is_terminal() {
+            active.push(task.id);
+        }
+    }
+    assert_eq!(unsettled(), active);
+
+    let finished = admit("undelivered");
+    store
+        .apply_remote(&finished.id, &remote(&finished, TaskStatus::Completed))
+        .unwrap();
+    store
+        .update(&finished.id, |t| t.wake_state = WakeState::Pending)
+        .unwrap();
+    active.push(finished.id.clone());
+    assert_eq!(unsettled(), active, "an undelivered result still needs a wake");
+    store.acknowledge_canonical_import(&finished.id, 1).unwrap();
+    active.pop();
+    assert_eq!(unsettled(), active);
+
+    let tail = admit("unread-tail");
+    let mut read = remote(&tail, TaskStatus::Completed);
+    read.has_more = true;
+    store.apply_remote(&tail.id, &read).unwrap();
+    store
+        .update(&tail.id, |t| t.wake_state = WakeState::Delivered)
+        .unwrap();
+    active.push(tail.id);
+    assert_eq!(unsettled(), active, "unread remote events still need a fetch");
+}
+#[test]
 fn restart_delivery_ambiguity_is_held_instead_of_resent() {
     let dir = tempfile::TempDir::new().unwrap();
     let store = Journal::open(dir.path()).unwrap();

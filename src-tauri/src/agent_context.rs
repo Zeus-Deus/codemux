@@ -89,7 +89,7 @@ pub(crate) fn launch_shell_for_session(
     session_id: &str,
 ) -> String {
     let fallback = launch_shell_for_workspace(state, workspace_id);
-    recorded_shell_or_default(&state.snapshot(), session_id, &fallback)
+    state.with_canonical_snapshot(|snapshot| recorded_shell_or_default(snapshot, session_id, &fallback))
 }
 
 fn recorded_shell_or_default(

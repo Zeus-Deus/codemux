@@ -65,11 +65,9 @@ impl NativeControlGuard {
                     .into(),
             );
         }
-        let snapshot = app.state::<AppStateStore>().snapshot();
-        let workspace = snapshot
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id.0 == self.workspace_id)
+        let workspace = app
+            .state::<AppStateStore>()
+            .find_workspace(&self.workspace_id)
             .ok_or_else(|| "workspace_not_found".to_string())?;
         let pane_cwd = workspace
             .surfaces

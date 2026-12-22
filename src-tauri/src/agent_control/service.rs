@@ -58,7 +58,7 @@ pub(crate) fn identifier(value: &str, name: &str, maximum: usize) -> Result<(), 
 
 pub(crate) fn workspace<R: Runtime>(app: &AppHandle<R>, id: &str, mutation: bool) -> Result<WorkspaceSnapshot, ControlError> {
     identifier(id, "workspace_id", 256)?;
-    let workspace = app.state::<AppStateStore>().snapshot().workspaces.into_iter().find(|w| w.workspace_id.0 == id)
+    let workspace = app.state::<AppStateStore>().find_workspace(id)
         .ok_or_else(|| ControlError::new(ErrorCode::WorkspaceNotFound, "Select an existing workspace explicitly"))?;
     if mutation {
         workspaces::native_control(&workspace).map_err(|refusal| match refusal {
@@ -1680,7 +1680,8 @@ pub(super) fn thread_search<R: Runtime>(app: &AppHandle<R>, args: Value) -> Resu
     if !(1..=50).contains(&limit) { return Err(ControlError::new(ErrorCode::InvalidArguments, "limit must be between 1 and 50")); }
     let workspaces: Vec<String> = match &input.workspace_id {
         Some(id) => vec![workspace(app, id, false)?.workspace_id.0],
-        None => app.state::<AppStateStore>().snapshot().workspaces.into_iter().map(|w| w.workspace_id.0).collect(),
+        None => app.state::<AppStateStore>()
+            .with_canonical_snapshot(|snapshot| snapshot.workspaces.iter().map(|w| w.workspace_id.0.clone()).collect()),
     };
     Ok(json!({"matches": app.state::<DatabaseStore>().search_agent_chat(&input.query, &workspaces, limit)?}))
 }

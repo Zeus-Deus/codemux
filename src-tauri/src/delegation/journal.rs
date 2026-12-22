@@ -477,6 +477,24 @@ impl Journal {
         rows.map(|r| decode(&r.map_err(|e| e.to_string())?))
             .collect()
     }
+    pub(crate) fn unsettled_tasks(&self) -> Result<Vec<LocalTask>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT data FROM tasks t
+                 WHERE json_extract(data,'$.status') NOT IN ('completed','failed','cancelled','interrupted')
+                    OR EXISTS(SELECT 1 FROM remote_pages p WHERE p.task=t.id AND p.pending<>0)
+                    OR (json_extract(data,'$.wake_state')='pending'
+                        AND NOT EXISTS(SELECT 1 FROM canonical_result_imports i WHERE i.task=t.id AND i.cursor>=t.cursor))
+                 ORDER BY t.rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.map(|r| decode(&r.map_err(|e| e.to_string())?))
+            .collect()
+    }
     pub fn update(&self, id: &str, f: impl FnOnce(&mut LocalTask)) -> Result<LocalTask, String> {
         let conn = self.conn.lock().unwrap();
         let mut task = read_task(&conn, id)?;

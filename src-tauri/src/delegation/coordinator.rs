@@ -117,7 +117,7 @@ impl Coordinator {
                 tokio::select! { _ = stopped.changed() => break, _ = tokio::time::sleep(Duration::from_secs(1)) => {} }
                 if *stopped.borrow() { break; }
                 if let Ok(store) = app::journal(&handle) {
-                    if let Ok(mut tasks) = store.tasks() {
+                    if let Ok(mut tasks) = store.unsettled_tasks() {
                         if !tasks.is_empty() {
                             let count = tasks.len(); tasks.rotate_left(offset % count);
                             offset = (offset + MAX_COORDINATOR_JOBS) % count;
