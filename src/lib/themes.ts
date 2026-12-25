@@ -539,10 +539,6 @@ export function hexToOklch(value: string): Oklch {
   return rgbToOklch(parseHex(normalizeColor(value) ?? "#000000")!);
 }
 
-export function oklchToHex(color: Oklch): string {
-  return rgbToHex(oklchToRgb(color));
-}
-
 export function normalizeColor(value: string, backdrop = "#000000"): string | null {
   const parsed = parseHex(value) ?? parseOklch(value);
   if (!parsed) return null;

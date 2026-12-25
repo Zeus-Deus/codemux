@@ -1407,11 +1407,13 @@ fn session_pty_size(snapshot: &crate::state::AppStateSnapshot, session_id: &str)
 
 fn session_working_dir(app_state: &State<'_, AppStateStore>, session_id: &str) -> String {
     app_state
-        .snapshot()
-        .terminal_sessions
-        .into_iter()
-        .find(|session| session.session_id.0 == session_id)
-        .map(|session| session.cwd)
+        .with_canonical_snapshot(|snapshot| {
+            snapshot
+                .terminal_sessions
+                .iter()
+                .find(|session| session.session_id.0 == session_id)
+                .map(|session| session.cwd.clone())
+        })
         .unwrap_or_else(|| current_project_root().display().to_string())
 }
 
@@ -2282,12 +2284,13 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
     let adapter_clone: Option<crate::session_adapters::AdapterState> = app
         .try_state::<crate::session_adapters::AdapterState>()
         .map(|s| s.inner().clone());
-    let snapshot = app_state.snapshot();
-    let original_cmd = snapshot
-        .terminal_sessions
-        .iter()
-        .find(|s| s.session_id.0 == session_id)
-        .and_then(|s| s.original_command.clone());
+    let original_cmd = app_state.with_canonical_snapshot(|snapshot| {
+        snapshot
+            .terminal_sessions
+            .iter()
+            .find(|s| s.session_id.0 == session_id)
+            .and_then(|s| s.original_command.clone())
+    });
 
     let has_scanner = if let (Some(ref adapter), Some(ref cmd)) = (&adapter_clone, &original_cmd) {
         adapter.start_scanner(&session_id, cmd).is_some()
@@ -2466,8 +2469,9 @@ pub fn emit_migrating_for_workspace<R: Runtime>(
 ) {
     let app_state: State<'_, AppStateStore> = app.state();
     let pty_state: State<'_, PtyState> = app.state();
-    let snapshot = app_state.snapshot();
-    for session_id in collect_workspace_session_ids(&snapshot, workspace_id) {
+    let session_ids = app_state
+        .with_canonical_snapshot(|snapshot| collect_workspace_session_ids(snapshot, workspace_id));
+    for session_id in session_ids {
         emit_terminal_status(
             app,
             &pty_state.sessions,

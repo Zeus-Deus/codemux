@@ -426,13 +426,15 @@ fn agent_event<R: Runtime>(app: &AppHandle<R>, source: &str, category: &'static 
     ) {
         return;
     }
-    let snapshot = app.state::<AppStateStore>().snapshot();
-    let Some((workspace, pane)) = snapshot.workspaces.iter().find_map(|w| {
-        w.surfaces
-            .iter()
-            .find_map(|s| matching_pane(&s.root, source))
-            .map(|p| (w, p))
-    }) else {
+    let target = app.state::<AppStateStore>().with_canonical_snapshot(|snapshot| {
+        snapshot.workspaces.iter().find_map(|w| {
+            w.surfaces
+                .iter()
+                .find_map(|s| matching_pane(&s.root, source))
+                .map(|p| (w.clone(), p))
+        })
+    });
+    let Some((workspace, pane)) = target else {
         return;
     };
     if workspace.notifications_muted {

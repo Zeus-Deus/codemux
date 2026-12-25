@@ -229,9 +229,9 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
   const mobile = useMobileLayout();
   const nameFieldId = useId();
   const branchFieldId = useId();
-  const appState = useAppStore((s) => s.appState);
+  const workspaces = useAppStore((s) => s.appState?.workspaces);
   const activeWorkspaceId = useAppStore(selectActiveWorkspaceId);
-  const activeWs = appState?.workspaces.find(
+  const activeWs = workspaces?.find(
     (w) => w.workspace_id === activeWorkspaceId,
   );
   const storeProjectDir = useUIStore((s) => s.newWorkspaceProjectDir);
@@ -452,8 +452,8 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
 
   const branchWorkspaceMap = useMemo(() => {
     const map = new Map<string, string>();
-    if (appState && projectDir) {
-      for (const ws of appState.workspaces) {
+    if (workspaces && projectDir) {
+      for (const ws of workspaces) {
         if (
           ws.git_branch &&
           (ws.project_root === projectDir || ws.cwd === projectDir)
@@ -463,7 +463,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
       }
     }
     return map;
-  }, [appState, projectDir]);
+  }, [workspaces, projectDir]);
 
   const existingWorkspaceForBranch = useMemo(() => {
     if (branchMode !== "create_new") return undefined;
@@ -484,11 +484,11 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
   // worktree that's already attached to another workspace row.
   const existingWorktreePaths = useMemo(() => {
     const set = new Set<string>();
-    for (const ws of appState?.workspaces ?? []) {
+    for (const ws of workspaces ?? []) {
       if (ws.worktree_path) set.add(ws.worktree_path);
     }
     return set;
-  }, [appState]);
+  }, [workspaces]);
 
   const allBranches = useMemo(() => {
     const set = new Set([...localBranches, ...remoteBranches]);
@@ -496,20 +496,20 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
   }, [localBranches, remoteBranches]);
 
   const projectWorkspaceId = useMemo(() => {
-    if (!appState || !projectDir) return null;
-    const ws = appState.workspaces.find(
+    if (!workspaces || !projectDir) return null;
+    const ws = workspaces.find(
       (w) => w.project_root === projectDir || w.cwd === projectDir,
     );
     return ws?.workspace_id ?? null;
-  }, [appState, projectDir]);
+  }, [workspaces, projectDir]);
 
   const projectProviderKind = useMemo(() => {
-    if (!appState || !projectDir) return null;
-    const ws = appState.workspaces.find(
+    if (!workspaces || !projectDir) return null;
+    const ws = workspaces.find(
       (w) => w.project_root === projectDir || w.cwd === projectDir,
     );
     return ws?.provider_kind ?? null;
-  }, [appState, projectDir]);
+  }, [workspaces, projectDir]);
 
   const repoSupported = providerUsable;
 

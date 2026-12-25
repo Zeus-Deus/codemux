@@ -599,8 +599,7 @@ pub fn dev_agent_chat_spawn_test_pane<R: Runtime>(
         return Err("dev_only: debug build required".to_string());
     }
     feature_flag_on(&observability)?;
-    let snapshot = state.snapshot();
-    let workspace_id = snapshot.active_workspace_id.0;
+    let workspace_id = state.active_workspace_id();
     if workspace_id.is_empty() {
         return Err("no_active_workspace".to_string());
     }
@@ -657,19 +656,17 @@ pub fn pane_workspace_context(
     existing: Option<HashMap<String, String>>,
     device_dir: Option<&std::path::Path>,
 ) -> (Option<HashMap<String, String>>, Option<String>) {
-    let workspace_id = state.workspace_id_for_pane(pane_id);
-    let snapshot = state.snapshot();
-    let ws = workspace_id
-        .as_ref()
-        .and_then(|id| snapshot.workspaces.iter().find(|w| &w.workspace_id.0 == id));
+    let ws = state
+        .workspace_id_for_pane(pane_id)
+        .and_then(|id| state.find_workspace(&id));
     (
         workspace_env_overlay(
-            ws,
+            ws.as_ref(),
             pane_id,
             existing,
             device_dir.and_then(std::path::Path::to_str),
         ),
-        ws.map(|w| w.workspace_id.0.clone()),
+        ws.map(|w| w.workspace_id.0),
     )
 }
 
@@ -712,11 +709,9 @@ fn device_for_workspace<R: Runtime>(
     let (Some(workspace_id), Some(state)) = (workspace_id, app.try_state::<AppStateStore>()) else {
         return Ok(None);
     };
-    let snapshot = state.snapshot();
-    let Some(ws) = snapshot
-        .workspaces
-        .iter()
-        .find(|ws| ws.workspace_id.0 == workspace_id && ws.host_id.is_some())
+    let Some(ws) = state
+        .find_workspace(workspace_id)
+        .filter(|ws| ws.host_id.is_some())
     else {
         return Ok(None);
     };
@@ -724,7 +719,7 @@ fn device_for_workspace<R: Runtime>(
         .try_state::<DatabaseStore>()
         .map(|db| db.list_hosts())
         .unwrap_or_default();
-    device_workspace(ws, &hosts)
+    device_workspace(&ws, &hosts)
 }
 
 fn ensure_provider_runs_on_devices(provider: ProviderKind) -> Result<(), String> {
@@ -793,12 +788,14 @@ fn runs_on_device(
             })
     });
     let local_home = dirs::home_dir().map(|home| home.to_string_lossy().into_owned());
-    workspace_runs_on_device(
-        &state.snapshot().workspaces,
-        thread_workspace.as_deref(),
-        cwd,
-        local_home.as_deref(),
-    )
+    state.with_canonical_snapshot(|snapshot| {
+        workspace_runs_on_device(
+            &snapshot.workspaces,
+            thread_workspace.as_deref(),
+            cwd,
+            local_home.as_deref(),
+        )
+    })
 }
 
 fn workspace_runs_on_device(
@@ -959,7 +956,7 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
     if provider == ProviderKind::Acp {
         let state: State<'_, AppStateStore> = app.state();
         let workspace = state.workspace_id_for_pane(&pane_id);
-        if state.snapshot().workspaces.iter().any(|w| Some(&w.workspace_id.0) == workspace.as_ref() && w.host_id.is_some()) {
+        if workspace.and_then(|id| state.find_workspace(&id)).is_some_and(|w| w.host_id.is_some()) {
             return Err("Custom ACP agents run on this desktop's local workspaces. Connect to the target desktop to run an agent there.".into());
         }
         let db: State<'_, DatabaseStore> = app.state();
@@ -4457,11 +4454,8 @@ pub async fn agent_chat_prime_mcp<R: Runtime>(app: AppHandle<R>) -> Result<(), S
     feature_flag_on(&observability)?;
     let project_root = {
         let state: State<'_, AppStateStore> = app.state();
-        let snapshot = state.snapshot();
-        snapshot
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == snapshot.active_workspace_id)
+        state
+            .find_workspace(&state.active_workspace_id())
             .filter(|w| w.host_id.is_none())
             .map(|w| std::path::PathBuf::from(&w.cwd))
             .filter(|p| !p.as_os_str().is_empty())
@@ -6376,18 +6370,19 @@ pub(crate) async fn open_thread_pane_checked<R: Runtime>(
             .0;
         break (pane_id.0, true);
     };
-    let snapshot = state.snapshot();
-    let location = snapshot.workspaces.iter().find_map(|workspace| {
-        workspace.surfaces.iter().find_map(|surface| {
-            if !pane_tree_contains_id(&surface.root, &pane_id) {
-                return None;
-            }
-            let tab_id = workspace
-                .tabs
-                .iter()
-                .find(|tab| tab.surface_id.as_ref() == Some(&surface.surface_id))
-                .map(|tab| tab.tab_id.clone());
-            Some((workspace.workspace_id.0.clone(), tab_id))
+    let location = state.with_canonical_snapshot(|snapshot| {
+        snapshot.workspaces.iter().find_map(|workspace| {
+            workspace.surfaces.iter().find_map(|surface| {
+                if !pane_tree_contains_id(&surface.root, &pane_id) {
+                    return None;
+                }
+                let tab_id = workspace
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.surface_id.as_ref() == Some(&surface.surface_id))
+                    .map(|tab| tab.tab_id.clone());
+                Some((workspace.workspace_id.0.clone(), tab_id))
+            })
         })
     });
     let Some((workspace_id, tab_id)) = location else {

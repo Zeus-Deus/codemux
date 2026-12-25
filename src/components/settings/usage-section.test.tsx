@@ -32,6 +32,7 @@ import {
 import type { FlatModelUsage, PlanUsageWindow, UsageSummary } from "@/tauri/commands";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { toast } from "@/lib/toast";
 import { mockMobileLayout } from "@/components/mobile/test-layout";
 import {
   UsageSection,
@@ -884,6 +885,26 @@ describe("provider history", () => {
     await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(usageScanProviderHistory).toHaveBeenCalledTimes(2));
     expect(vi.mocked(usageSummary).mock.calls.every(([p]) => p === "7d")).toBe(true);
+  });
+
+  it("joins the running scan when the window is shown again, then allows a new one", async () => {
+    let finishScan = () => {};
+    vi.mocked(usageScanProviderHistory).mockImplementationOnce(
+      () => new Promise((_, reject) => { finishScan = () => reject(new Error("unreadable")); }),
+    );
+    const showWindow = () => act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    vi.mocked(toast.error).mockClear();
+    render(<UsageSection />, { wrapper: TooltipProvider });
+    await showWindow();
+    await showWindow();
+    expect(usageScanProviderHistory).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishScan());
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    await showWindow();
+    expect(usageScanProviderHistory).toHaveBeenCalledTimes(2);
   });
 });
 

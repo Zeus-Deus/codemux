@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { useSidebarViewStore } from "@/components/layout/sidebar-view-store";
 import { getWorkspaceStatus } from "@/lib/pane-status";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { useAppStore } from "@/stores/app-store";
 import type { AppStateSnapshot } from "@/tauri/types";
 import type { PluginInstallation, PluginNativeTree, PluginSidebarView, PluginTreeNode } from "./contract";
@@ -198,15 +199,7 @@ function useHostTreeRevision(enabled: boolean): number {
   }, [fingerprint]);
   useEffect(() => {
     if (!enabled) return;
-    const refresh = () => {
-      if (document.visibilityState !== "hidden") setRevision((value) => value + 1);
-    };
-    const poll = setInterval(refresh, PLUGIN_TREE_HOST_POLL_MS);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      clearInterval(poll);
-      document.removeEventListener("visibilitychange", refresh);
-    };
+    return pollWhileVisible(() => setRevision((value) => value + 1), PLUGIN_TREE_HOST_POLL_MS);
   }, [enabled]);
   useEffect(
     () => () => {

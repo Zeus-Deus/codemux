@@ -404,59 +404,6 @@ export interface NotificationSnapshot {
   created_at_ms: number;
 }
 
-export type MemorySource = "human" | "system";
-export type MemoryEntryKind =
-  | "pinned_context"
-  | "decision"
-  | "next_step"
-  | "session_summary";
-
-export interface MemoryEntry {
-  entry_id: string;
-  kind: MemoryEntryKind;
-  source: MemorySource;
-  content: string;
-  tags: string[];
-  tool_name: string | null;
-  session_label: string | null;
-  created_at_ms: number;
-}
-
-export interface ProjectMemorySnapshot {
-  schema_version: number;
-  project_root: string;
-  project_name: string;
-  project_brief: string | null;
-  current_goal: string | null;
-  current_focus: string | null;
-  constraints: string[];
-  pinned_context: MemoryEntry[];
-  recent_decisions: MemoryEntry[];
-  next_steps: MemoryEntry[];
-  session_summaries: MemoryEntry[];
-  updated_at_ms: number;
-}
-
-export interface ProjectMemoryUpdate {
-  project_brief?: string | null;
-  current_goal?: string | null;
-  current_focus?: string | null;
-  constraints?: string[] | null;
-}
-
-export interface HandoffPacket {
-  project_name: string;
-  project_root: string;
-  summary: string;
-  suggested_prompt: string;
-  current_goal: string | null;
-  current_focus: string | null;
-  constraints: string[];
-  pinned_context: string[];
-  recent_decisions: string[];
-  next_steps: string[];
-}
-
 export type FileStatus =
   | "added"
   | "modified"
@@ -498,32 +445,11 @@ export interface FileDiff {
   truncated: boolean;
 }
 
-export interface GitDiffStat {
-  staged_additions: number;
-  staged_deletions: number;
-  unstaged_additions: number;
-  unstaged_deletions: number;
-}
-
 export interface GitBranchInfo {
   branch: string | null;
   ahead: number;
   behind: number;
   has_upstream: boolean;
-}
-
-export interface GitLogEntry {
-  hash: string;
-  short_hash: string;
-  message: string;
-  is_pushed: boolean;
-  author: string;
-  time_ago: string;
-}
-
-export interface CommitFileEntry {
-  path: string;
-  status: string;
 }
 
 export interface CommitSummary {

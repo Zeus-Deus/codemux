@@ -243,13 +243,6 @@ export interface SubagentSnapshot {
   background_task?: boolean | null;
 }
 
-export type WorkflowRunWireStatus =
-  | "pending_approval"
-  | "running"
-  | "completed"
-  | "failed"
-  | "stopped";
-
 export interface WorkflowPhaseSnapshot {
   title: string;
   detail?: string | null;

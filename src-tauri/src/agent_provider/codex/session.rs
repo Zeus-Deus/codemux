@@ -3163,47 +3163,41 @@ fn spawn_child_exit_watchdog(
     mut shutdown_rx: broadcast::Receiver<()>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = shutdown_rx.recv() => break,
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    if !child.is_alive() {
-                        let status = {
-                            let state = session.state.lock().await;
-                            state.status.clone()
-                        };
-                        if !matches!(status, SessionStatus::Closed) {
-                            session.dead.store(true, Ordering::Relaxed);
-                            let msg = "codex app-server exited unexpectedly".to_string();
-                            let (active_turn, orphaned) = {
-                                let mut state = session.state.lock().await;
-                                let active_turn = state.active_turn.take();
-                                state.status = SessionStatus::Error {
-                                    message: msg.clone(),
-                                };
-                                let orphaned: Vec<RequestId> =
-                                    state.pending_approvals.drain().map(|(id, _)| id).collect();
-                                (active_turn, orphaned)
-                            };
-                            for request_id in orphaned {
-                                let _ = event_tx.send(crate::agent_provider::expired_request_event(
-                                    session.thread_id.clone(),
-                                    request_id,
-                                ));
-                            }
-                            for event in crate::agent_provider::child_exit_events(
-                                session.thread_id.clone(),
-                                active_turn,
-                                msg,
-                            ) {
-                                let _ = event_tx.send(event);
-                            }
-                            session.cancel_all_queued().await;
-                        }
-                        break;
-                    }
-                }
+        tokio::select! {
+            _ = shutdown_rx.recv() => return,
+            () = child.wait_closed(Duration::from_millis(100)) => {}
+        }
+        let status = {
+            let state = session.state.lock().await;
+            state.status.clone()
+        };
+        if !matches!(status, SessionStatus::Closed) {
+            session.dead.store(true, Ordering::Relaxed);
+            let msg = "codex app-server exited unexpectedly".to_string();
+            let (active_turn, orphaned) = {
+                let mut state = session.state.lock().await;
+                let active_turn = state.active_turn.take();
+                state.status = SessionStatus::Error {
+                    message: msg.clone(),
+                };
+                let orphaned: Vec<RequestId> =
+                    state.pending_approvals.drain().map(|(id, _)| id).collect();
+                (active_turn, orphaned)
+            };
+            for request_id in orphaned {
+                let _ = event_tx.send(crate::agent_provider::expired_request_event(
+                    session.thread_id.clone(),
+                    request_id,
+                ));
             }
+            for event in crate::agent_provider::child_exit_events(
+                session.thread_id.clone(),
+                active_turn,
+                msg,
+            ) {
+                let _ = event_tx.send(event);
+            }
+            session.cancel_all_queued().await;
         }
     })
 }

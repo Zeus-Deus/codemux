@@ -15,6 +15,7 @@ import {
   isImageExtension,
   isVideoExtension,
 } from "@/lib/editor-languages";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { useSyntaxThemeColors } from "@/hooks/use-theme-colors";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { MarkdownRendered } from "./MarkdownRendered";
@@ -527,16 +528,12 @@ export function EditorPane({
     filePath != null && loadedFilePath === filePath && errorMsg == null;
   useEffect(() => {
     if (!watchDisk) return;
-    const check = () => {
-      if (document.visibilityState === "visible") void checkDisk();
-    };
-    const timer = setInterval(check, DISK_POLL_MS);
+    const check = () => void checkDisk();
+    const stopPolling = pollWhileVisible(check, DISK_POLL_MS);
     window.addEventListener("focus", check);
-    document.addEventListener("visibilitychange", check);
     return () => {
-      clearInterval(timer);
+      stopPolling();
       window.removeEventListener("focus", check);
-      document.removeEventListener("visibilitychange", check);
     };
   }, [watchDisk, checkDisk]);
 

@@ -9,6 +9,7 @@ import { getGitDiff, getGitStatus, getBaseBranchDiff, getBaseBranchFileDiff } fr
 import { useDiffStore } from "@/stores/diff-store";
 import { parseDiff } from "@/lib/diff-parser";
 import { keepIfUnchanged } from "@/lib/poll-equality";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { Button } from "@/components/ui/button";
 import { DiffToolbar } from "./DiffToolbar";
 import { DiffUnifiedView, type DiffViewHandle } from "./DiffUnifiedView";
@@ -91,18 +92,11 @@ export function DiffPane({
         .then((next) => setFiles((prev) => keepIfUnchanged(prev, next)))
         .catch(console.error);
     };
-    const poll = () => {
-      if (document.visibilityState === "hidden") return;
+    fetchFiles();
+    return pollWhileVisible(() => {
       fetchFiles();
       setPollTick((n) => n + 1);
-    };
-    fetchFiles();
-    const interval = setInterval(poll, POLL_MS);
-    document.addEventListener("visibilitychange", poll);
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", poll);
-    };
+    }, POLL_MS);
   }, [cwd]);
 
   useEffect(() => {

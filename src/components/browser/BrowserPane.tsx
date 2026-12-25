@@ -40,6 +40,7 @@ import {
 } from "./stream-protocol";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { markPaneReady } from "@/lib/perf/interaction-trace";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { Spinner } from "@/components/ui/spinner";
 import { isAppShortcut } from "@/lib/app-shortcuts";
 
@@ -777,10 +778,10 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       }
     };
     void checkPending();
-    const timer = setInterval(checkPending, 2000);
+    const stopPolling = pollWhileVisible(() => void checkPending(), 2000);
     return () => {
       active = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [visible, effectiveSessionId, paneEpoch]);
 
@@ -830,10 +831,10 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
       }
     };
     void checkPreset();
-    const timer = setInterval(checkPreset, 2000);
+    const stopPolling = pollWhileVisible(() => void checkPreset(), 2000);
     return () => {
       active = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [visible, pendingPreset, paneEpoch]);
 

@@ -47,8 +47,6 @@ export const SETTINGS_DEFAULTS: Record<string, string> = {
   "worktree_cleanup.auto": "false",
 };
 
-export type AppearancePalette = "cool" | "warm";
-
 export type AppearanceDensity = "comfortable" | "compact";
 
 export type AutoSettleDays = "off" | "1" | "3" | "7" | "14";

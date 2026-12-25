@@ -65,10 +65,6 @@ export function subscribeSystemTheme(listener: () => void): () => void {
   return () => systemListeners.delete(listener);
 }
 
-export function getSystemThemeSnapshot(): ThemeColors {
-  return systemTheme;
-}
-
 let cachedActiveTheme: ThemeDefinition | null = null;
 let cachedAppSyntax = fallbackTheme;
 

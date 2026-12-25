@@ -818,7 +818,8 @@ fn spawn_pump<R: Runtime>(
     let mut notifications = child.notifications();
     let mut requests = child.incoming_requests();
     tokio::spawn(async move {
-        let mut alive = tokio::time::interval(Duration::from_millis(250));
+        let closed = child.wait_closed(Duration::from_millis(250));
+        tokio::pin!(closed);
         loop {
             tokio::select! {
                 note = notifications.recv() => match note {
@@ -845,9 +846,7 @@ fn spawn_pump<R: Runtime>(
                         .map_err(|(code, message)| RpcError { code, message, data: None });
                     let _ = child.respond(request.id, reply).await;
                 }
-                _ = alive.tick() => {
-                    if !child.is_alive() { break; }
-                }
+                () = &mut closed => break,
             }
         }
         emit(&app, &side_id, SideChatUpdate::Closed);

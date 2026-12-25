@@ -49,6 +49,7 @@ import type {
   UsageProvider,
   UsageSummary,
 } from "@/tauri/commands";
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/ui/eyebrow";
@@ -228,17 +229,24 @@ export function UsageSection({
   }, [period]);
 
   const remote = isRemoteClient();
-  const scan = useCallback(async () => {
+  const activeScan = useRef<Promise<void> | null>(null);
+  const scan = useCallback(() => {
     // Paired clients can read the latest totals, but only the desktop indexes history.
-    if (remote) return;
-    setScanning(true);
-    try {
-      await usageScanProviderHistory();
-    } catch (err) {
-      toast.error("Could not read provider history", { description: String(err) });
-    } finally {
-      setScanning(false);
-    }
+    if (remote) return Promise.resolve();
+    const readHistory = async () => {
+      setScanning(true);
+      try {
+        await usageScanProviderHistory();
+      } catch (err) {
+        toast.error("Could not read provider history", { description: String(err) });
+      } finally {
+        setScanning(false);
+      }
+    };
+    activeScan.current ??= readHistory().finally(() => {
+      activeScan.current = null;
+    });
+    return activeScan.current;
   }, [remote]);
 
   const scanThenRefresh = useCallback(async () => {
@@ -277,12 +285,10 @@ export function UsageSection({
     refresh();
   }, [refresh, scanned]);
 
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      void scanThenRefresh();
-    }, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [scanThenRefresh]);
+  useEffect(
+    () => pollWhileVisible(() => void scanThenRefresh(), POLL_MS),
+    [scanThenRefresh],
+  );
 
   useEffect(() => {
     if (view !== "limits") return;

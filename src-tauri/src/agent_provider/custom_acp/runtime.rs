@@ -35,6 +35,7 @@ mod transport_tests;
 #[path = "start_command_tests.rs"]
 mod start_command_tests;
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSED_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const QUEUE_LIMIT: usize = 32;
 const PENDING_LIMIT: usize = 64;
 const PROMPT_LIMIT: usize = 16 * 1024 * 1024;
@@ -762,10 +763,11 @@ impl Session {
         let child = this.child.clone();
         let mut failures = child.transport_failures();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(50));
+            let closed = child.wait_closed(CLOSED_POLL_INTERVAL);
+            tokio::pin!(closed);
+            let mut child_closed = false;
             let mut health_open = true;
             let mut requests_open = true;
-            let mut exit_cleanup_started = false;
             if failures.borrow_and_update().is_some() {
                 if let Some(session) = weak.upgrade() { session.fail("ACP transport protocol failed").await; }
                 return;
@@ -782,27 +784,25 @@ impl Session {
                     },
                     event=notifications.recv()=>{
                         let Some(session)=weak.upgrade() else {break;};
+                        if session.ended.load(Ordering::SeqCst) {break;}
                         match event {Ok(event)=>session.notification(event).await,Err(broadcast::error::RecvError::Lagged(_))=>{session.fail("ACP notification stream overflowed").await;break;},Err(_)=>break}
                     },
                     request=requests.recv(), if requests_open=>{
                         let Some(session)=weak.upgrade() else {break;};
+                        if session.ended.load(Ordering::SeqCst) {break;}
                         match request {Some(request)=>session.callback(request).await,None=>requests_open=false}
                     },
                     barrier=barriers.recv()=>{match barrier {Some(ack)=>{let _=ack.send(());},None=>break}},
-                    _=tick.tick()=>{
+                    _=&mut closed, if !child_closed=>{
+                        child_closed=true;
                         let Some(session)=weak.upgrade() else {break;};
-                        if session.ended.load(Ordering::SeqCst) {break;}
-                        if !child.is_alive() {
-                            if session.state.lock().await.active.is_none() {
-                                session.fail("ACP process exited").await;
-                                break;
-                            }
-                            if !exit_cleanup_started {
-                                exit_cleanup_started=true;
-                                let child=child.clone();
-                                tokio::spawn(async move {let _=child.shutdown().await;});
-                            }
-                        }
+                        if session.fail_exited_unless_turn_active().await {break;}
+                        let child=child.clone();
+                        tokio::spawn(async move {let _=child.shutdown().await;});
+                    },
+                    _=tokio::time::sleep(CLOSED_POLL_INTERVAL), if child_closed=>{
+                        let Some(session)=weak.upgrade() else {break;};
+                        if session.fail_exited_unless_turn_active().await {break;}
                     }
                 }
             }
@@ -810,6 +810,16 @@ impl Session {
                 let _ = child.shutdown().await;
             }
         });
+    }
+    async fn fail_exited_unless_turn_active(&self) -> bool {
+        if self.ended.load(Ordering::SeqCst) {
+            return true;
+        }
+        if self.state.lock().await.active.is_some() {
+            return false;
+        }
+        self.fail("ACP process exited").await;
+        true
     }
     async fn drain(&self) -> Result<(), ProviderError> {
         let (tx, rx) = oneshot::channel();

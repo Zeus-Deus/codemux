@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
 
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { workspacesSyncList, type WorkspaceSyncView } from "@/tauri/commands";
 
 interface WorkspacesSyncStore {
@@ -14,7 +15,7 @@ interface WorkspacesSyncStore {
 }
 
 let inFlight: Promise<void> | null = null;
-let pollHandle: ReturnType<typeof setInterval> | null = null;
+let stopPolling: (() => void) | null = null;
 let subscriberCount = 0;
 
 export const useWorkspacesSyncStore = create<WorkspacesSyncStore>(
@@ -59,8 +60,7 @@ export const useWorkspacesSyncStore = create<WorkspacesSyncStore>(
 );
 
 function ensurePolling() {
-  if (pollHandle !== null) return;
-  pollHandle = setInterval(() => {
+  stopPolling ??= pollWhileVisible(() => {
     if (subscriberCount > 0) {
       void useWorkspacesSyncStore.getState().refresh();
     }
@@ -100,10 +100,8 @@ export function useWorkspacesSyncStatus(): {
 
 export function __resetWorkspacesSyncStoreForTests() {
   inFlight = null;
-  if (pollHandle !== null) {
-    clearInterval(pollHandle);
-    pollHandle = null;
-  }
+  stopPolling?.();
+  stopPolling = null;
   subscriberCount = 0;
   useWorkspacesSyncStore.setState({
     rows: [],
@@ -118,8 +116,8 @@ export function incrementWorkspacesSyncSubscribers() {
 }
 export function decrementWorkspacesSyncSubscribers() {
   subscriberCount = Math.max(0, subscriberCount - 1);
-  if (subscriberCount === 0 && pollHandle !== null) {
-    clearInterval(pollHandle);
-    pollHandle = null;
+  if (subscriberCount === 0) {
+    stopPolling?.();
+    stopPolling = null;
   }
 }
